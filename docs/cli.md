@@ -56,7 +56,11 @@ stack's entry ("+ #31 by @sam on auth (someone else's)"), and `status` lists
 each one under "On this stack, by someone else", after the landing order,
 with the branch it is based on. Such a pull request is also a stack of its
 own, on GitHub only, which starts at the branch of yours it is based on.
-See [Someone else's pull request on your stack](#someone-elses-pull-request-on-your-stack).
+`jiji take-over NUMBER` makes it a part of your stack; one that was taken
+over is a segment like any other, and `stacks` and `status` say whose it
+was ("with #31 by @sam (taken over)").
+See [Someone else's pull request on your stack](#someone-elses-pull-request-on-your-stack)
+and [Take over a pull request](#take-over-a-pull-request).
 
 Without a head argument, commands select the current workstream's publishable
 stack, or the sole stack if there is no current one. An ambiguous selection
@@ -334,6 +338,20 @@ A change that carries a jj conflict is not merged, enqueued or armed for
 auto-merge. jj does not push one, but a branch pushed some other way can
 hold one, and to GitHub the conflict's sides are ordinary files.
 
+Nor is a stack landed that holds a divergent change: one that is here
+twice. What would merge is whichever copy the stack happens to hold, an
+earlier one as readily as the current. `publish` does not push such a
+change; a branch that is in step with GitHub all the same (a branch of
+someone else's that was tracked while it still carried an earlier copy of
+a change of yours, for one) is refused here, for any segment that is
+still to land, until the divergence is resolved. Copies that only someone
+else's branch still has do not count. Nor does a segment that has landed:
+a rebase merge keeps jj's change ids, so after one that was made outside
+the run (by hand, or by the auto-merge an earlier landing armed) and a
+fetch, your copies of what landed read as divergent beside trunk's until
+the reconcile has abandoned them, and that is what the run is there to
+do.
+
 `land` also refuses to merge a PR whose branch on GitHub is not the commit
 the bookmark has here. A bookmark can read in sync and still be behind
 GitHub when something pushed to the branch since the last fetch. `land`
@@ -495,15 +513,16 @@ machine or from github.com. What makes a pull request theirs is that its
 branch is not a bookmark here. It is based on one of your stack's branches
 (the top one, or one in the middle), or on another such PR, or was added to
 your GitHub stack above your own. A PR from a fork is theirs whatever its
-branch is called: it is never matched to a bookmark here by name. Track
-their branch here (`jj bookmark track NAME@REMOTE`) and it is a bookmark of
-yours like any other, and its PR a segment of the stack, to publish and to
-land.
+branch is called: it is never matched to a bookmark here by name. To make
+one yours to finish, [take it over](#take-over-a-pull-request): its branch
+is then a bookmark of yours like any other, and its PR a segment of the
+stack, to publish and to land. What follows is about a PR that was not
+taken over.
 
 jj calls everything an untracked remote bookmark contains immutable. So
 once a fetch has brought their branch, the changes of yours under it are
 immutable too: `jj` and the app refuse to rewrite them by hand, until that
-branch is tracked here or has moved off them. They are still your stack.
+PR is taken over or its branch has moved off them. They are still your stack.
 `stacks`, `status`, `publish`, `land`, `watch` and `ship` go on treating
 them as such, and `status` and the app's change header say why they read as
 immutable.
@@ -524,7 +543,8 @@ anything runs.
   branch.
 - A bookmark of yours moved onto their commits would, pushed, put their
   PR's head inside its own base, and GitHub would close it as merged. The
-  plan is blocked (exit 3) and says whose PR that is.
+  plan is blocked (exit 3) and says whose PR that is, and that taking it
+  over is the other way out.
 - After you rewrote a change they had built on, a fetch brings the old
   commit back with their branch, and jj shows the change as divergent. That
   copy is theirs to keep and does not block the publish of yours. A
@@ -559,6 +579,15 @@ thing for it:
   stack above a landed branch is rebased onto trunk and pushed, and a PR of
   theirs on one of those branches shows the replaced commits in the same
   way.
+- Where the plan says that, it also names the ways to spare their author
+  the rebase, and only those that are open. `take-over N` first: their PR
+  is then rebased and landed from here with the rest. Or, for a PR that
+  sits on top of the chain, `publish --stack` first: it links the chain as
+  a GitHub stack with their PR in it, and GitHub then rebases their branch
+  itself after each merge below it (seen on GitHub: a PR opened from
+  another clone showed one commit and one file again after the two under
+  it had landed by squash). A stack is one line, so a PR on a branch in
+  the middle can only be taken over. Neither is open for a PR from a fork.
 - A PR in the GitHub stack your landing is part of gets no step: GitHub
   moves and rebases what is left of a stack itself. A GitHub stack of
   someone else's that starts on a branch this run lands is another matter.
@@ -620,9 +649,225 @@ Limits.
   `immutable_heads()` that names remote branches some other way
   (`remote_bookmarks()`), for one that calls `untracked_remote_bookmarks`
   with an argument (a remote, a name pattern), and for a configuration
-  that defines a helper named `untracked_remote_bookmarks()` itself. Track
-  their branch, or wait until it has moved off your changes, and the stack
-  is yours to land again.
+  that defines a helper named `untracked_remote_bookmarks()` itself. Take
+  their PR over, or wait until its branch has moved off your changes, and
+  the stack is yours to land again.
+
+### Take over a pull request
+
+Sometimes someone opens a PR to help, on your stack or on trunk, and wants
+you to push it over the line. Taking it over makes that yours to do:
+
+```sh
+jiji take-over 31              # by number
+jiji take-over sam/fix-login   # or by its branch
+jiji take-over 31 --dry-run    # only say what it would do
+jiji give-back 31              # hand it back
+```
+
+`take-over` prints its plan first, with what it means, and then runs it:
+
+1. "Fetch REMOTE", so that the branch here is what GitHub has now. The
+   PR's branch is fetched by name, whatever the repository is set to fetch
+   from that remote (`remotes.REMOTE.fetch-bookmarks`).
+2. "Make BRANCH a bookmark here, at what REMOTE has for #N now, resting on
+   BASE". That is a `jj bookmark track`, and a record of whose branch it was
+   and for which PR (`.jj/repo/jiji/taken-over.json`, shared by the
+   repository's workspaces). The record is written once the operation has
+   succeeded: a take-over that is refused leaves nothing behind.
+
+The branch has to be at the commit GitHub named as the PR's head when the
+plan was made. Where it is not (its author pushed in between, or the fetch
+did not bring it), the step is refused and says so, and nothing changes.
+
+Nothing is pushed. From then on their PR is a segment of your stack:
+`stacks` and `status` list it in the landing order and say whose it was,
+jj rebases it with the stack, `publish` pushes it, and `land` merges it and
+removes its branch once it has landed, as for a PR of your own. The changes
+of yours under it are yours to rewrite again, unless another branch of
+someone else's still builds on them (a second PR on top of theirs, until it
+is taken over too or has moved). None of the notes and refusals for someone
+else's PR applies to it any more. On GitHub the PR stays its author's, with
+the title and the description they wrote, and their commits keep their
+author; you become the committer of the ones you rewrite.
+
+One branch can be the head of two open PRs, on two bases. A branch that
+was taken over keeps the PR it was taken over for in every plan, whatever
+was opened from it since, and `take-over BRANCH` for a branch with two open
+PRs asks for the number. The record is of a branch on one remote: in a
+repository with two GitHub remotes, the plans for the other one do not
+read it, whatever a branch or a PR there is called.
+
+Their PR names a base, and taken over its branch rests on that base as it
+is here: trunk, or a bookmark of yours. Most do already. One does not when
+you amended or added to what it was built on, or landed what was under it.
+As it is, it would sit beside your stack with a second copy of your
+changes, or in the middle of the branch under it. `take-over` then rebases
+the branch's own changes onto the base, here only, and its result says so;
+the next `publish` pushes that, and names the branch as below.
+
+That rebase is made only when it loses nothing. Whose a commit is, is told
+from the PR's base and not from the bookmarks around it: what the branch
+has that the base and trunk have not is theirs. (A review bookmark that
+`pr fetch` left on their head changes nothing of that.) The branch's own
+changes are the ones above the topmost earlier copy of a change the base
+holds now, and they move. Everything else stays behind, and each commit of
+it has to be one of these:
+
+- an earlier copy of a change that the base holds now: you rewrote the one
+  into the other, in this repository;
+- content that the base or trunk already has: it landed by squash;
+- a commit whose later copy, made here, is such content: you amended it,
+  and it landed then. A later copy that changes nothing does not count:
+  an edit that emptied the commit and was thrown away has reached
+  nowhere.
+
+A commit that is none of these would be gone from the branch at the next
+push (their commit under a change of yours that you have moved off it
+since, for one). The take-over is then refused with nothing changed, and
+names the commit. What is theirs and in the base already is not replayed
+either: a change that comes out empty is left out (it landed, or you
+squashed it into another), and the result says how many were. The result
+also says when the rebase left conflicts, and how many changes have them.
+
+Only the PR's own changes are rewritten, and changes of your own on top of
+them. Whatever is a bookmark here counts as yours, the bookmark that
+`pr fetch` left on a PR built on theirs included: it is rebased with
+them, here only, and the result names every such bookmark. Another branch
+of someone else's that builds on it and is no bookmark here (a second PR
+on theirs) is left exactly as it is, on the commits the rebase replaced,
+and the result names it. Taken over afterwards, that one comes onto the
+first as it is here.
+
+A take-over that would have to rebase is refused, with nothing changed and
+the reason, when:
+
+- the branch carries a version of your change that someone rewrote
+  elsewhere, or a change that the base or trunk has under the same id in
+  another form: which of the two stands is yours to decide;
+- its own changes are not one line: a merge brings in commits beside them,
+  or its bottom change is a merge;
+- it has no change of its own at all;
+- one of its changes is immutable for a reason of its own: a tag, your
+  `immutable_heads()`, another branch that ends on it;
+- work of yours sits on that other branch of someone else's, so the branch
+  could not stay behind;
+- it has more than 500 commits that are not in the base: too many to
+  check.
+
+When a take-over is refused for the history its branch has, nothing here
+brings it in. Its author can rebase the branch, or you track it by hand and
+sort it out with jj (see the limits below).
+
+Every push from here goes through only if the branch is where the last
+fetch saw it (the lease `jj git push` always takes), so a commit its author
+pushes afterwards is never overwritten:
+
+- Each plan that pushes the branch says whose it is. In `publish` the step
+  reads "Push BRANCH (#N by @LOGIN, taken over)", with a note that it is a
+  branch someone else made. `land` says in a note of its plan that the PR
+  was taken over, and that it rebases and pushes its branch with the stack
+  and merges it; `ship` says that it ships with the work, and names the
+  push of its branch when there is one.
+- A push the remote refuses because the branch moved says that its author
+  pushed to it again, that nothing there was overwritten, and what to do:
+  fetch, rebase their new commits onto the branch as it is here, point the
+  bookmark at the result, publish again.
+- After that fetch the bookmark reads as conflicted (it was changed here
+  and there), and `publish` is blocked with the same story. Their new
+  commits are on `BRANCH@REMOTE`, built on the branch as it was before your
+  changes. Rebase them onto the branch as it is here, point the bookmark at
+  the result, and abandon the earlier copies their push brought back. Those
+  read as divergent, and after a take-over that rebased the branch a change
+  of your own under them does too; a refusal over a divergent change says
+  then where the other copy is likely from.
+- A push the remote turns down by a rule of its own (a protected branch, a
+  hook, a rule against rewriting) is told as that, with the remote's
+  reason. The branch did not move, and nothing is said of anyone pushing.
+
+Pointing the bookmark at `BRANCH@REMOTE` as it is, is never offered. After
+a take-over that rebased the branch, what its author pushed is built on
+earlier copies of your own changes, and published and landed from there
+those earlier copies would land. `publish` does not push a divergent
+change, and `land` refuses a stack that holds one, whatever way led there.
+
+`give-back` is the reverse: the bookmark here is removed and the branch is
+no longer followed, in one operation. The branch on GitHub is not touched.
+The PR is someone else's again, nothing here pushes to it, and the changes
+under it read as immutable while its branch builds on them. What was asked
+of GitHub for it stays asked: auto-merge that a landing armed on it still
+merges it when it is ready (turn it off on GitHub if that is not wanted),
+and it stays in the GitHub stack it is in. It is refused while it would
+leave something behind, or undo more than was taken:
+
+- Changes to the branch that were not published. Publish first. To drop
+  them instead, undo them (right after a take-over that rebased the branch,
+  undoing the take-over is the clean way), or abandon the changes that are
+  only here and point the bookmark back at `BRANCH@REMOTE`.
+- Work of your own on top of it: a bookmark, or a change without one. A
+  working copy with nothing in it does not count, and neither does another
+  branch of someone else's.
+- A bookmark that another remote follows too. Removed here, it would be a
+  deletion waiting for the next push to that remote. Untrack it there
+  first.
+- A PR number that is not the one the branch was taken over for. And a
+  branch that GitHub shows as another PR's by now, while the PR it was
+  taken over for is not open any more: what is a bookmark here may be
+  another branch than the one that was taken over.
+
+A PR that is in a GitHub stack keeps or changes it in the open. Added to
+your own stack above your PRs, it is a member like the others once it is
+taken over, and nothing changes. As the bottom of a stack of its author's
+that is built on your chain, it is now a part of that chain: the next
+`publish` dissolves their stack and links the whole chain as one, with
+what is still theirs back on top, and says so first (`--no-stack` only
+dissolves it). The plan of the take-over names the stack and the other PRs
+in it, by number and author, so that this is known before the take-over
+and not only before the publish.
+
+What cannot be taken over, and why (exit 3, with the reason):
+
+- A PR from a fork. Its branch is in another repository, and Jiji pushes
+  only to the repository's own remote. GitHub does let a maintainer push to
+  a fork's branch when its author allows edits, but that takes the fork as
+  a git remote of its own, which Jiji does not set up. `jiji pr fetch N`
+  brings its commits for review.
+- A PR that is merged or closed.
+- A PR based on a branch that is neither trunk nor a bookmark here, such
+  as the upper one of two PRs by someone else: take over the one under it
+  first.
+- A branch that is a bookmark here already.
+
+And, refused by the step itself (exit 1, nothing changed): a branch that is
+not at the PR's head, and one that cannot be brought onto its base without
+loss, as said above.
+
+Limits.
+
+- A PR on trunk is taken over where it sits. After the branch under it
+  landed by squash and GitHub moved the PR to trunk, its branch still
+  carries the landed commits: it shows them as its own, as it does on
+  GitHub, until you rebase its changes onto trunk. One whose base is still
+  a bookmark of yours is brought onto that base, as said above. A PR on
+  trunk whose branch is built on a bookmark of yours that has not landed
+  is taken where it sits too, and the next `publish` plans to point it at
+  that bookmark, as it would for a PR of your own.
+- A commit that landed by squash and whose lines trunk has changed again
+  since may not be recognised as landed: the take-over is then refused and
+  names it, though nothing would be lost.
+- Tracking their branch by hand (`jj bookmark track`) makes it a bookmark
+  of yours with no record. No plan says whose it was, and a branch that
+  does not rest on its base is not brought onto it: its earlier copies of
+  your changes read as divergent, `publish` does not push them, and `land`
+  refuses the stack until that is resolved.
+- Taking over is a matter of this clone. On GitHub nothing says that the PR
+  was taken over, and nothing stops its author from pushing; the lease is
+  what keeps their pushes safe.
+- The record names the branch and the PR. It is forgotten when the branch
+  is deleted from here (a landing does that) or a fetch finds it gone. A
+  branch of that name that is deleted and pushed again with `jj` alone,
+  with no fetch or push from Jiji in between, still reads as taken over
+  until it has a PR of its own.
 - The branch of a PR from a fork is never here. `ship` refuses for such a
   PR while a branch under it is rewritten here and not yet published. Once
   the rewrite is published (`publish` says then that it replaces commits
@@ -656,7 +901,19 @@ does not fail. The setting is kept in the app's preferences file
 (`prefs.json` in the app's data directory, key `publish.linkNewStacks`),
 which the command reads and never writes.
 
-`--stack` needs at least two PRs. Once a chain is a GitHub stack, whether
+`--stack` needs at least two PRs. A PR by someone else that sits on top of
+the chain counts, and goes into the stack with it: `publish --stack` takes
+in the PR based on the chain's top branch, the one based on that one, and
+so on, as far as they form one line in this repository, and names each by
+number and author before anything runs ("#31 by @sam sits on top of this
+chain and is someone else's: it goes into the GitHub stack with it"). That
+is how their PR is spared showing your landed commits: in a stack GitHub
+rebases their branch itself after each merge below it. Their base cannot
+be changed while they are in the stack. Only an explicit `--stack` reaches
+for them; a stack that is merely kept in step, or linked because of the
+setting, does not.
+
+Once a chain is a GitHub stack, whether
 Jiji linked it or someone accepted GitHub's banner on github.com, every
 later `publish` reads that from GitHub and maintains it with no flag: PRs
 for new segments on top are added to the stack, and a change of shape (a
@@ -850,7 +1107,8 @@ stack is `retargetOther` (`number`, `author`, `branch`, `fromBase`,
 last fetch). A publish plan carries its `options` and may include `unstack`
 and `linkStack` actions; `unstack` lists in `members` the open PRs that
 leave the stack with it, bottom first, and `linkStack` lists in `above` the
-PRs above the published head that go back into the stack. Under the setting that links
+PRs above the published head that go into the stack on top: the ones that
+were in it, or someone else's that `--stack` takes in. Under the setting that links
 new stacks, `options.stack` reads `linkNew` for a publish that was given
 neither flag. A ship plan's actions for PRs are `pushBranches`, `unstack`,
 `retargetPr`, `confirmMerged` (`numbers`) and `retargetAbove` (`theirs` says
@@ -858,7 +1116,13 @@ whether the PR is someone else's). A PR has `author` when GitHub names one,
 and in a GitHub stack a `stack` object (`number`, `position`, `size`,
 `base`). A stack has `githubStack` (`number`, `linked`) and `others`, the
 PRs on it that are someone else's; a change someone else's branch holds has
-`held`. Stack listing returns the repository
+`held`. A segment that was taken over has `takenOver` (`bookmark`,
+`remote`, `number`, `author`), in a stack and in a publish plan.
+`take-over` and `give-back` return the same `{ "plan": ..., "outcome": ... }`:
+the plan has `givingBack`, `number`, `author`, `title`, `branch`,
+`baseBranch`, `remote`, and its actions are `fetch`, `takeOver` (with the
+PR's `base` and `head` as GitHub had them when the plan was made) and
+`giveBack`. Stack listing returns the repository
 path, trunk, stacks, hidden local count, and any truncation warnings. `watch --json` emits newline-delimited
 `{ "event": "autoLand", "state": ... }` records as its state changes.
 

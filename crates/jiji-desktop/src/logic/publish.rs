@@ -5,7 +5,7 @@
 use jiji_forge::{
     AutoLandPhase, AutoLandStatus, ChecksRollup, CiRerunReport, LandAction, LandOptions, LandPlan,
     MergeMethod, PrState, PrSummary, RepoPrState, ShipAction, StackLink, StackStatus, SubmitAction,
-    SubmitPlan,
+    SubmitPlan, TakeOverAction,
 };
 
 use super::autoland::is_interrupted;
@@ -196,6 +196,46 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
     }
 }
 
+/// One step of taking a pull request over, or of giving it back, as its
+/// card states it.
+pub fn take_over_action_text(action: &TakeOverAction) -> String {
+    match action {
+        TakeOverAction::Fetch { remote } => {
+            format!("Fetch from {remote}, so the branch here is what GitHub has now")
+        }
+        TakeOverAction::TakeOver {
+            bookmark,
+            number,
+            base,
+            ..
+        } => format!("Make {bookmark} a bookmark here, where #{number} is now, resting on {base}"),
+        TakeOverAction::GiveBack {
+            bookmark, remote, ..
+        } => format!("Remove the bookmark {bookmark} here; the branch on {remote} stays as it is"),
+    }
+}
+
+/// A submit step as the plan card states it: the action, and for a push
+/// of a branch that was taken over, whose branch it is.
+pub fn submit_step_text(plan: &SubmitPlan, action: &SubmitAction) -> String {
+    let text = submit_action_text(action, &plan.remote);
+    let SubmitAction::Push { bookmark, .. } = action else {
+        return text;
+    };
+    match plan
+        .segments
+        .iter()
+        .find(|segment| segment.bookmark == *bookmark)
+        .and_then(|segment| segment.taken_over.as_ref())
+    {
+        Some(taken) => format!(
+            "{text} ({}, taken over)",
+            other_pr(taken.number, taken.author.as_deref())
+        ),
+        None => text,
+    }
+}
+
 /// One submit action as the plan card states it.
 pub fn submit_action_text(action: &SubmitAction, remote: &str) -> String {
     match action {
@@ -274,26 +314,31 @@ pub fn submit_action_text(action: &SubmitAction, remote: &str) -> String {
             onto: None,
             above,
         } if above.is_empty() => format!("Link as a GitHub stack: {}", bookmarks.join(", ")),
-        // Pull requests above the published head that were in the stack
-        // and still sit on it go back in, on top.
+        // Pull requests above the published head go in on top: the ones
+        // that were in the stack and still sit on it, or someone else's
+        // that the link was asked to take in. The plan's note says which.
         SubmitAction::LinkStack {
             bookmarks,
             onto: None,
             above,
         } => format!(
-            "Link as a GitHub stack: {}, with {} back on top",
+            "Link as a GitHub stack: {}, with {} on top",
             bookmarks.join(", "),
-            above
-                .iter()
-                .map(|number| format!("#{number}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            pr_numbers(above)
         ),
         SubmitAction::LinkStack {
             bookmarks,
             onto: Some(stack),
-            ..
-        } => format!("Add {} to GitHub stack {stack}", bookmarks.join(", ")),
+            above,
+        } => format!(
+            "Add {} to GitHub stack {stack}",
+            bookmarks
+                .iter()
+                .cloned()
+                .chain(above.iter().map(|number| format!("#{number}")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -985,5 +1030,112 @@ mod tests {
             "Post the stack comment on feat\u{2019}s new pull request"
         );
         assert_eq!(comment(Some(7), true), "Post the stack comment on #7");
+    }
+
+    /// The card names a push of a branch that was taken over for what it
+    /// is, and words the link step so that it is true for a pull request
+    /// of someone else's that goes into the stack on top.
+    #[test]
+    fn a_push_of_a_taken_over_branch_and_a_link_that_takes_theirs_in_say_so() {
+        let segment = |bookmark: &str, taken_over| jiji_forge::SubmitSegment {
+            bookmark: bookmark.into(),
+            base: "main".into(),
+            change_ids: vec![],
+            title: String::new(),
+            pr: None,
+            taken_over,
+        };
+        let plan = SubmitPlan {
+            head_bookmark: "kim/fix".into(),
+            remote: "origin".into(),
+            base_branch: "main".into(),
+            options: Default::default(),
+            segments: vec![
+                segment("auth", None),
+                segment(
+                    "kim/fix",
+                    Some(jiji_core::snapshot::TakenOver {
+                        bookmark: "kim/fix".into(),
+                        remote: "origin".into(),
+                        number: 9,
+                        author: Some("kim".into()),
+                    }),
+                ),
+            ],
+            actions: vec![],
+            blockers: vec![],
+            warnings: vec![],
+            stack_comment_preview: None,
+            pr_template_path: None,
+        };
+        let push = |bookmark: &str| {
+            submit_step_text(
+                &plan,
+                &SubmitAction::Push {
+                    bookmark: bookmark.into(),
+                    create: false,
+                },
+            )
+        };
+        assert_eq!(push("auth"), "Push auth to origin");
+        assert_eq!(
+            push("kim/fix"),
+            "Push kim/fix to origin (#9 by @kim, taken over)"
+        );
+
+        assert_eq!(
+            submit(SubmitAction::LinkStack {
+                bookmarks: vec!["auth".into(), "profile".into()],
+                onto: None,
+                above: vec![9, 10],
+            }),
+            "Link as a GitHub stack: auth, profile, with #9 and #10 on top"
+        );
+        assert_eq!(
+            submit(SubmitAction::LinkStack {
+                bookmarks: vec![],
+                onto: Some(90),
+                above: vec![9],
+            }),
+            "Add #9 to GitHub stack 90"
+        );
+        assert_eq!(
+            submit(SubmitAction::LinkStack {
+                bookmarks: vec!["profile".into()],
+                onto: Some(90),
+                above: vec![],
+            }),
+            "Add profile to GitHub stack 90"
+        );
+    }
+
+    #[test]
+    fn taking_over_and_giving_back_read_as_what_they_do() {
+        assert_eq!(
+            take_over_action_text(&TakeOverAction::Fetch {
+                remote: "origin".into()
+            }),
+            "Fetch from origin, so the branch here is what GitHub has now"
+        );
+        assert_eq!(
+            take_over_action_text(&TakeOverAction::TakeOver {
+                bookmark: "kim/fix".into(),
+                remote: "origin".into(),
+                number: 9,
+                author: Some("kim".into()),
+                base: "profile".into(),
+                head: "0123abcd".into(),
+            }),
+            "Make kim/fix a bookmark here, where #9 is now, resting on profile"
+        );
+        assert_eq!(
+            take_over_action_text(&TakeOverAction::GiveBack {
+                bookmark: "kim/fix".into(),
+                remote: "origin".into(),
+                number: 9,
+                author: Some("kim".into()),
+            }),
+            "Remove the bookmark kim/fix here; the branch on origin stays as it is"
+        );
     }
 }

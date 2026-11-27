@@ -75,6 +75,7 @@ use crate::settings::{load_settings, load_user_settings, revset_aliases, UserCon
 use crate::snapshot::*;
 
 pub mod hidden;
+mod taken;
 
 /// Synchronous iteration over a jj-lib stream. Revsets, operation walks and
 /// evolog walks are streams since jj-lib 0.40; every backend call already
@@ -590,6 +591,189 @@ impl RepoWriteLock {
 enum RebaseScope {
     WithDescendants,
     Alone,
+}
+
+impl JjBackend {
+    /// What `git_fetch` does, and with `also` the branch of that name
+    /// from each remote that is fetched, whatever that remote is set to
+    /// bring (`remotes.<name>.fetch-bookmarks`, its refspecs).
+    fn fetch_from(
+        &self,
+        path: &Path,
+        remotes: Option<&[String]>,
+        also: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        let settings = workspace.settings().clone();
+
+        let all_remotes = git::get_all_remote_names(repo.store()).map_err(|err| {
+            BackendError::MutationFailed(format!("could not list git remotes: {err}"))
+        })?;
+
+        // Which remotes to fetch, kept in remote-listing order — the CLI's
+        // op description follows `get_all_remote_names`, not the order the
+        // names were asked for in (pinned empirically: `git.fetch =
+        // ["upstream", "mirror"]` records `…remote(s) mirror,upstream`).
+        let matching: Vec<&RemoteName> = match remotes {
+            Some(names) => {
+                let mut wanted: Vec<&str> = Vec::new();
+                for raw in names {
+                    let name = raw.trim();
+                    if name.is_empty() || wanted.contains(&name) {
+                        continue;
+                    }
+                    // Curated deviation: an explicitly-named remote that
+                    // does not exist refuses (the CLI warns "No matching
+                    // remotes" and continues) — from an explicit action
+                    // that is a stale plan.
+                    if !all_remotes.iter().any(|r| r.as_str() == name) {
+                        return Err(BackendError::MutationFailed(format!(
+                            "there is no git remote named \u{201c}{name}\u{201d}"
+                        )));
+                    }
+                    wanted.push(name);
+                }
+                all_remotes
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .filter(|r: &&RemoteName| wanted.contains(&r.as_str()))
+                    .collect()
+            }
+            None => {
+                let expr = default_fetch_remotes(&settings, &all_remotes)?;
+                let matcher = expr.to_matcher();
+                // CLI parity: a configured name with no matching remote
+                // only warns — a `git.fetch` entry pointing at a removed
+                // remote must not break the background cadence.
+                for name in expr.exact_strings() {
+                    if all_remotes.iter().all(|r| r.as_str() != name) {
+                        tracing::warn!(remote = name, "git.fetch names a remote that does not exist");
+                    }
+                }
+                all_remotes
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .filter(|r: &&RemoteName| matcher.is_match(r.as_str()))
+                    .collect()
+            }
+        };
+        if matching.is_empty() {
+            return Err(BackendError::MutationFailed(
+                "there are no git remotes to fetch from".to_owned(),
+            ));
+        }
+
+        // Per-remote branch/tag selection, like the CLI: the
+        // `remotes.<name>.fetch-bookmarks`/`fetch-tags` settings when set,
+        // else the remote's own fetch refspecs from git config. With no
+        // explicit tag selection git's implicit tag-following stays on.
+        let git_repo = git::get_git_backend(repo.store())
+            .map_err(mutation_err)?
+            .git_repo();
+        let mut expansions = Vec::with_capacity(matching.len());
+        for remote in &matching {
+            let bookmark = match remote_fetch_expression(&settings, remote, "fetch-bookmarks")? {
+                Some(expr) => expr,
+                None => {
+                    let (ignored, expr) =
+                        load_default_fetch_bookmarks(remote, &git_repo).map_err(|err| {
+                            BackendError::MutationFailed(format!(
+                                "could not read fetch refspecs for {}: {err}",
+                                remote.as_str()
+                            ))
+                        })?;
+                    for spec in ignored.0 {
+                        tracing::warn!(
+                            refspec = %spec.refspec,
+                            reason = spec.reason,
+                            "ignored a fetch refspec"
+                        );
+                    }
+                    expr
+                }
+            };
+            // A branch the caller is about to act on comes with the rest,
+            // whatever this remote is set to bring.
+            let bookmark = match also {
+                Some(name) if !bookmark.to_matcher().is_match(name) => {
+                    bookmark.union(StringExpression::exact(name))
+                }
+                _ => bookmark,
+            };
+            // Tags fetch like bookmarks since jj 0.44 (as `<name>@<remote>`,
+            // tracked by local tags); `remotes.<name>.fetch-tags` narrows
+            // them, exactly like the CLI.
+            let tag = remote_fetch_expression(&settings, remote, "fetch-tags")?
+                .unwrap_or_else(StringExpression::all);
+            let expanded = expand_fetch_refspecs(remote, GitFetchRefExpression { bookmark, tag })
+                .map_err(|err| {
+                BackendError::MutationFailed(format!("could not build fetch refspecs: {err}"))
+            })?;
+            expansions.push((*remote, expanded));
+        }
+
+        let op_description = format!(
+            "fetch from git remote(s) {}",
+            matching
+                .iter()
+                .map(|n| n.as_symbol().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let remotes_label = match &matching[..] {
+            [one] => one.as_str().to_owned(),
+            [a, b] => format!("{} and {}", a.as_str(), b.as_str()),
+            many => format!("{} remotes", many.len()),
+        };
+
+        let subprocess_options = git::GitSubprocessOptions::from_settings(&settings)
+            .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
+        let import_options = git_import_options(&settings)?;
+        let mut tx = repo.start_transaction();
+        let stats = {
+            let mut fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)
+                .map_err(mutation_err)?;
+            for (remote, expanded) in expansions {
+                fetch
+                    .fetch(remote, expanded, &mut QuietGitCallback, None)
+                    .map_err(|err| {
+                        BackendError::MutationFailed(format!(
+                            "could not fetch from {}: {err}",
+                            remote.as_str()
+                        ))
+                    })?;
+            }
+            pollster::block_on(fetch.import_refs()).map_err(mutation_err)?
+        };
+        if !stats.failed_ref_names.is_empty() {
+            tracing::warn!(
+                count = stats.failed_ref_names.len(),
+                "some fetched git refs failed to import"
+            );
+        }
+        if !tx.repo().has_changes() {
+            return Ok(MutationOutcome {
+                operation_id: None,
+                summary: format!("Nothing new on {remotes_label}"),
+                target_change: None,
+            });
+        }
+        let moved = stats.changed_remote_bookmarks.len();
+        let new_repo = finish_mutation(&mut workspace, &repo, tx, op_description)?;
+        // Nor is one this fetch found deleted.
+        taken::forget_gone(&workspace, new_repo.view());
+        let summary = match moved {
+            0 => format!("Fetched from {remotes_label}"),
+            1 => format!("Fetched 1 bookmark update from {remotes_label}"),
+            n => format!("Fetched {n} bookmark updates from {remotes_label}"),
+        };
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary,
+            target_change: None,
+        })
+    }
 }
 
 impl RepoBackend for JjBackend {
@@ -1962,6 +2146,24 @@ impl RepoBackend for JjBackend {
         })
     }
 
+    fn take_over_branch(
+        &self,
+        path: &Path,
+        request: &TakeOverRequest<'_>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.take_over_branch_impl(path, request)
+    }
+
+    fn give_back_branch(
+        &self,
+        path: &Path,
+        name: &str,
+        remote: &str,
+        number: u64,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.give_back_branch_impl(path, name, remote, number)
+    }
+
     fn delete_remote_bookmark(
         &self,
         path: &Path,
@@ -2135,27 +2337,38 @@ impl RepoBackend for JjBackend {
             );
         }
 
-        // Force-with-lease refusals: the remote moved past what the last
-        // fetch recorded. Nothing pushed → record nothing, like the CLI; a
-        // partial push keeps its operation (the remote really moved) and
-        // the error tells the rest of the story.
-        let rejected: Vec<String> = stats
+        // Two kinds of refusal. Force-with-lease: the remote moved past
+        // what the last fetch recorded. And the remote's own: a rule or a
+        // hook there turned the push down, with the branch where the
+        // last fetch saw it. They are told apart, because what to do is
+        // not the same: fetching again helps only with the first.
+        // Nothing pushed → record nothing, like the CLI; a partial push
+        // keeps its operation (the remote really moved) and the error
+        // tells the rest of the story.
+        let moved: Vec<String> = stats
             .rejected
             .iter()
-            .chain(stats.remote_rejected.iter())
             .map(|(ref_name, _)| bookmark_of_git_ref(ref_name.as_str()))
             .collect();
-        if !rejected.is_empty() && stats.pushed.is_empty() {
-            return Err(remote_moved_error(&rejected, &remote_name, None));
+        let turned_down: Vec<(String, Option<String>)> = stats
+            .remote_rejected
+            .iter()
+            .map(|(ref_name, reason)| (bookmark_of_git_ref(ref_name.as_str()), reason.clone()))
+            .collect();
+        let refused = !moved.is_empty() || !turned_down.is_empty();
+        if refused && stats.pushed.is_empty() {
+            return Err(push_refused_error(&moved, &turned_down, &remote_name, None));
         }
         let new_repo = finish_mutation(&mut workspace, &repo, tx, op_description)?;
-        if !rejected.is_empty() {
+        // A branch this push deleted is no longer one that was taken over.
+        taken::forget_gone(&workspace, new_repo.view());
+        if refused {
             let pushed: Vec<String> = stats
                 .pushed
                 .iter()
                 .map(|ref_name| bookmark_of_git_ref(ref_name.as_str()))
                 .collect();
-            return Err(remote_moved_error(&rejected, &remote_name, Some(&pushed)));
+            return Err(push_refused_error(&moved, &turned_down, &remote_name, Some(&pushed)));
         }
 
         let (pushed, deleted): (Vec<&str>, Vec<&str>) = {
@@ -2194,166 +2407,16 @@ impl RepoBackend for JjBackend {
         path: &Path,
         remotes: Option<&[String]>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
-        let settings = workspace.settings().clone();
+        self.fetch_from(path, remotes, None)
+    }
 
-        let all_remotes = git::get_all_remote_names(repo.store()).map_err(|err| {
-            BackendError::MutationFailed(format!("could not list git remotes: {err}"))
-        })?;
-
-        // Which remotes to fetch, kept in remote-listing order — the CLI's
-        // op description follows `get_all_remote_names`, not the order the
-        // names were asked for in (pinned empirically: `git.fetch =
-        // ["upstream", "mirror"]` records `…remote(s) mirror,upstream`).
-        let matching: Vec<&RemoteName> = match remotes {
-            Some(names) => {
-                let mut wanted: Vec<&str> = Vec::new();
-                for raw in names {
-                    let name = raw.trim();
-                    if name.is_empty() || wanted.contains(&name) {
-                        continue;
-                    }
-                    // Curated deviation: an explicitly-named remote that
-                    // does not exist refuses (the CLI warns "No matching
-                    // remotes" and continues) — from an explicit action
-                    // that is a stale plan.
-                    if !all_remotes.iter().any(|r| r.as_str() == name) {
-                        return Err(BackendError::MutationFailed(format!(
-                            "there is no git remote named \u{201c}{name}\u{201d}"
-                        )));
-                    }
-                    wanted.push(name);
-                }
-                all_remotes
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .filter(|r: &&RemoteName| wanted.contains(&r.as_str()))
-                    .collect()
-            }
-            None => {
-                let expr = default_fetch_remotes(&settings, &all_remotes)?;
-                let matcher = expr.to_matcher();
-                // CLI parity: a configured name with no matching remote
-                // only warns — a `git.fetch` entry pointing at a removed
-                // remote must not break the background cadence.
-                for name in expr.exact_strings() {
-                    if all_remotes.iter().all(|r| r.as_str() != name) {
-                        tracing::warn!(remote = name, "git.fetch names a remote that does not exist");
-                    }
-                }
-                all_remotes
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .filter(|r: &&RemoteName| matcher.is_match(r.as_str()))
-                    .collect()
-            }
-        };
-        if matching.is_empty() {
-            return Err(BackendError::MutationFailed(
-                "there are no git remotes to fetch from".to_owned(),
-            ));
-        }
-
-        // Per-remote branch/tag selection, like the CLI: the
-        // `remotes.<name>.fetch-bookmarks`/`fetch-tags` settings when set,
-        // else the remote's own fetch refspecs from git config. With no
-        // explicit tag selection git's implicit tag-following stays on.
-        let git_repo = git::get_git_backend(repo.store())
-            .map_err(mutation_err)?
-            .git_repo();
-        let mut expansions = Vec::with_capacity(matching.len());
-        for remote in &matching {
-            let bookmark = match remote_fetch_expression(&settings, remote, "fetch-bookmarks")? {
-                Some(expr) => expr,
-                None => {
-                    let (ignored, expr) =
-                        load_default_fetch_bookmarks(remote, &git_repo).map_err(|err| {
-                            BackendError::MutationFailed(format!(
-                                "could not read fetch refspecs for {}: {err}",
-                                remote.as_str()
-                            ))
-                        })?;
-                    for spec in ignored.0 {
-                        tracing::warn!(
-                            refspec = %spec.refspec,
-                            reason = spec.reason,
-                            "ignored a fetch refspec"
-                        );
-                    }
-                    expr
-                }
-            };
-            // Tags fetch like bookmarks since jj 0.44 (as `<name>@<remote>`,
-            // tracked by local tags); `remotes.<name>.fetch-tags` narrows
-            // them, exactly like the CLI.
-            let tag = remote_fetch_expression(&settings, remote, "fetch-tags")?
-                .unwrap_or_else(StringExpression::all);
-            let expanded = expand_fetch_refspecs(remote, GitFetchRefExpression { bookmark, tag })
-                .map_err(|err| {
-                BackendError::MutationFailed(format!("could not build fetch refspecs: {err}"))
-            })?;
-            expansions.push((*remote, expanded));
-        }
-
-        let op_description = format!(
-            "fetch from git remote(s) {}",
-            matching
-                .iter()
-                .map(|n| n.as_symbol().to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        let remotes_label = match &matching[..] {
-            [one] => one.as_str().to_owned(),
-            [a, b] => format!("{} and {}", a.as_str(), b.as_str()),
-            many => format!("{} remotes", many.len()),
-        };
-
-        let subprocess_options = git::GitSubprocessOptions::from_settings(&settings)
-            .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
-        let import_options = git_import_options(&settings)?;
-        let mut tx = repo.start_transaction();
-        let stats = {
-            let mut fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)
-                .map_err(mutation_err)?;
-            for (remote, expanded) in expansions {
-                fetch
-                    .fetch(remote, expanded, &mut QuietGitCallback, None)
-                    .map_err(|err| {
-                        BackendError::MutationFailed(format!(
-                            "could not fetch from {}: {err}",
-                            remote.as_str()
-                        ))
-                    })?;
-            }
-            pollster::block_on(fetch.import_refs()).map_err(mutation_err)?
-        };
-        if !stats.failed_ref_names.is_empty() {
-            tracing::warn!(
-                count = stats.failed_ref_names.len(),
-                "some fetched git refs failed to import"
-            );
-        }
-        if !tx.repo().has_changes() {
-            return Ok(MutationOutcome {
-                operation_id: None,
-                summary: format!("Nothing new on {remotes_label}"),
-                target_change: None,
-            });
-        }
-        let moved = stats.changed_remote_bookmarks.len();
-        let new_repo = finish_mutation(&mut workspace, &repo, tx, op_description)?;
-        let summary = match moved {
-            0 => format!("Fetched from {remotes_label}"),
-            1 => format!("Fetched 1 bookmark update from {remotes_label}"),
-            n => format!("Fetched {n} bookmark updates from {remotes_label}"),
-        };
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary,
-            target_change: None,
-        })
+    fn git_fetch_branch(
+        &self,
+        path: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.fetch_from(path, Some(&[remote.to_owned()]), Some(branch.trim()))
     }
 
     fn fetch_pr_head(
@@ -3519,6 +3582,7 @@ fn build_snapshot(
         conflicts,
         operations,
         resolve_tool: crate::merge_tool::available_tool_name(workspace.settings()),
+        taken_over: taken::taken_over_in_view(workspace, view),
     })
 }
 
@@ -4587,24 +4651,48 @@ fn bookmark_of_git_ref(qualified: &str) -> String {
         .to_owned()
 }
 
-/// The force-with-lease refusal: the remote no longer sits where the last
-/// fetch recorded it, so pushing would overwrite someone else's move.
-fn remote_moved_error(
-    rejected: &[String],
+/// A push that was refused, in part or in whole.
+///
+/// `moved` is the force-with-lease refusal: the remote no longer sits
+/// where the last fetch recorded it, so pushing would overwrite someone
+/// else's move. `turned_down` is the remote's own refusal, each with the
+/// reason it gave: a protected branch, a hook, a rule against rewriting.
+/// There the branch is where the last fetch saw it and nobody pushed to
+/// it, and saying it moved would send the user to look for commits that
+/// do not exist.
+fn push_refused_error(
+    moved: &[String],
+    turned_down: &[(String, Option<String>)],
     remote_name: &str,
     pushed: Option<&[String]>,
 ) -> BackendError {
-    let refused = rejected.join(", ");
+    let mut told: Vec<String> = Vec::new();
+    if !moved.is_empty() {
+        told.push(format!(
+            "{} moved on the remote since the last fetch; fetch, reconcile, and push again",
+            moved.join(", ")
+        ));
+    }
+    if !turned_down.is_empty() {
+        let listed: Vec<String> = turned_down
+            .iter()
+            .map(|(name, reason)| match reason.as_deref().map(str::trim) {
+                Some(reason) if !reason.is_empty() => format!("{name} ({reason})"),
+                _ => name.clone(),
+            })
+            .collect();
+        told.push(format!(
+            "{remote_name} turned down the push of {}: that is a rule or a hook there, the \
+             branch is where the last fetch saw it, and fetching again changes nothing",
+            listed.join(", ")
+        ));
+    }
+    let told = told.join(". ");
     let message = match pushed {
-        Some(pushed) if !pushed.is_empty() => format!(
-            "Pushed {} to {remote_name}, but {refused} moved on the remote since the \
-             last fetch; fetch, reconcile, and push again",
-            pushed.join(", ")
-        ),
-        _ => format!(
-            "{refused} moved on the remote since the last fetch; fetch, reconcile, \
-             and push again"
-        ),
+        Some(pushed) if !pushed.is_empty() => {
+            format!("Pushed {} to {remote_name}, but {told}", pushed.join(", "))
+        }
+        _ => told,
     };
     BackendError::MutationFailed(message)
 }
@@ -12612,6 +12700,2162 @@ mod tests {
             backend.abandon_landed(root, std::slice::from_ref(&upper_commit)).unwrap_err(),
             BackendError::ImmutableChange(_)
         ));
+    }
+
+    /// Take `name@origin` over for pull request `number`, which is based
+    /// on `base`, with nothing said about where GitHub has its head.
+    fn take_over(
+        backend: &JjBackend,
+        root: &Path,
+        name: &str,
+        number: u64,
+        author: Option<&str>,
+        base: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        backend.take_over_branch(
+            root,
+            &TakeOverRequest {
+                bookmark: name,
+                remote: "origin",
+                number,
+                author,
+                base,
+                head: None,
+            },
+        )
+    }
+
+    /// A commit in a bare repository that adds or replaces `files` on top
+    /// of `parent`, as someone else would push it; `branch` is pointed at
+    /// it. Lines of `headers` go into the commit as they are (a
+    /// `change-id` for one, which is how jj tells a change it made).
+    fn bare_change(
+        bare: &Path,
+        branch: &str,
+        parent: &str,
+        message: &str,
+        files: &[(&str, &str)],
+        headers: &[&str],
+    ) -> String {
+        use std::io::Write as _;
+        let index = tempfile::NamedTempFile::new().unwrap();
+        let run = |args: &[&str], input: Option<&str>| -> String {
+            let mut child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(bare)
+                .args(args)
+                .env("GIT_INDEX_FILE", index.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.unwrap_or_default().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        std::fs::remove_file(index.path()).unwrap();
+        run(&["read-tree", &format!("{parent}^{{tree}}")], None);
+        for (path, text) in files {
+            let blob = run(&["hash-object", "-w", "--stdin"], Some(text));
+            run(
+                &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")],
+                None,
+            );
+        }
+        let tree = run(&["write-tree"], None);
+        let who = "Upstream <upstream@example.com> 1700000000 +0000";
+        let mut object = format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n");
+        for header in headers {
+            object.push_str(header);
+            object.push('\n');
+        }
+        object.push_str(&format!("\n{message}\n"));
+        let commit = run(&["hash-object", "-t", "commit", "-w", "--stdin"], Some(&object));
+        git(bare, &["update-ref", &format!("refs/heads/{branch}"), &commit]);
+        commit
+    }
+
+    /// Someone opened a pull request on the stack, and it is taken over.
+    /// Their branch becomes a bookmark here at what the remote has, the
+    /// repository records for which pull request and whose, and nothing
+    /// is pushed. The changes under their branch, held until then, are
+    /// the user's to rewrite again: no branch of someone else's rests on
+    /// them any more.
+    #[test]
+    fn taking_over_a_branch_makes_it_a_bookmark_here_and_records_whose_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &upper_commit, "theirs: a helping change");
+        backend.git_fetch(root, None).unwrap();
+        let before = backend.open(root).unwrap();
+        assert!(before.taken_over.is_empty());
+        assert!(before.nodes.iter().find(|n| n.id == upper).unwrap().held);
+        assert!(before.bookmarks.iter().any(|b| b.name == "theirs" && !b.is_local && !b.tracked));
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!(
+                "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, at {}, and nothing \
+                 was pushed",
+                &theirs[..8]
+            )
+        );
+        let after = backend.open(root).unwrap();
+        assert_eq!(
+            after.operations[0].description,
+            "take over theirs@origin (pull request #9)"
+        );
+        assert_eq!(
+            after.taken_over,
+            [TakenOver {
+                bookmark: "theirs".into(),
+                remote: "origin".into(),
+                number: 9,
+                author: Some("kim".into()),
+            }]
+        );
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs").unwrap();
+        assert!(bookmark.is_local && bookmark.tracked);
+        assert_eq!(bookmark.sync, SyncState::Synced);
+        // Theirs is a change like any other here, and what was held under
+        // it is not held any more.
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.kind, NodeKind::Mutable);
+        assert!(theirs.starts_with(&their_node.commit_id));
+        let upper_node = after.nodes.iter().find(|n| n.id == upper).unwrap();
+        assert_eq!(upper_node.kind, NodeKind::Mutable);
+        assert!(!upper_node.held);
+        // Nothing was pushed: the branch is where they left it.
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+
+        // Taken already.
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap_err();
+        assert!(err.to_string().contains("is a bookmark here already"), "{err}");
+        // A name that another bookmark here has is not their branch.
+        bare_commit(bare.path(), "clash", &upper_commit, "theirs: another one");
+        backend.create_bookmark(root, "clash", &upper).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        let err = take_over(&backend, root, "clash", 10, None, "upper")
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("exists here and is not that branch"),
+            "{err}"
+        );
+        // And one that is not on the remote at all.
+        let err = take_over(&backend, root, "nowhere", 11, None, "upper")
+            .unwrap_err();
+        assert!(err.to_string().contains("there is no remote bookmark nowhere@origin"), "{err}");
+    }
+
+    /// From the take-over on, Jiji pushes to a branch someone else made.
+    /// Every such push carries what the last fetch saw as its lease: a
+    /// commit they pushed since is never overwritten, and the push says
+    /// that the branch moved.
+    #[test]
+    fn a_push_of_a_taken_over_branch_never_overwrites_what_they_pushed_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &upper_commit, "theirs: a helping change");
+        backend.git_fetch(root, None).unwrap();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        // Their change is amended here...
+        let snapshot = backend.open(root).unwrap();
+        let change = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.description == "theirs: a helping change")
+            .unwrap()
+            .id
+            .clone();
+        backend.describe(root, &change, "theirs: a helping change, finished").unwrap();
+        // ...and they push once more, which this repository has not seen.
+        let again = bare_commit(bare.path(), "theirs", &theirs, "theirs: one more");
+
+        let err = backend
+            .push_bookmarks(root, &["theirs".into()], None)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("theirs moved on the remote since the last fetch"),
+            "{err}"
+        );
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), again);
+
+        // With nothing of theirs in between, the same push goes through,
+        // and the commit keeps its author.
+        git(bare.path(), &["update-ref", "refs/heads/theirs", &theirs]);
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        let pushed = bare_branch(bare.path(), "theirs").unwrap();
+        assert_ne!(pushed, theirs);
+        assert_eq!(
+            git(bare.path(), &["log", "-1", "--format=%an", &pushed]),
+            git(bare.path(), &["log", "-1", "--format=%an", &theirs])
+        );
+    }
+
+    /// Giving a branch back is the reverse of taking it over: it is no
+    /// bookmark here any more, the remote branch is not touched, and the
+    /// changes under it are held again. It is refused where it would
+    /// leave something behind: changes here that were never published, or
+    /// work of the user's own that sits on the branch.
+    #[test]
+    fn giving_a_branch_back_is_the_reverse_and_strands_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &upper_commit, "theirs: a helping change");
+        backend.git_fetch(root, None).unwrap();
+
+        // Only what was taken over can be given back.
+        let err = backend.give_back_branch(root, "upper", "origin", 9).unwrap_err();
+        assert!(err.to_string().contains("was not taken over here"), "{err}");
+
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        // Still only that: a bookmark of the user's own is not given back
+        // because another branch was taken over.
+        let err = backend.give_back_branch(root, "upper", "origin", 9).unwrap_err();
+        assert!(err.to_string().contains("was not taken over here"), "{err}");
+        let outcome = backend.give_back_branch(root, "theirs", "origin", 9).unwrap();
+        assert_eq!(
+            outcome.summary,
+            "Gave back \u{201c}theirs\u{201d}: it is no bookmark here any more, and \
+             theirs@origin is as it was"
+        );
+        let after = backend.open(root).unwrap();
+        assert_eq!(
+            after.operations[0].description,
+            "give back theirs@origin (pull request #9)"
+        );
+        assert!(after.taken_over.is_empty());
+        assert!(after.bookmarks.iter().any(|b| b.name == "theirs" && !b.is_local && !b.tracked));
+        assert!(!after.bookmarks.iter().any(|b| b.name == "theirs" && b.is_local));
+        assert!(after.nodes.iter().find(|n| n.id == upper).unwrap().held);
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+        // And a push of it from here is no longer possible at all.
+        assert!(backend.push_bookmarks(root, &["theirs".into()], None).is_err());
+
+        // Taken over again, and changed here without publishing.
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        let snapshot = backend.open(root).unwrap();
+        let change = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.description == "theirs: a helping change")
+            .unwrap()
+            .id
+            .clone();
+        backend.describe(root, &change, "theirs: a helping change, finished").unwrap();
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert!(
+            err.to_string().contains("is not what origin has for it") && err.to_string().contains("Publish it"),
+            "{err}"
+        );
+        // Published, it can go back. Unless work of the user's sits on it.
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        let (mine, _) = record_change(root, &backend, &change, "mine: on theirs", &[("m.txt", "m\n")]);
+        backend.create_bookmark(root, "mine", &mine).unwrap();
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert!(
+            err.to_string().contains("\u{201c}mine\u{201d} of yours sits on \u{201c}theirs\u{201d}"),
+            "{err}"
+        );
+        assert_eq!(backend.open(root).unwrap().taken_over.len(), 1, "refused: still taken over");
+        // Without its bookmark that change is still work of the user's.
+        backend.delete_bookmark(root, "mine").unwrap();
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!("{mine} of yours sits on \u{201c}theirs\u{201d}")),
+            "{err}"
+        );
+        // Gone, what is left on the branch is a working copy with nothing
+        // in it, and that is no work to strand.
+        backend.abandon_change(root, &mine).unwrap();
+        backend.give_back_branch(root, "theirs", "origin", 9).unwrap();
+        assert!(backend.open(root).unwrap().taken_over.is_empty());
+        // Given back, the record has forgotten it: tracked by hand
+        // afterwards, the branch is a bookmark like any other of the
+        // user's, and nothing says it was taken over.
+        backend.track_bookmark(root, "theirs", "origin").unwrap();
+        let by_hand = backend.open(root).unwrap();
+        assert!(by_hand.bookmarks.iter().any(|b| b.name == "theirs" && b.is_local && b.tracked));
+        assert!(by_hand.taken_over.is_empty());
+    }
+
+    /// The record is not what a snapshot stands on. A record that cannot
+    /// be read shows nothing and the repository still opens; an entry
+    /// whose bookmark no longer tracks its branch is left over and is not
+    /// shown. The command that would change the record says what is wrong.
+    #[test]
+    fn the_record_of_taken_over_branches_never_stops_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        bare_commit(bare.path(), "theirs", &upper_commit, "theirs: a helping change");
+        backend.git_fetch(root, None).unwrap();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        assert_eq!(backend.open(root).unwrap().taken_over.len(), 1);
+
+        // Untracked by hand: the entry is left over.
+        backend.untrack_bookmark(root, "theirs", "origin").unwrap();
+        assert!(backend.open(root).unwrap().taken_over.is_empty());
+
+        // Not a record at all.
+        let record = root.join(".jj/repo/jiji/taken-over.json");
+        assert!(record.exists());
+        std::fs::write(&record, "not json").unwrap();
+        assert!(backend.open(root).unwrap().taken_over.is_empty());
+        bare_commit(bare.path(), "more", &upper_commit, "theirs: another");
+        backend.git_fetch(root, None).unwrap();
+        let err = take_over(&backend, root, "more", 10, None, "upper")
+            .unwrap_err();
+        assert!(err.to_string().contains("taken-over.json"), "{err}");
+        assert!(!backend.open(root).unwrap().bookmarks.iter().any(|b| b.name == "more" && b.is_local));
+    }
+
+    /// Their branch was built on `upper` as it was then, and the user has
+    /// rewritten `upper` since: the branch carries the earlier copy. Taken
+    /// over as it is, that copy would sit under a bookmark here beside
+    /// the current one, the same change twice. So the take-over brings
+    /// their change onto the copy the user has now, here only, and says
+    /// so; the push that follows is an ordinary one, under the lease.
+    #[test]
+    fn taking_over_a_branch_built_on_an_earlier_copy_brings_it_onto_the_current_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &earlier, "theirs: a helping change");
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!(
+                "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, and nothing was \
+                 pushed. It was built on an earlier copy of {upper}, so its one change was \
+                 rebased onto \u{201c}upper\u{201d} as it is here, here only; the next Publish \
+                 pushes that"
+            )
+        );
+        let after = backend.open(root).unwrap();
+        // One copy of every change: nothing is divergent, and theirs sits
+        // on `upper` as it is now.
+        assert!(
+            after.nodes.iter().all(|n| !n.is_divergent),
+            "{:?}",
+            after.nodes.iter().map(|n| (&n.id, n.is_divergent)).collect::<Vec<_>>()
+        );
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        assert!(bookmark.tracked);
+        assert_ne!(bookmark.sync, SyncState::Synced);
+        assert_eq!(outcome.target_change.as_deref(), Some(bookmark.target.as_str()));
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+        assert_eq!(their_node.kind, NodeKind::Mutable);
+        assert_eq!(their_node.description, "theirs: a helping change");
+        assert_eq!(after.taken_over.len(), 1);
+        // Nothing was pushed: the branch is where they left it.
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+        // Unpublished, the rebase is a change here that giving back would
+        // strand.
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert!(err.to_string().contains("is not what origin has for it"), "{err}");
+
+        // The publish that follows: their commit, on the user's current
+        // one, with its author kept.
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        let pushed = bare_branch(bare.path(), "theirs").unwrap();
+        assert_ne!(pushed, theirs);
+        assert_eq!(
+            git(bare.path(), &["rev-parse", &format!("{pushed}^")]),
+            bare_branch(bare.path(), "upper").unwrap()
+        );
+        assert_eq!(git(bare.path(), &["log", "-1", "--format=%an", &pushed]), "Upstream");
+
+        // A branch that is at the earlier copy and has nothing of its own
+        // is not taken over, and nothing is left behind.
+        git(bare.path(), &["update-ref", "refs/heads/copycat", &earlier]);
+        backend.git_fetch(root, None).unwrap();
+        let err = take_over(&backend, root, "copycat", 10, None, "upper")
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("with nothing of its own on top: there is nothing to take over"),
+            "{err}"
+        );
+        // Nor is one that is at a commit `upper` has: there is nothing in
+        // it that is not the user's already.
+        let current = bare_branch(bare.path(), "upper").unwrap();
+        git(bare.path(), &["update-ref", "refs/heads/same", &current]);
+        backend.git_fetch(root, None).unwrap();
+        let err = take_over(&backend, root, "same", 12, None, "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Could not apply the change: same@origin has nothing that is not in \
+             \u{201c}upper\u{201d} already: there is nothing to take over"
+        );
+        // Nor is one whose own change does not sit on the earlier copy in
+        // one line (here a merge of it with another commit): there is no
+        // one place to bring it to.
+        let lower_commit = bare_branch(bare.path(), "lower").unwrap();
+        let tree = git(bare.path(), &["rev-parse", &format!("{earlier}^{{tree}}")]);
+        let knot = git(
+            bare.path(),
+            &[
+                "-c",
+                "user.name=Upstream",
+                "-c",
+                "user.email=upstream@example.com",
+                "commit-tree",
+                &tree,
+                "-p",
+                &earlier,
+                "-p",
+                &lower_commit,
+                "-m",
+                "theirs: a merge",
+            ],
+        );
+        git(bare.path(), &["update-ref", "refs/heads/knot", &knot]);
+        backend.git_fetch(root, None).unwrap();
+        let err = take_over(&backend, root, "knot", 11, None, "upper")
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("is a merge: there is no one place to bring its changes to"),
+            "{err}"
+        );
+        let after = backend.open(root).unwrap();
+        assert!(!after
+            .bookmarks
+            .iter()
+            .any(|b| ["copycat", "knot", "same"].contains(&b.name.as_str()) && b.is_local));
+        assert_eq!(after.taken_over.len(), 1);
+    }
+
+    /// The same after a landing. The branch under theirs landed by squash,
+    /// and the landing rebased the rest of the stack onto trunk, leaving
+    /// their branch on the commits it replaced and out of view here. Taken
+    /// over then, their change comes onto `upper` as it is now, and the
+    /// landed commit and the earlier copy stay out of view.
+    #[test]
+    fn taking_over_after_the_branch_under_it_landed_brings_theirs_onto_the_stack() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let lower_commit = bare_branch(bare.path(), "lower").unwrap();
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &upper_commit, "theirs: on top");
+        // The landing of `lower`, as Land runs it.
+        let squash = bare_squash(bare.path(), &lower_commit, "lower (#1)");
+        backend.git_fetch(root, None).unwrap();
+        backend
+            .rebase_onto_trunk(root, "origin", "main", &upper, std::slice::from_ref(&lower_commit))
+            .unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.delete_bookmark(root, "lower").unwrap();
+        backend.abandon_landed(root, std::slice::from_ref(&lower_commit)).unwrap();
+        let before = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(!before.nodes.iter().any(|n| n.description == "theirs: on top"));
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        assert!(
+            outcome.summary.contains(&format!(
+                "It was built on an earlier copy of {upper}, so its one change was rebased onto \
+                 \u{201c}upper\u{201d} as it is here, here only"
+            )),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent && !n.held));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.description, "theirs: on top");
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+        // `upper` sits on the squash, and the landed commit is not back.
+        let upper_node = after.nodes.iter().find(|n| n.id == upper).unwrap();
+        let on = after.nodes.iter().find(|n| n.id == upper_node.parents[0]).unwrap();
+        assert!(squash.starts_with(&on.commit_id));
+        assert!(!after.nodes.iter().any(|n| n.id == lower));
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+    }
+
+    /// Their branch carries a copy of the user's change that was not made
+    /// here: someone rewrote it elsewhere. That is a second version of the
+    /// change, not an earlier one, and a take-over does not choose between
+    /// the two: it is refused, and nothing changes.
+    #[test]
+    fn a_branch_with_another_version_of_the_users_change_is_not_taken_over() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        // The same commit with other words: jj keeps a change's id in the
+        // commit's header, so this is that change, rewritten elsewhere.
+        let object = std::process::Command::new("git")
+            .arg("-C")
+            .arg(bare.path())
+            .args(["cat-file", "commit", &upper_commit])
+            .output()
+            .unwrap();
+        let object = String::from_utf8(object.stdout).unwrap();
+        assert!(object.contains("\nchange-id "), "{object}");
+        let mut write = std::process::Command::new("git")
+            .arg("-C")
+            .arg(bare.path())
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        write
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(object.replace("upper", "upper, as someone else has it").as_bytes())
+            .unwrap();
+        let elsewhere = String::from_utf8(write.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert_ne!(elsewhere, upper_commit);
+        bare_commit(bare.path(), "theirs", &elsewhere, "theirs: on their version");
+        backend.git_fetch(root, None).unwrap();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin carries a copy of {upper} that is not \
+                 an earlier copy of the one here: there are two versions of that change, and \
+                 which one stands is yours to decide. Nothing was changed"
+            )
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.taken_over.is_empty());
+        assert!(!after.bookmarks.iter().any(|b| b.name == "theirs" && b.is_local));
+    }
+
+    /// A landing under their branch leaves their commits out of view
+    /// here. Where nothing of the user's has a current copy under them
+    /// (here the user dropped the change they were built on), there is
+    /// nowhere to bring them to. Taken over, they are in view again all
+    /// the same, on the commits they were pushed on: a bookmark brings
+    /// what it points at into view, and the take-over relies on that.
+    #[test]
+    fn a_take_over_brings_their_commits_back_into_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let lower_commit = bare_branch(bare.path(), "lower").unwrap();
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_commit(bare.path(), "theirs", &upper_commit, "theirs: on top");
+        bare_squash(bare.path(), &lower_commit, "lower (#1)");
+        backend.git_fetch(root, None).unwrap();
+        backend
+            .rebase_onto_trunk(root, "origin", "main", &upper, std::slice::from_ref(&lower_commit))
+            .unwrap();
+        backend.delete_bookmark(root, "upper").unwrap();
+        backend.abandon_change(root, &upper).unwrap();
+        let before = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(!before.nodes.iter().any(|n| n.description == "theirs: on top"));
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "main")
+            .unwrap();
+        assert!(
+            outcome.summary.ends_with(&format!("at {}, and nothing was pushed", &theirs[..8])),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        assert_eq!(bookmark.sync, SyncState::Synced);
+        let their_node = after
+            .nodes
+            .iter()
+            .find(|n| n.id == bookmark.target)
+            .expect("their change is drawn");
+        assert_eq!(their_node.kind, NodeKind::Mutable);
+        assert_eq!(their_node.description, "theirs: on top");
+    }
+
+    /// The record is about a branch on its remote. Untracking the bookmark
+    /// here leaves the branch theirs, and tracking it again takes it up
+    /// again. Once the branch is gone from the remote, deleted from here
+    /// or found deleted by a fetch, the record forgets it: a branch of
+    /// that name made later is the user's own.
+    #[test]
+    fn the_record_forgets_a_branch_once_it_is_gone_from_its_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        bare_commit(bare.path(), "theirs", &upper_commit, "theirs: a helping change");
+        bare_commit(bare.path(), "more", &upper_commit, "theirs: another");
+        backend.git_fetch(root, None).unwrap();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper")
+            .unwrap();
+        take_over(&backend, root, "more", 10, Some("sam"), "upper")
+            .unwrap();
+        let taken = |backend: &JjBackend| -> Vec<u64> {
+            backend.open(root).unwrap().taken_over.iter().map(|t| t.number).collect()
+        };
+        let recorded = || -> String {
+            std::fs::read_to_string(root.join(".jj/repo/jiji/taken-over.json")).unwrap()
+        };
+        assert_eq!(taken(&backend), [9, 10]);
+
+        // Untracked here: nothing to show, and the branch is still
+        // theirs. A fetch in between changes nothing of that. Tracked
+        // again, it is the taken-over branch it was.
+        backend.untrack_bookmark(root, "theirs", "origin").unwrap();
+        bare_commit(bare.path(), "unrelated", &upper_commit, "theirs: something else");
+        backend.git_fetch(root, None).unwrap();
+        assert_eq!(taken(&backend), [10]);
+        assert!(recorded().contains("\"theirs\""), "{}", recorded());
+        backend.track_bookmark(root, "theirs", "origin").unwrap();
+        assert_eq!(taken(&backend), [9, 10]);
+
+        // Deleted on the remote from here: its life is over.
+        backend.delete_remote_bookmark(root, "theirs", "origin").unwrap();
+        assert_eq!(bare_branch(bare.path(), "theirs"), None);
+        assert!(!recorded().contains("\"theirs\""), "{}", recorded());
+        // A branch of the user's own with that name, pushed and tracked,
+        // is the user's own.
+        backend.create_bookmark(root, "theirs", &upper).unwrap();
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        let again = backend.open(root).unwrap();
+        assert!(again.bookmarks.iter().any(|b| b.name == "theirs" && b.is_local && b.tracked));
+        assert_eq!(taken(&backend), [10]);
+
+        // Deleted on the remote by someone else, and found so by a fetch.
+        git(bare.path(), &["update-ref", "-d", "refs/heads/more"]);
+        backend.git_fetch(root, None).unwrap();
+        assert!(!recorded().contains("\"more\""), "{}", recorded());
+        assert!(taken(&backend).is_empty());
+    }
+
+    /// The stale pull request the tests below start from: `theirs` (#9)
+    /// was pushed on `upper`, and the user reworded `upper` afterwards
+    /// and pushed that. Answers the user's `upper`, the commit `upper`
+    /// was when they built on it, and their commit.
+    fn stale_theirs(root: &Path, bare: &Path, backend: &JjBackend) -> (String, String, String) {
+        let (_lower, upper) = pushed_pair(root, bare, backend);
+        let earlier = bare_branch(bare, "upper").unwrap();
+        let theirs = bare_change(
+            bare,
+            "theirs",
+            &earlier,
+            "theirs: a helping change",
+            &[("help.txt", "h\n")],
+            &[],
+        );
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        (upper, earlier, theirs)
+    }
+
+    /// What a refused take-over leaves: no bookmark, no record, and no
+    /// operation.
+    fn assert_nothing_was_taken(root: &Path, backend: &JjBackend, name: &str, last: &str) {
+        let after = backend.open(root).unwrap();
+        assert!(!after.bookmarks.iter().any(|b| b.name == name && b.is_local));
+        assert!(after.bookmarks.iter().any(|b| b.name == name && !b.is_local && !b.tracked));
+        assert!(after.taken_over.is_empty());
+        assert!(!root.join(".jj/repo/jiji/taken-over.json").exists());
+        assert_eq!(after.operations[0].id, last, "{}", after.operations[0].description);
+    }
+
+    /// Kim's #10 is built on kim's #9, and #9 is stale. Taking #9 over
+    /// rebases #9's change and nothing else: #10's commit is not this
+    /// take-over's, so it gets no copy here and its branch stays on the
+    /// commit it was pushed on. Taken over afterwards, #10 comes onto #9
+    /// as that is here.
+    #[test]
+    fn a_take_over_leaves_another_branch_built_on_theirs_exactly_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let theirs = bare_change(
+            bare.path(),
+            "theirs",
+            &earlier,
+            "theirs: a helping change",
+            &[("help.txt", "h\n")],
+            &[],
+        );
+        let next =
+            bare_change(bare.path(), "next", &theirs, "next: on theirs", &[("next.txt", "n\n")], &[]);
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.ends_with(
+                "the next Publish pushes that. next@origin still builds on the commits this \
+                 replaced, and was left as it is"
+            ),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open_with(root, &SnapshotView::All).unwrap();
+        // No copy of #10's change was made here, and its branch is on the
+        // commit it was pushed on.
+        assert!(
+            !after
+                .nodes
+                .iter()
+                .any(|n| n.description == "next: on theirs" && n.kind == NodeKind::Mutable),
+            "{:?}",
+            after.nodes.iter().map(|n| (&n.description, &n.kind)).collect::<Vec<_>>()
+        );
+        assert_eq!(git(root, &["rev-parse", "refs/remotes/origin/next"]), next);
+        assert!(after.bookmarks.iter().any(|b| b.name == "next" && !b.is_local && !b.tracked));
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let their_change = after
+            .bookmarks
+            .iter()
+            .find(|b| b.name == "theirs" && b.is_local)
+            .unwrap()
+            .target
+            .clone();
+
+        // #10 in its turn: built on the earlier copy of #9's change, it
+        // comes onto the copy that is here.
+        let outcome = take_over(&backend, root, "next", 10, Some("kim"), "theirs").unwrap();
+        assert!(
+            outcome.summary.contains(&format!(
+                "It was built on an earlier copy of {their_change}, so its one change was rebased \
+                 onto \u{201c}theirs\u{201d} as it is here, here only"
+            )),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent && !n.held));
+        assert_eq!(after.taken_over.iter().map(|t| t.number).collect::<Vec<_>>(), [9, 10]);
+        let next_bookmark = after.bookmarks.iter().find(|b| b.name == "next" && b.is_local).unwrap();
+        let next_node = after.nodes.iter().find(|n| n.id == next_bookmark.target).unwrap();
+        assert_eq!(next_node.parents, std::slice::from_ref(&their_change));
+        // Published, each is on the one below, with nothing between.
+        backend
+            .push_bookmarks(root, &["theirs".into(), "next".into()], None)
+            .unwrap();
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "next^"]),
+            bare_branch(bare.path(), "theirs").unwrap()
+        );
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "theirs^"]),
+            bare_branch(bare.path(), "upper").unwrap()
+        );
+    }
+
+    /// Work of the user's own on that other branch could not stay behind
+    /// with it. The take-over is refused, with that work named and
+    /// nothing changed.
+    #[test]
+    fn a_take_over_does_not_move_another_branch_of_theirs_to_carry_the_users_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &earlier, "theirs: a helping change", &[("help.txt", "h\n")], &[]);
+        bare_change(bare.path(), "next", &theirs, "next: on theirs", &[("next.txt", "n\n")], &[]);
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        // The user builds on #10.
+        let team = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_next = team.nodes.iter().find(|n| n.description == "next: on theirs").unwrap().id.clone();
+        let (mine, _) = record_change(root, &backend, &on_next, "mine: on next", &[("m.txt", "m\n")]);
+        backend.create_bookmark(root, "mine", &mine).unwrap();
+        // That leaves a working copy on `mine`; it is parked elsewhere so
+        // that the bookmark is all there is to name.
+        backend.new_change(root, &lower).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Could not apply the change: theirs@origin has to be rebased to rest on \
+             \u{201c}upper\u{201d} as it is here, and next@origin builds on it with work of yours \
+             on top: \u{201c}mine\u{201d}. The rebase would leave that work on the commits it \
+             replaces. Move it off first. Nothing was changed"
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// A commit that is immutable for a reason of its own is not
+    /// rewritten because a take-over would like it elsewhere: here their
+    /// commit carries a tag. Refused with the commit named, from inside
+    /// the operation, and nothing of it is left: no bookmark and no
+    /// record.
+    #[test]
+    fn a_take_over_never_rewrites_what_is_immutable_for_a_reason_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &earlier, "theirs: a helping change", &[("help.txt", "h\n")], &[]);
+        git(bare.path(), &["tag", "v1", &theirs]);
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin has to be rebased to rest on \
+                 \u{201c}upper\u{201d} as it is here, and {} \u{201c}theirs: a helping \
+                 change\u{201d} cannot be rewritten: it is immutable here for a reason of its own \
+                 (a tag, your immutable_heads(), or another branch that ends on it). Nothing was \
+                 changed",
+                &theirs[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+
+        // The same for a commit that another branch of someone else's
+        // ends on, inside theirs: it is that branch's too.
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let inner =
+            bare_change(bare.path(), "theirs", &earlier, "theirs: first", &[("one.txt", "1\n")], &[]);
+        bare_change(bare.path(), "theirs", &inner, "theirs: second", &[("two.txt", "2\n")], &[]);
+        git(bare.path(), &["update-ref", "refs/heads/inner", &inner]);
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert!(
+            err.to_string().contains(&format!(
+                "{} \u{201c}theirs: first\u{201d} cannot be rewritten: it is immutable here for \
+                 a reason of its own",
+                &inner[..8]
+            )),
+            "{err}"
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// Their commit added a file, the user's topic grew from it, and they
+    /// built on that topic. The user has moved the topic off their
+    /// commits since. Bringing their branch onto the topic as it is now
+    /// would leave those commits behind. The one that landed in the
+    /// meantime is on trunk, and that accounts for it. The other is
+    /// nowhere else: not in the topic, not on trunk. The next push would
+    /// take their file out of their branch. So nothing happens, and that
+    /// commit is named, alone. Once it has landed too, nothing is in the
+    /// way.
+    #[test]
+    fn a_take_over_that_would_leave_a_commit_of_theirs_behind_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        build_colocated_repo(root, &backend);
+        add_bare_origin(root, bare.path());
+        backend.push_bookmarks(root, &["main".into()], None).unwrap();
+        let main_commit = bare_branch(bare.path(), "main").unwrap();
+        let landed_since = bare_change(
+            bare.path(),
+            "peer",
+            &main_commit,
+            "peer: lands in the meantime",
+            &[("landed.txt", "l\n")],
+            &[],
+        );
+        let peer = bare_change(
+            bare.path(),
+            "peer",
+            &landed_since,
+            "peer: a file of theirs",
+            &[("peer.txt", "p\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_peer = all.nodes.iter().find(|n| n.description == "peer: a file of theirs").unwrap().id.clone();
+        let (topic, _) = record_change(root, &backend, &on_peer, "topic", &[("topic.txt", "t\n")]);
+        backend.create_bookmark(root, "topic", &topic).unwrap();
+        backend.push_bookmarks(root, &["topic".into()], None).unwrap();
+        let topic_commit = bare_branch(bare.path(), "topic").unwrap();
+        // Their first commit lands, by squash, and the topic goes onto
+        // that trunk, off their commits. All before their branch is seen.
+        let on_trunk = bare_change(
+            bare.path(),
+            "main",
+            &main_commit,
+            "peer: lands in the meantime (#7)",
+            &[("landed.txt", "l\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let trunk_node = all.nodes.iter().find(|n| on_trunk.starts_with(&n.commit_id)).unwrap().id.clone();
+        backend.rebase_change(root, &topic, &trunk_node).unwrap();
+        backend.push_bookmarks(root, &["topic".into()], None).unwrap();
+        bare_change(bare.path(), "theirs", &topic_commit, "theirs: on topic", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "topic").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin cannot be brought onto \
+                 \u{201c}topic\u{201d} as it is here without leaving a commit behind: {} \
+                 \u{201c}peer: a file of theirs\u{201d}. It is under its changes, not in \
+                 \u{201c}topic\u{201d} and not on trunk, so the branch would lose it at the next \
+                 push. Nothing was changed",
+                &peer[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+
+        // Their file lands as well. The topic stays where it is: what
+        // accounts for the commit now is trunk as it is.
+        bare_change(
+            bare.path(),
+            "main",
+            &on_trunk,
+            "peer: a file of theirs (#8)",
+            &[("peer.txt", "p\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "topic").unwrap();
+        assert!(
+            outcome.summary.contains("so its one change was rebased onto \u{201c}topic\u{201d}"),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&topic));
+    }
+
+    /// Their branch merges in a commit that sits beside its line. Moved,
+    /// the merge would keep that commit, and the earlier copy under it,
+    /// in its history: there is no one place to bring such a branch to,
+    /// and it is refused with both commits named.
+    #[test]
+    fn a_branch_whose_changes_are_not_one_line_is_not_brought_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        let on_line =
+            bare_change(bare.path(), "theirs", &earlier, "theirs: a helping change", &[("help.txt", "h\n")], &[]);
+        let beside =
+            bare_change(bare.path(), "side", &earlier, "theirs: beside", &[("side.txt", "s\n")], &[]);
+        let tree = git(bare.path(), &["rev-parse", &format!("{on_line}^{{tree}}")]);
+        let both = git(
+            bare.path(),
+            &[
+                "-c",
+                "user.name=Upstream",
+                "-c",
+                "user.email=upstream@example.com",
+                "commit-tree",
+                &tree,
+                "-p",
+                &on_line,
+                "-p",
+                &beside,
+                "-m",
+                "theirs: both",
+            ],
+        );
+        git(bare.path(), &["update-ref", "refs/heads/theirs", &both]);
+        git(bare.path(), &["update-ref", "-d", "refs/heads/side"]);
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin has to be rebased to rest on \
+                 \u{201c}upper\u{201d} as it is here, and {} \u{201c}theirs: both\u{201d} merges \
+                 in {} \u{201c}theirs: beside\u{201d}, which is beside its line: there is no one \
+                 place to bring its changes to. Nothing was changed",
+                &both[..8],
+                &beside[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// Their change sits on `upper` as it is now, and their branch merges
+    /// in the earlier copy of `upper` beside it. By its line the branch
+    /// rests on its base, and it carries the same change of the user's
+    /// twice all the same. Taken over as it is, that would be a divergent
+    /// change under a bookmark here; it cannot be rebased out of a merge
+    /// either. Refused, with the merge and the earlier copy named.
+    #[test]
+    fn a_branch_that_merges_in_an_earlier_copy_beside_its_line_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let earlier = bare_branch(bare.path(), "upper").unwrap();
+        backend.describe(root, &upper, "upper, reworded since").unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        let current = bare_branch(bare.path(), "upper").unwrap();
+        let on_line =
+            bare_change(bare.path(), "theirs", &current, "theirs: a helping change", &[("help.txt", "h\n")], &[]);
+        let tree = git(bare.path(), &["rev-parse", &format!("{on_line}^{{tree}}")]);
+        let both = git(
+            bare.path(),
+            &[
+                "-c",
+                "user.name=Upstream",
+                "-c",
+                "user.email=upstream@example.com",
+                "commit-tree",
+                &tree,
+                "-p",
+                &on_line,
+                "-p",
+                &earlier,
+                "-m",
+                "theirs: with upper as it was",
+            ],
+        );
+        git(bare.path(), &["update-ref", "refs/heads/theirs", &both]);
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin has to be rebased to rest on \
+                 \u{201c}upper\u{201d} as it is here, and {} \u{201c}theirs: with upper as it \
+                 was\u{201d} merges in {} \u{201c}upper\u{201d}, which is beside its line: there \
+                 is no one place to bring its changes to. Nothing was changed",
+                &both[..8],
+                &earlier[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// What landed is looked for where the user's stack left trunk, too.
+    /// That is where a landing put the stack, and it holds what landed
+    /// then as it landed. Here trunk has rewritten the landed line since,
+    /// and the user's own change above rewrites it as well: neither trunk
+    /// as it is nor the base as it is shows the landed commit any more,
+    /// and it is accounted for all the same.
+    #[test]
+    fn what_landed_is_found_where_the_stack_left_trunk_whatever_changed_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let first = build_colocated_repo(root, &backend);
+        add_bare_origin(root, bare.path());
+        let (lower, _) = record_change(root, &backend, &first, "lower", &[("lower.txt", "l\n")]);
+        let (upper, _) = record_change(
+            root,
+            &backend,
+            &lower,
+            "upper",
+            &[("lower.txt", "l, and upper's word\n"), ("upper.txt", "u\n")],
+        );
+        backend.create_bookmark(root, "lower", &lower).unwrap();
+        backend.create_bookmark(root, "upper", &upper).unwrap();
+        let names = ["main".to_owned(), "lower".to_owned(), "upper".to_owned()];
+        backend.push_bookmarks(root, &names, None).unwrap();
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        let lower_commit = bare_branch(bare.path(), "lower").unwrap();
+        // `lower` lands, and the stack goes onto the squash.
+        let squash = bare_squash(bare.path(), &lower_commit, "lower (#1)");
+        backend.git_fetch(root, None).unwrap();
+        backend
+            .rebase_onto_trunk(root, "origin", "main", &upper, std::slice::from_ref(&lower_commit))
+            .unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.delete_bookmark(root, "lower").unwrap();
+        backend.abandon_landed(root, std::slice::from_ref(&lower_commit)).unwrap();
+        // Trunk goes on, over the very line that landed.
+        bare_change(bare.path(), "main", &squash, "later: another word", &[("lower.txt", "rewritten\n")], &[]);
+        bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.contains("so its one change was rebased onto \u{201c}upper\u{201d}"),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+        assert!(!their_node.has_conflict);
+    }
+
+    /// The user folded `lower` into `upper`, the change above it, after
+    /// their branch was built on the two. What their branch carries of
+    /// `lower` is no earlier copy of anything by its id, and it is not on
+    /// trunk. Its content is in the base as it is, and that accounts for
+    /// it.
+    #[test]
+    fn a_change_folded_into_the_one_above_is_accounted_for_by_the_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend
+            .squash_into(
+                root,
+                &lower,
+                &[SplitSelection {
+                    path: "lower.txt".into(),
+                    hunks: None,
+                }],
+                &upper,
+            )
+            .unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.contains(&format!(
+                "It was built on an earlier copy of {upper}, so its one change was rebased onto \
+                 \u{201c}upper\u{201d} as it is here, here only"
+            )),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.description, "theirs: on top");
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+    }
+
+    /// The change under theirs was amended after they built on it, and
+    /// landed then, by squash. What their branch carries of it is the
+    /// earlier copy: not in the stack any more, and not what trunk has.
+    /// Its later copy, made here, is what landed, and that accounts for
+    /// it: their change comes onto the stack and nothing is refused.
+    #[test]
+    fn a_change_that_was_amended_and_landed_since_is_accounted_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        // `lower` gets another line, which rebases `upper`; both are
+        // pushed, and `lower` lands.
+        backend.edit_change(root, &lower).unwrap();
+        std::fs::write(root.join("lower.txt"), "l\nand more\n").unwrap();
+        backend.refresh(root).unwrap();
+        backend.new_change(root, &upper).unwrap();
+        backend
+            .push_bookmarks(root, &["lower".into(), "upper".into()], None)
+            .unwrap();
+        let landed = bare_branch(bare.path(), "lower").unwrap();
+        bare_squash(bare.path(), &landed, "lower (#1)");
+        backend.git_fetch(root, None).unwrap();
+        backend
+            .rebase_onto_trunk(root, "origin", "main", &upper, std::slice::from_ref(&landed))
+            .unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.delete_bookmark(root, "lower").unwrap();
+        backend.abandon_landed(root, std::slice::from_ref(&landed)).unwrap();
+        // Their branch, on the stack as it was before all that.
+        let theirs =
+            bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.contains(&format!(
+                "It was built on an earlier copy of {upper}, so its one change was rebased onto \
+                 \u{201c}upper\u{201d} as it is here, here only"
+            )),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent && !n.held));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+        assert!(!their_node.has_conflict);
+        assert!(!after.nodes.iter().any(|n| n.id == lower));
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+    }
+
+    /// A branch of two commits that landed as one squash is in trunk as
+    /// a whole. The first of the two alone is not: the second rewrote its
+    /// line. They are judged together, and their branch comes onto the
+    /// stack.
+    #[test]
+    fn commits_that_landed_as_one_squash_are_accounted_for_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let first = build_colocated_repo(root, &backend);
+        add_bare_origin(root, bare.path());
+        let (one, _) = record_change(root, &backend, &first, "lower, one", &[("f.txt", "one\n")]);
+        let (two, _) = record_change(root, &backend, &one, "lower, two", &[("f.txt", "two\n")]);
+        let (upper, _) = record_change(root, &backend, &two, "upper", &[("upper.txt", "u\n")]);
+        backend.create_bookmark(root, "lower", &two).unwrap();
+        backend.create_bookmark(root, "upper", &upper).unwrap();
+        let names = ["main".to_owned(), "lower".to_owned(), "upper".to_owned()];
+        backend.push_bookmarks(root, &names, None).unwrap();
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        let landed = bare_branch(bare.path(), "lower").unwrap();
+        let squash = bare_squash(bare.path(), &landed, "lower (#1)");
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_squash = all.nodes.iter().find(|n| squash.starts_with(&n.commit_id)).unwrap().id.clone();
+        backend.rebase_change(root, &upper, &on_squash).unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.delete_bookmark(root, "lower").unwrap();
+        backend.abandon_changes(root, &[two.clone(), one.clone()]).unwrap();
+        bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.contains("so its one change was rebased onto \u{201c}upper\u{201d}"),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent && !n.held));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+    }
+
+    /// Two patches of theirs, and the first has landed on trunk since, as
+    /// an ordinary commit. The user's stack was moved onto that trunk. A
+    /// take-over replays what is theirs and not there yet: the first
+    /// patch comes out empty and is left out, so the published branch
+    /// holds it once.
+    #[test]
+    fn a_change_of_theirs_that_landed_already_is_not_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        let main_commit = bare_branch(bare.path(), "main").unwrap();
+        let landed = bare_change(
+            bare.path(),
+            "main",
+            &main_commit,
+            "theirs: first (#8)",
+            &[("first.txt", "1\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_landed = all.nodes.iter().find(|n| landed.starts_with(&n.commit_id)).unwrap().id.clone();
+        backend.rebase_change(root, &lower, &on_landed).unwrap();
+        backend
+            .push_bookmarks(root, &["lower".into(), "upper".into()], None)
+            .unwrap();
+        let first =
+            bare_change(bare.path(), "theirs", &built_on, "theirs: first", &[("first.txt", "1\n")], &[]);
+        let second =
+            bare_change(bare.path(), "theirs", &first, "theirs: second", &[("second.txt", "2\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!(
+                "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, and nothing was \
+                 pushed. It was built on an earlier copy of {upper}, so its one change was \
+                 rebased onto \u{201c}upper\u{201d} as it is here, here only; the next Publish \
+                 pushes that. One change was left out: \u{201c}upper\u{201d} holds it already"
+            )
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.description, "theirs: second");
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), second);
+        // Published: their first patch is in the history once, on trunk.
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        assert_eq!(
+            git(bare.path(), &["log", "--format=%s", "main..theirs"]),
+            "theirs: second\nupper\nlower"
+        );
+    }
+
+    /// A branch whose only change has landed has nothing left to take
+    /// over once that change is left out. It is refused, and nothing of
+    /// the attempt stays: no bookmark, no record, no operation.
+    #[test]
+    fn a_branch_whose_only_change_landed_already_has_nothing_to_take_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, _upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        let main_commit = bare_branch(bare.path(), "main").unwrap();
+        let landed = bare_change(
+            bare.path(),
+            "main",
+            &main_commit,
+            "theirs: first (#8)",
+            &[("first.txt", "1\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_landed = all.nodes.iter().find(|n| landed.starts_with(&n.commit_id)).unwrap().id.clone();
+        backend.rebase_change(root, &lower, &on_landed).unwrap();
+        backend
+            .push_bookmarks(root, &["lower".into(), "upper".into()], None)
+            .unwrap();
+        bare_change(bare.path(), "done", &built_on, "theirs: first", &[("first.txt", "1\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "done", 8, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Could not apply the change: everything done@origin has is in \u{201c}upper\u{201d} \
+             already: there is nothing to take over"
+        );
+        assert_nothing_was_taken(root, &backend, "done", &last);
+    }
+
+    /// The same where trunk has their change under the id it has on
+    /// their branch, as a landing that keeps ids leaves it. In the same
+    /// form, it is left out, and nothing ends up twice. In another form,
+    /// replaying it would make the change divergent, and the take-over is
+    /// refused with their commit named and nothing changed.
+    #[test]
+    fn a_change_of_theirs_that_trunk_has_under_the_same_id_is_not_taken_twice() {
+        let change_id = "change-id kkkkllllmmmmnnnnooooppppqqqqrrrr";
+        let scenario = |landed_text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let bare = tempfile::tempdir().unwrap();
+            let backend = test_backend();
+            let root = dir.path();
+            build_colocated_repo(root, &backend);
+            add_bare_origin(root, bare.path());
+            backend.push_bookmarks(root, &["main".into()], None).unwrap();
+            let main_commit = bare_branch(bare.path(), "main").unwrap();
+            let first = bare_change(
+                bare.path(),
+                "theirs",
+                &main_commit,
+                "theirs: first",
+                &[("first.txt", "1\n")],
+                &[change_id],
+            );
+            bare_change(bare.path(), "theirs", &first, "theirs: second", &[("second.txt", "2\n")], &[]);
+            // On trunk under the same id, in another commit.
+            bare_change(
+                bare.path(),
+                "main",
+                &main_commit,
+                "theirs: first (#8)",
+                &[("first.txt", landed_text)],
+                &[change_id],
+            );
+            backend.git_fetch(root, None).unwrap();
+            let last = backend.open(root).unwrap().operations[0].id.clone();
+            let result = take_over(&backend, root, "theirs", 9, Some("kim"), "main");
+            (dir, backend, first, last, result)
+        };
+
+        let (dir, backend, _first, _last, result) = scenario("1\n");
+        assert_eq!(
+            result.unwrap().summary,
+            "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, and nothing was pushed. \
+             It carried a change that trunk has already, so its one change was rebased onto \
+             \u{201c}main\u{201d} as it is here, here only; the next Publish pushes that. One \
+             change was left out: \u{201c}main\u{201d} holds it already"
+        );
+        let after = backend.open(dir.path()).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.description, "theirs: second");
+
+        let (dir, backend, first, last, result) = scenario("as it landed\n");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!(
+                "Could not apply the change: theirs@origin has a change that \u{201c}main\u{201d} \
+                 has already, in another form: {} \u{201c}theirs: first\u{201d}. Which of the two \
+                 stands is yours to decide. Nothing was changed",
+                &first[..8]
+            )
+        );
+        assert_nothing_was_taken(dir.path(), &backend, "theirs", &last);
+    }
+
+    /// Whose a commit is, is told from the pull request's base, and a
+    /// bookmark that happens to sit on their head changes nothing of it:
+    /// here the one a review fetch leaves. The stale branch is brought
+    /// onto its base all the same.
+    #[test]
+    fn a_review_bookmark_on_their_head_does_not_make_their_commits_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (upper, _earlier, _theirs) = stale_theirs(root, bare.path(), &backend);
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let their_node = all
+            .nodes
+            .iter()
+            .find(|n| n.description == "theirs: a helping change")
+            .unwrap()
+            .id
+            .clone();
+        backend.create_bookmark(root, "pr/9", &their_node).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.contains("rebased onto \u{201c}upper\u{201d} as it is here"),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.parents, std::slice::from_ref(&upper));
+    }
+
+    /// The base has gone on since their branch was built: the user added
+    /// a change to `upper`. Their branch sits beside that change, in the
+    /// middle of `upper`, and published from there it would be a part of
+    /// some other stack than the one its pull request names. It is
+    /// brought onto `upper` as it is.
+    #[test]
+    fn a_branch_whose_base_has_gone_on_is_brought_onto_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        let (more, _) = record_change(root, &backend, &upper, "upper, part two", &[("two.txt", "2\n")]);
+        backend.move_bookmark(root, "upper", &more).unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        let one =
+            bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        bare_change(bare.path(), "theirs", &one, "theirs: and more", &[("more.txt", "m\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert_eq!(
+            outcome.summary,
+            "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, and nothing was pushed. \
+             \u{201c}upper\u{201d} has gone on since it was built, so its 2 changes were rebased \
+             onto \u{201c}upper\u{201d} as it is here, here only; the next Publish pushes that"
+        );
+        let after = backend.open(root).unwrap();
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let top = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(top.description, "theirs: and more");
+        let bottom = after.nodes.iter().find(|n| n.id == top.parents[0]).unwrap();
+        assert_eq!(bottom.description, "theirs: on top");
+        assert_eq!(bottom.parents, std::slice::from_ref(&more));
+    }
+
+    /// Their pull request names `upper` as its base, and their branch
+    /// reaches `upper` only through the second parent of a merge: by
+    /// first parents, the line a stack follows, it sits on trunk. There
+    /// is no one place to bring a merge to, so it is refused rather than
+    /// taken over into some other stack.
+    #[test]
+    fn a_branch_that_reaches_its_base_only_beside_its_line_is_not_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let main_commit = bare_branch(bare.path(), "main").unwrap();
+        let tree = git(bare.path(), &["rev-parse", &format!("{upper_commit}^{{tree}}")]);
+        let knot = git(
+            bare.path(),
+            &[
+                "-c",
+                "user.name=Upstream",
+                "-c",
+                "user.email=upstream@example.com",
+                "commit-tree",
+                &tree,
+                "-p",
+                &main_commit,
+                "-p",
+                &upper_commit,
+                "-m",
+                "theirs: upper, merged into trunk",
+            ],
+        );
+        git(bare.path(), &["update-ref", "refs/heads/theirs", &knot]);
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin has to be rebased to rest on \
+                 \u{201c}upper\u{201d} as it is here, and its bottom change {} \u{201c}theirs: \
+                 upper, merged into trunk\u{201d} is a merge: there is no one place to bring its \
+                 changes to. Nothing was changed",
+                &knot[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// A branch with more commits than a take-over reads is not judged
+    /// by the ones it did read: it is refused.
+    #[test]
+    fn a_branch_too_long_to_check_is_not_taken_over() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_upper, earlier, _theirs) = stale_theirs(root, bare.path(), &backend);
+        // 501 commits of theirs on the earlier copy.
+        let mut stream = String::new();
+        for index in 0..501 {
+            let message = format!("theirs: step {index}");
+            stream.push_str("commit refs/heads/long\n");
+            stream.push_str("committer Upstream <upstream@example.com> 1700000000 +0000\n");
+            stream.push_str(&format!("data {}\n{message}\n", message.len()));
+            if index == 0 {
+                stream.push_str(&format!("from {earlier}\n"));
+            }
+            let text = format!("{index}\n");
+            stream.push_str(&format!("M 100644 inline long.txt\ndata {}\n{text}\n", text.len()));
+        }
+        let mut import = std::process::Command::new("git")
+            .arg("-C")
+            .arg(bare.path())
+            .args(["fast-import", "--quiet"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        import.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
+        assert!(import.wait().unwrap().success());
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "long", 10, Some("kim"), "upper").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Could not apply the change: long@origin has more than 500 commits that are not in \
+             \u{201c}upper\u{201d}: too many to check that taking it over loses nothing"
+        );
+        let after = backend.open(root).unwrap();
+        assert!(!after.bookmarks.iter().any(|b| b.name == "long" && b.is_local));
+        assert_eq!(after.operations[0].id, last);
+    }
+
+    /// The user squashed `upper` into `lower` after their branch was
+    /// built on it. Their branch still carries `upper` as a commit of its
+    /// own, and replayed it would come back, empty, under their change.
+    /// What comes out empty is in the base already and is left out.
+    #[test]
+    fn a_change_the_user_squashed_away_does_not_come_back_with_their_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        bare_change(bare.path(), "theirs", &built_on, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.squash_change(root, &upper).unwrap();
+        backend
+            .push_bookmarks(root, &["lower".into(), "upper".into()], None)
+            .unwrap();
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!(
+                "Took over \u{201c}theirs\u{201d}: it is a bookmark here now, and nothing was \
+                 pushed. It was built on an earlier copy of {lower}, so its one change was \
+                 rebased onto \u{201c}upper\u{201d} as it is here, here only; the next Publish \
+                 pushes that. One change was left out: \u{201c}upper\u{201d} holds it already"
+            )
+        );
+        let after = backend.open(root).unwrap();
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let their_node = after.nodes.iter().find(|n| n.id == bookmark.target).unwrap();
+        assert_eq!(their_node.description, "theirs: on top");
+        assert_eq!(their_node.parents, std::slice::from_ref(&lower));
+    }
+
+    /// A later copy of a commit, made here, accounts for it only when
+    /// that copy has reached the base or trunk. Here the user took their
+    /// file out of a local copy of their commit and discarded that edit:
+    /// the copy changes nothing, so it would be "in" trunk wherever one
+    /// asked, and it has reached nowhere. Their commit is still the only
+    /// place their file is, and the take-over is refused and names it.
+    #[test]
+    fn a_copy_of_their_commit_that_was_emptied_here_and_discarded_accounts_for_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let first = build_colocated_repo(root, &backend);
+        add_bare_origin(root, bare.path());
+        backend.push_bookmarks(root, &["main".into()], None).unwrap();
+        let main_commit = bare_branch(bare.path(), "main").unwrap();
+        let peer = bare_change(
+            bare.path(),
+            "peer",
+            &main_commit,
+            "peer: a file of theirs",
+            &[("peer.txt", "p\n")],
+            &[],
+        );
+        backend.git_fetch(root, None).unwrap();
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let on_peer = all.nodes.iter().find(|n| n.description == "peer: a file of theirs").unwrap().id.clone();
+        let (topic, _) = record_change(root, &backend, &on_peer, "topic", &[("topic.txt", "t\n")]);
+        backend.create_bookmark(root, "topic", &topic).unwrap();
+        backend.push_bookmarks(root, &["topic".into()], None).unwrap();
+        let topic_commit = bare_branch(bare.path(), "topic").unwrap();
+        backend.rebase_change(root, &topic, &first).unwrap();
+        backend.push_bookmarks(root, &["topic".into()], None).unwrap();
+        // Their commit, edited here as `--ignore-immutable` allows: the
+        // file is taken out, and the edit is thrown away.
+        write_repo_config(
+            root,
+            "[revset-aliases]\n'immutable_heads()' = 'present(trunk())'\n",
+        );
+        backend.edit_change(root, &on_peer).unwrap();
+        std::fs::remove_file(root.join("peer.txt")).unwrap();
+        backend.refresh(root).unwrap();
+        backend.new_change(root, &topic).unwrap();
+        backend.abandon_change(root, &on_peer).unwrap();
+        write_repo_config(root, "");
+        bare_change(bare.path(), "theirs", &topic_commit, "theirs: on topic", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+
+        let err = take_over(&backend, root, "theirs", 9, Some("kim"), "topic").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin cannot be brought onto \
+                 \u{201c}topic\u{201d} as it is here without leaving a commit behind: {} \
+                 \u{201c}peer: a file of theirs\u{201d}. It is under its changes, not in \
+                 \u{201c}topic\u{201d} and not on trunk, so the branch would lose it at the next \
+                 push. Nothing was changed",
+                &peer[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+    }
+
+    /// A bookmark here that sits on their changes counts as the user's
+    /// and is rebased with them: a branch of the user's own, or the
+    /// bookmark a review fetch left on a pull request that was built on
+    /// theirs. The rebase is not of their pull request alone then, and
+    /// its result names what went along.
+    #[test]
+    fn a_take_over_names_the_bookmarks_here_that_were_rebased_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_upper, _earlier, _theirs) = stale_theirs(root, bare.path(), &backend);
+        let all = backend.open_with(root, &SnapshotView::All).unwrap();
+        let their_node = all
+            .nodes
+            .iter()
+            .find(|n| n.description == "theirs: a helping change")
+            .unwrap()
+            .id
+            .clone();
+        let (mine, _) = record_change(root, &backend, &their_node, "mine: on theirs", &[("m.txt", "m\n")]);
+        backend.create_bookmark(root, "mine", &mine).unwrap();
+        backend.create_bookmark(root, "pr/12", &mine).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.ends_with(
+                "the next Publish pushes that. \u{201c}mine\u{201d} and \u{201c}pr/12\u{201d} sit \
+                 on it and were rebased with it, here only"
+            ),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        let theirs = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        let mine_node = after.nodes.iter().find(|n| n.id == mine).unwrap();
+        assert_eq!(mine_node.parents, std::slice::from_ref(&theirs.target));
+        assert!(after.nodes.iter().all(|n| !n.is_divergent));
+    }
+
+    /// A rebase can leave conflicts, and a take-over that made one says
+    /// so, before a publish finds them.
+    #[test]
+    fn a_take_over_says_when_its_rebase_left_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_lower, upper) = pushed_pair(root, bare.path(), &backend);
+        let built_on = bare_branch(bare.path(), "upper").unwrap();
+        bare_change(
+            bare.path(),
+            "theirs",
+            &built_on,
+            "theirs: another word",
+            &[("upper.txt", "theirs\n")],
+            &[],
+        );
+        backend.edit_change(root, &upper).unwrap();
+        std::fs::write(root.join("upper.txt"), "mine\n").unwrap();
+        backend.refresh(root).unwrap();
+        backend.new_change(root, &upper).unwrap();
+        backend.push_bookmarks(root, &["upper".into()], None).unwrap();
+        backend.git_fetch(root, None).unwrap();
+
+        let outcome = take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(
+            outcome.summary.ends_with(
+                "the next Publish pushes that. One change was left with conflicts: resolve it \
+                 before you publish"
+            ),
+            "{}",
+            outcome.summary
+        );
+        let after = backend.open(root).unwrap();
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "theirs" && b.is_local).unwrap();
+        assert!(after.nodes.iter().find(|n| n.id == bookmark.target).unwrap().has_conflict);
+    }
+
+    /// The branch that is taken over is the pull request as GitHub has
+    /// it. A fetch can succeed and not bring it, and its author can push
+    /// in between: a branch that is not at the pull request's head is
+    /// refused, with what to do.
+    #[test]
+    fn a_take_over_refuses_a_branch_that_is_not_where_the_pull_request_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &upper_commit, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        // They push once more, and this repository does not fetch it.
+        let pushed_since =
+            bare_change(bare.path(), "theirs", &theirs, "theirs: one more", &[("more.txt", "m\n")], &[]);
+        let last = backend.open(root).unwrap().operations[0].id.clone();
+        let request = |head| TakeOverRequest {
+            bookmark: "theirs",
+            remote: "origin",
+            number: 9,
+            author: Some("kim"),
+            base: "upper",
+            head,
+        };
+
+        let err = backend.take_over_branch(root, &request(Some(&pushed_since))).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: theirs@origin is at {} here, and #9 was at {} on \
+                 GitHub when this was planned: the fetch did not bring it, or it was pushed to \
+                 since. Fetch that branch (jj git fetch --branch theirs) and take it over again",
+                &theirs[..8],
+                &pushed_since[..8]
+            )
+        );
+        assert_nothing_was_taken(root, &backend, "theirs", &last);
+        // At the head GitHub names, in full or abbreviated, it is taken.
+        backend.take_over_branch(root, &request(Some(&theirs[..10]))).unwrap();
+        assert_eq!(backend.open(root).unwrap().taken_over.len(), 1);
+    }
+
+    /// A take-over that rebased their branch is here only until the next
+    /// Publish. When its author pushes once more before that, the fetch
+    /// brings their new commit on the branch as it was: the bookmark is
+    /// conflicted, and the earlier copies are back in view under a branch
+    /// that is a bookmark here now, so the user's own `upper` reads as
+    /// divergent too. The way out the refusals name works: their new
+    /// commit goes onto the branch as it is here, the bookmark onto that,
+    /// and the earlier copies are abandoned. What is published then is
+    /// every change once, theirs on the user's current ones.
+    #[test]
+    fn a_push_of_theirs_after_a_rebasing_take_over_is_brought_together_by_rebasing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_upper, _earlier, theirs) = stale_theirs(root, bare.path(), &backend);
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        let more =
+            bare_change(bare.path(), "theirs", &theirs, "theirs: one more", &[("more.txt", "m\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+
+        let snapshot = backend.open_with(root, &SnapshotView::All).unwrap();
+        let conflict = snapshot
+            .conflicts
+            .iter()
+            .find(|c| c.id == "bookmark-theirs")
+            .expect("the bookmark is conflicted");
+        let here = conflict.targets[0].clone();
+        let node = |description: &str, with_bookmark: bool| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|n| n.description == description && n.bookmarks.is_empty() != with_bookmark)
+                .unwrap_or_else(|| panic!("{description} {with_bookmark}"))
+        };
+        // The user's own change is here twice, and so is theirs.
+        assert!(node("upper, reworded since", true).diverged_here());
+        let earlier_upper = node("upper", false);
+        assert!(earlier_upper.diverged_here());
+        let earlier_theirs = node("theirs: a helping change", false);
+        assert!(earlier_theirs.diverged_here());
+        let their_new = node("theirs: one more", true).id.clone();
+        assert!(more.starts_with(&node("theirs: one more", true).commit_id));
+
+        // Rebase their new commit onto the branch as it is here, point
+        // the bookmark at the result, abandon the earlier copies.
+        backend.rebase_change(root, &their_new, &here).unwrap();
+        backend.move_bookmark(root, "theirs", &their_new).unwrap();
+        backend
+            .abandon_changes(root, &[earlier_theirs.id.clone(), earlier_upper.id.clone()])
+            .unwrap();
+        let after = backend.open_with(root, &SnapshotView::All).unwrap();
+        assert!(after.conflicts.is_empty(), "{:?}", after.conflicts);
+        assert!(
+            after.nodes.iter().all(|n| !n.is_divergent),
+            "{:?}",
+            after.nodes.iter().map(|n| (&n.id, &n.description, n.is_divergent)).collect::<Vec<_>>()
+        );
+        // The push goes through under the lease on what was fetched, and
+        // the branch is their two changes on `upper` as it is now.
+        backend.push_bookmarks(root, &["theirs".into()], None).unwrap();
+        assert_eq!(
+            git(bare.path(), &["log", "--format=%s", "main..theirs"]),
+            "theirs: one more\ntheirs: a helping change\nupper, reworded since\nlower"
+        );
+        assert_eq!(
+            git(bare.path(), &["rev-parse", "theirs~2"]),
+            bare_branch(bare.path(), "upper").unwrap()
+        );
+    }
+
+    /// The state a landing must not go through: a stale branch of theirs
+    /// made a bookmark as it is (tracked by hand, without the take-over).
+    /// The earlier copy of the user's change sits in their branch, under
+    /// a bookmark of this repository, and both copies read as divergent
+    /// here. Publish refuses to push such a change, and Land refuses a
+    /// stack that holds one.
+    #[test]
+    fn a_stale_branch_tracked_by_hand_holds_a_change_that_is_divergent_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_upper, earlier, _theirs) = stale_theirs(root, bare.path(), &backend);
+        // Before: the earlier copy is only what their branch still has.
+        let before = backend.open(root).unwrap();
+        let upper_node = before.nodes.iter().find(|n| n.description == "upper, reworded since").unwrap();
+        assert!(!upper_node.diverged_here());
+
+        backend.track_bookmark(root, "theirs", "origin").unwrap();
+        let snapshot = backend.open(root).unwrap();
+        let their_node = snapshot.nodes.iter().find(|n| n.bookmarks == ["theirs"]).unwrap();
+        let under_theirs = snapshot.nodes.iter().find(|n| n.id == their_node.parents[0]).unwrap();
+        assert!(earlier.starts_with(&under_theirs.commit_id));
+        assert_eq!(under_theirs.description, "upper");
+        assert!(under_theirs.diverged_here());
+        let upper_node = snapshot.nodes.iter().find(|n| n.description == "upper, reworded since").unwrap();
+        assert!(upper_node.diverged_here());
+    }
+
+    /// A repository can be set to fetch only some branches from a remote,
+    /// and then a fetch that succeeds leaves their branch where it was
+    /// seen last. The fetch a take-over makes names the branch, so it
+    /// comes all the same, and the take-over is of the pull request as
+    /// GitHub has it.
+    #[test]
+    fn a_fetch_for_a_take_over_brings_the_branch_whatever_the_repository_fetches() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &upper_commit, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        write_repo_config(root, "[remotes.origin]\nfetch-bookmarks = \"main\"\n");
+        let pushed_since =
+            bare_change(bare.path(), "theirs", &theirs, "theirs: one more", &[("more.txt", "m\n")], &[]);
+        let seen = |root: &Path| git(root, &["rev-parse", "refs/remotes/origin/theirs"]);
+
+        // An ordinary fetch succeeds, and their branch is where it was.
+        backend.git_fetch(root, Some(&["origin".to_owned()])).unwrap();
+        assert_eq!(seen(root), theirs);
+        backend.git_fetch_branch(root, "origin", "theirs").unwrap();
+        assert_eq!(seen(root), pushed_since);
+        backend
+            .take_over_branch(
+                root,
+                &TakeOverRequest {
+                    bookmark: "theirs",
+                    remote: "origin",
+                    number: 9,
+                    author: Some("kim"),
+                    base: "upper",
+                    head: Some(&pushed_since),
+                },
+            )
+            .unwrap();
+        // A branch the remote does not have is no error of the fetch.
+        backend.git_fetch_branch(root, "origin", "no-such-branch").unwrap();
+    }
+
+    /// A remote can turn a push down by a rule of its own: a protected
+    /// branch, a hook, here a rule against rewriting. The branch is where
+    /// the last fetch saw it and nobody pushed to it, and the refusal
+    /// says that, with the remote's reason. It is not told as a branch
+    /// that moved, which for a branch that was taken over would read as
+    /// its author having pushed again.
+    #[test]
+    fn a_push_the_remote_turned_down_is_not_told_as_a_branch_that_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &upper_commit, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        let change = backend
+            .open(root)
+            .unwrap()
+            .bookmarks
+            .iter()
+            .find(|b| b.name == "theirs" && b.is_local)
+            .unwrap()
+            .target
+            .clone();
+        backend.describe(root, &change, "theirs: on top, reworded").unwrap();
+        git(bare.path(), &["config", "receive.denyNonFastForwards", "true"]);
+
+        let err = backend
+            .push_bookmarks(root, &["theirs".into()], None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("origin turned down the push of theirs")
+                && err.contains("the branch is where the last fetch saw it"),
+            "{err}"
+        );
+        assert!(!err.contains("moved on the remote"), "{err}");
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+    }
+
+    /// Giving back removes the bookmark here, and a bookmark that another
+    /// remote follows too would then be a deletion waiting for the next
+    /// push there. It is refused until that is undone. So is giving back
+    /// for another pull request than the one the branch was taken over
+    /// for, and giving back while a change of the user's with something
+    /// in it sits on the branch.
+    #[test]
+    fn giving_back_refuses_what_would_delete_or_strand_or_is_not_what_was_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        let theirs =
+            bare_change(bare.path(), "theirs", &upper_commit, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        // Another branch of someone else's sits on theirs throughout. It
+        // is no work of the user's, and never what stops a give-back.
+        bare_change(bare.path(), "next", &theirs, "next: on theirs", &[("next.txt", "n\n")], &[]);
+        add_bare_remote(root, bare.path(), "other");
+        backend.git_fetch(root, None).unwrap();
+        backend.git_fetch(root, Some(&["other".to_owned()])).unwrap();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+
+        // Another pull request's number.
+        let err = backend.give_back_branch(root, "theirs", "origin", 12).unwrap_err();
+        assert!(
+            err.to_string().contains("was taken over for #9, not for #12"),
+            "{err}"
+        );
+        // Followed on a second remote.
+        backend.track_bookmark(root, "theirs", "other").unwrap();
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Could not apply the change: \u{201c}theirs\u{201d} follows theirs@other too: given \
+             back, the next push there would delete that branch. Stop following it there first \
+             (jj bookmark untrack theirs@other)"
+        );
+        assert_eq!(backend.open(root).unwrap().taken_over.len(), 1);
+        backend.untrack_bookmark(root, "theirs", "other").unwrap();
+        // A working copy on the branch with something in it.
+        let their_change = backend
+            .open(root)
+            .unwrap()
+            .bookmarks
+            .iter()
+            .find(|b| b.name == "theirs" && b.is_local)
+            .unwrap()
+            .target
+            .clone();
+        backend.new_change(root, &their_change).unwrap();
+        std::fs::write(root.join("mine.txt"), "m\n").unwrap();
+        let working_copy = backend.refresh(root).unwrap().working_copy;
+        let err = backend.give_back_branch(root, "theirs", "origin", 9).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not apply the change: {working_copy} of yours sits on \
+                 \u{201c}theirs\u{201d}: given back, that work would rest on someone else's \
+                 branch. Move it off first, or keep \u{201c}theirs\u{201d}"
+            )
+        );
+        // With nothing in it, it is no work to strand.
+        std::fs::remove_file(root.join("mine.txt")).unwrap();
+        backend.refresh(root).unwrap();
+        backend.give_back_branch(root, "theirs", "origin", 9).unwrap();
+        assert!(backend.open(root).unwrap().taken_over.is_empty());
+        assert_eq!(bare_branch(bare.path(), "theirs").unwrap(), theirs);
+    }
+
+    /// The app and the command are two processes with one record. Each
+    /// holds the record's lock from its read to its write, so one waits
+    /// for the other and neither writes a list that lacks the other's
+    /// entry.
+    #[test]
+    fn a_change_to_the_record_waits_for_one_that_is_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        pushed_pair(root, bare.path(), &backend);
+        let upper_commit = bare_branch(bare.path(), "upper").unwrap();
+        bare_change(bare.path(), "theirs", &upper_commit, "theirs: on top", &[("help.txt", "h\n")], &[]);
+        backend.git_fetch(root, None).unwrap();
+        let record_dir = root.join(".jj/repo/jiji");
+        std::fs::create_dir_all(&record_dir).unwrap();
+        let lock = jj_lib::lock::FileLock::lock(record_dir.join("taken-over.lock")).unwrap();
+        let held_for = std::time::Duration::from_millis(400);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(held_for);
+            drop(lock);
+        });
+        let started = std::time::Instant::now();
+        take_over(&backend, root, "theirs", 9, Some("kim"), "upper").unwrap();
+        assert!(started.elapsed() >= held_for, "{:?}", started.elapsed());
+        holder.join().unwrap();
+        assert_eq!(backend.open(root).unwrap().taken_over.len(), 1);
     }
 
     /// Where nothing is taken apart, settled is what jj calls immutable

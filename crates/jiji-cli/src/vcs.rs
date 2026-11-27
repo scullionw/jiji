@@ -1,9 +1,9 @@
 //! Local host for the shared workflow executors. Each read uses a full,
 //! fresh snapshot; every write goes through the same jj-lib backend as the app.
 
-use jiji_core::snapshot::{LandedCheck, TipCheck};
+use jiji_core::snapshot::{LandedCheck, TakeOverRequest, TipCheck};
 use jiji_core::{BackendError, JjBackend, RepoBackend, RepoSnapshot};
-use jiji_forge::{LandVcs, ShipVcs, SubmitVcs};
+use jiji_forge::{LandVcs, ShipVcs, SubmitVcs, TakeOverVcs};
 use std::path::PathBuf;
 
 pub struct LocalVcs {
@@ -26,6 +26,29 @@ impl SubmitVcs for LocalVcs {
     fn create_bookmark(&self, name: &str, change: &str) -> Result<String, BackendError> {
         self.backend
             .create_bookmark(&self.path, name, change)
+            .map(|o| o.summary)
+    }
+}
+
+impl TakeOverVcs for LocalVcs {
+    fn fetch_branch(&self, remote: &str, bookmark: &str) -> Result<String, BackendError> {
+        self.backend
+            .git_fetch_branch(&self.path, remote, bookmark)
+            .map(|o| o.summary)
+    }
+    fn take_over(&self, request: &TakeOverRequest<'_>) -> Result<String, BackendError> {
+        self.backend
+            .take_over_branch(&self.path, request)
+            .map(|o| o.summary)
+    }
+    fn give_back(
+        &self,
+        bookmark: &str,
+        remote: &str,
+        number: u64,
+    ) -> Result<String, BackendError> {
+        self.backend
+            .give_back_branch(&self.path, bookmark, remote, number)
             .map(|o| o.summary)
     }
 }

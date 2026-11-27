@@ -1,7 +1,7 @@
 //! PR badge presentation: how an open pull request reads as a compact
 //! badge on graph rows and in the change header.
 
-use jiji_core::snapshot::BookmarkState;
+use jiji_core::snapshot::{BookmarkState, RepoSnapshot};
 use jiji_forge::{ChecksRollup, PrState, PrSummary, RepoPrState, ReviewDecision};
 
 use super::inspect::Tone;
@@ -17,6 +17,29 @@ pub fn pr_for_bookmark<'a>(
         return None;
     }
     prs?.by_branch.get(&bookmark.name)
+}
+
+/// The pull requests that were taken over here, as (number, "#9 by
+/// @kim", branch): the ones "Give back" is offered for. A branch keeps
+/// the pull request it was taken over for, whatever else was opened from
+/// it since; a record whose branch has only another pull request by now
+/// is a name used again, and is not listed.
+pub fn taken_over_rows(
+    snapshot: &RepoSnapshot,
+    prs: Option<&RepoPrState>,
+) -> Vec<(u64, String, String)> {
+    let prs = prs.map(|prs| jiji_forge::for_plans(prs, snapshot, None));
+    snapshot
+        .taken_over
+        .iter()
+        .filter_map(|entry| {
+            let pr = prs
+                .as_ref()
+                .and_then(|prs| prs.by_branch.get(&entry.bookmark));
+            jiji_forge::takeover::taken_over(snapshot, &entry.bookmark, pr, None)
+        })
+        .map(|taken| (taken.number, taken.by_author(), taken.bookmark))
+        .collect()
 }
 
 /// Badge tone, which doubles as its plain state word. Draft is a state of
@@ -241,6 +264,59 @@ mod tests {
         assert_eq!(found(&local("other", true, false)), None);
         // Nothing before the PR state arrives.
         assert!(pr_for_bookmark(&local("watcher-fix", true, false), None).is_none());
+    }
+
+    /// "Give back" is offered for what was taken over. Where the branch
+    /// has a newer pull request as well, it is still the one it was taken
+    /// over for; where it has only another, the record is a name used
+    /// again.
+    #[test]
+    fn give_back_is_offered_for_the_pull_request_a_branch_was_taken_over_for() {
+        use jiji_core::RepoBackend as _;
+        let dir = crate::testing::scratch("give-back-rows");
+        std::fs::create_dir_all(dir.join(".jj")).unwrap();
+        let mut snapshot = jiji_core::MockBackend::default().open(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        snapshot.taken_over = vec![jiji_core::snapshot::TakenOver {
+            bookmark: "watcher-fix".into(),
+            remote: "origin".into(),
+            number: 213,
+            author: Some("kim".into()),
+        }];
+        let state = |prs: Vec<PrSummary>| {
+            RepoPrState::new(
+                jiji_forge::PrStateReport {
+                    prs,
+                    truncated: false,
+                },
+                "o",
+            )
+        };
+        let row = [(213, "#213 by @kim".to_owned(), "watcher-fix".to_owned())];
+        let theirs = || {
+            watcher(|pr| {
+                pr.author = Some("kim".into());
+                pr.head_owner = Some("o".into());
+            })
+        };
+        let newer = || {
+            watcher(|pr| {
+                pr.number = 240;
+                pr.head_owner = Some("o".into());
+            })
+        };
+        // Before GitHub has answered, the record speaks.
+        assert_eq!(taken_over_rows(&snapshot, None), row);
+        assert_eq!(
+            taken_over_rows(&snapshot, Some(&state(vec![theirs()]))),
+            row
+        );
+        // Newest first, as GitHub answers.
+        assert_eq!(
+            taken_over_rows(&snapshot, Some(&state(vec![newer(), theirs()]))),
+            row
+        );
+        assert!(taken_over_rows(&snapshot, Some(&state(vec![newer()]))).is_empty());
     }
 
     #[test]

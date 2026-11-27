@@ -266,8 +266,86 @@ another clone: its branch is not a bookmark here):
   header's "immutable" tag say why changes of yours read as immutable
   while their branch builds on them.
 
+Taking over someone else's pull request, for when someone opens one to
+help and wants you to push it over the line:
+
+- "Take over", on their pull request's row in Publish, on the card of
+  their stack and in the command palette, and `jiji take-over NUMBER` (or
+  a branch name) in the command. Their branch becomes a bookmark here, at
+  what GitHub has for it, and their pull request a segment of your stack
+  like any other: listed in the landing order with whose it was, rebased
+  with the stack, pushed by Publish and merged by Land. The changes of
+  yours under it are yours to rewrite again, unless another branch of
+  someone else's still builds on them. The plan is shown first and says
+  what it means; nothing is pushed until your next Publish. On GitHub the
+  pull request stays its author's, with their title and description, and
+  their commits keep their author.
+- The take-over fetches the pull request's branch by name, whatever the
+  repository is set to fetch, and takes it over only where it is at the
+  head GitHub named for the pull request. A branch that is somewhere else
+  is refused, with nothing changed.
+- Taken over, a branch rests on its pull request's base as it is here.
+  One that does not (you amended or added to what it was built on, or
+  landed what was under it) is brought onto it by a rebase of its own
+  changes, here only; the result says so and the next Publish pushes it.
+  The rebase is made only when it loses nothing. Every commit it would
+  leave behind has to be an earlier copy of a change the base holds, or
+  content that the base or trunk already has; otherwise the take-over is
+  refused, with the commits named and nothing changed. A change of theirs
+  that the base holds already is left out and not replayed. Only the pull
+  request's own changes are rewritten: another branch of someone else's
+  that builds on it is left exactly as it is, and so is anything that is
+  immutable for a reason of its own. The result says when the rebase left
+  conflicts, and names the bookmarks of yours that sat on their changes
+  and were rebased with them.
+- "Give back", on the segment and in the palette, and `jiji give-back
+  NUMBER`, is the reverse: no bookmark here any more, the branch left as
+  it is. It is refused while changes to the branch were not published,
+  while work of your own sits on it (a bookmark, or a change without
+  one), while another remote follows the bookmark too, and for another
+  pull request than the one the branch was taken over for. Its plan says
+  that auto-merge armed on the pull request stays armed on GitHub.
+- From the take-over on, Jiji pushes to a branch someone else made. Each
+  push goes through only if the branch is where the last fetch saw it, so
+  a commit its author pushes afterwards is never overwritten. A plan that
+  pushes the branch names the pull request and its author as taken over; a
+  push that is refused because they pushed again says so, and what to do:
+  rebase their new commits onto the branch as it is here. A push that the
+  remote turns down by a rule of its own (a protected branch, a hook) is
+  told as that, with the remote's reason, and no longer as a branch that
+  moved.
+- Land refuses a stack that holds a divergent change in a segment that is
+  still to land, as Publish refuses to push one: what would merge is
+  whichever copy the stack happens to hold, an earlier one as readily as
+  the current. A segment that has landed is passed over: after a rebase
+  merge and a fetch your copies of what landed read as divergent beside
+  trunk's, and the reconcile abandons them as before.
+- A branch that is the head of two open pull requests and was taken over
+  for one of them keeps that one in every plan. The record is of a branch
+  on one remote, and the plans for another remote do not read it.
+- A pull request from a fork cannot be taken over, and the plan says why:
+  its branch is in another repository, and pushing there takes the fork as
+  a remote of its own, which Jiji does not set up. Nor can one that rests
+  on another pull request of someone else's, until that one is taken over.
+- `jiji publish --stack`, and "Link as a GitHub stack" in Publish, now take
+  someone else's pull requests that sit on top of the chain into the stack,
+  naming each by number and author. In a stack GitHub rebases their branch
+  itself after each merge below it, so their pull request goes on showing
+  only its own changes. Where Land's plan says that their pull request
+  will show your landed commits, it now names the ways to avoid that:
+  take it over, or, for one on top of the chain, link the stack first.
+
 Known limits:
 
+- "Link as a GitHub stack" in Publish takes someone else's pull requests
+  in when it links a chain that is not a stack yet. For a chain that
+  already is one, only `jiji publish --stack` asks for them. Neither
+  reaches a pull request that sits on someone else's pull request which
+  is in the stack already.
+- A take-over that is refused for the history its branch has (a commit it
+  would leave behind, a merge at its bottom, more than 500 commits) is not
+  helped along from here: its author rebases the branch, or you track it
+  by hand and sort it out with jj.
 - From the moment commits under someone else's pull request are replaced
   (a publish of a rewrite, a squash or rebase landing, the rebase of what
   is left of your stack after any landing) until its author rebases its
