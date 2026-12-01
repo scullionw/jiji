@@ -21,7 +21,7 @@ use jj_lib::conflicts::{
     ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedFileConflictValue,
     MaterializedTreeValue, MIN_CONFLICT_MARKER_LEN,
 };
-use jj_lib::copies::{CopiesTreeDiffEntryPath, CopyOperation, CopyRecords};
+use jj_lib::copies::{CopiesTreeDiffEntry, CopiesTreeDiffEntryPath, CopyOperation, CopyRecords};
 use jj_lib::diff::{ContentDiff, DiffHunkKind};
 use jj_lib::diff_presentation::unified::{
     git_diff_part, unified_diff_hunks, DiffLineType, GitDiffPart,
@@ -36,7 +36,7 @@ use jj_lib::git::{
 };
 use jj_lib::gitignore::{GitIgnoreError, GitIgnoreFile};
 use jj_lib::hex_util;
-use jj_lib::matchers::{EverythingMatcher, FilesMatcher, Matcher, NothingMatcher};
+use jj_lib::matchers::{DifferenceMatcher, EverythingMatcher, FilesMatcher, NothingMatcher};
 use jj_lib::merge::{Diff as MergeDiff, Merge};
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::merged_tree_builder::MergedTreeBuilder;
@@ -1155,6 +1155,17 @@ impl RepoBackend for JjBackend {
         let parent_tree =
             pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
         let commit_tree = commit.tree();
+        let copies = change_copy_records(&repo, &commit, Some(std::slice::from_ref(&repo_path)))?;
+        let mut diff = parent_tree.diff_stream_with_copies(&commit_tree, &matcher, &copies);
+        let entry = pollster::block_on(diff.next());
+        let mut whole_paths = vec![&repo_path];
+        if let Some(entry) = &entry {
+            entry.values.as_ref().map_err(snapshot_err)?;
+            if let Some((source, CopyOperation::Rename)) = &entry.path.source {
+                whole_paths.push(source);
+            }
+        }
+        let whole_matcher = FilesMatcher::new(whole_paths);
 
         // With a hunk selection the file rebuilds in place: its current
         // content with just those hunks reverted — the parent side with
@@ -1169,48 +1180,17 @@ impl RepoBackend for JjBackend {
                     "no hunks selected in {file_path}"
                 )));
             }
-            let copies = CopyRecords::default();
-            let tree_diff = parent_tree.diff_stream_with_copies(&commit_tree, &matcher, &copies);
-            let labels = MergeDiff::new(parent_tree.labels(), commit_tree.labels());
-            let store = repo.store();
-            let mut stream = std::pin::pin!(materialized_diff_stream(store, tree_diff, labels));
-            let spliced = pollster::block_on(async {
-                while let Some(entry) = stream.next().await {
-                    let values = entry.values.map_err(snapshot_err)?;
-                    if entry.path.target().to_owned() != repo_path {
-                        continue;
-                    }
-                    let (before_file, before_content) =
-                        split_file_side(values.before, &repo_path).await?;
-                    let (after_file, after_content) =
-                        split_file_side(values.after, &repo_path).await?;
-                    let splice =
-                        splice_hunks(&before_content, &after_content, wanted, file_path, false)?;
-                    // The rebuilt file keeps the commit side's mode — only
-                    // lines revert — falling back to the parent's when the
-                    // change removed the file.
-                    let (executable, copy_id) = match (&after_file, &before_file) {
-                        (Some((exec, copy)), _) | (None, Some((exec, copy))) => {
-                            (*exec, copy.clone())
-                        }
-                        (None, None) => {
-                            return Err(BackendError::MutationFailed(format!(
-                                "{file_path} does not change anything in {change_id}"
-                            )));
-                        }
-                    };
-                    return Ok(Some((splice, executable, copy_id)));
-                }
-                Ok::<_, BackendError>(None)
-            })?;
             // No diff entry: the file no longer changes anything here, so
             // whatever diff the selection came from is gone.
-            let Some((splice, executable, copy_id)) = spliced else {
+            let Some(entry) = entry else {
                 return Err(BackendError::MutationFailed(format!(
                     "the diff of {file_path} no longer matches the selected \
                      hunks — the change moved; refresh and try again"
                 )));
             };
+            let (splice, executable, copy_id) = pollster::block_on(splice_file(
+                &parent_tree, &commit_tree, entry, wanted, false,
+            ))?;
             if !splice.all {
                 rebuilt = Some((splice.content, executable, copy_id));
             }
@@ -1231,7 +1211,7 @@ impl RepoBackend for JjBackend {
                 &commit_tree,
                 "parents".to_owned(),
                 format!("commit {}", commit.id().hex()),
-                &matcher,
+                &whole_matcher,
             ))
             .map_err(mutation_err)?,
             Some((content, executable, copy_id)) => {
@@ -1259,6 +1239,7 @@ impl RepoBackend for JjBackend {
                 target_change: Some(target),
             });
         }
+        check_unselected_paths(&commit_tree, &new_tree, &whole_matcher)?;
         let mut tx = repo.start_transaction();
         let new_commit = pollster::block_on(
             tx.repo_mut()
@@ -1560,7 +1541,7 @@ impl RepoBackend for JjBackend {
         // The curated deviation documented on the trait: a split may not
         // cover every change — the CLI warns and leaves an empty half
         // behind, but from a plan panel that is always a mistake.
-        if selected.remaining_files == 0 {
+        if selected.tree.tree_ids() == commit.tree_ids() {
             return Err(BackendError::MutationFailed(format!(
                 "the selection covers every change in {change_id}; \
                  there would be nothing left to split off"
@@ -4812,12 +4793,13 @@ fn combined_description(destination: &str, source: &str) -> String {
 fn change_copy_records(
     repo: &Arc<ReadonlyRepo>,
     commit: &Commit,
+    paths: Option<&[RepoPathBuf]>,
 ) -> Result<CopyRecords, BackendError> {
     let mut records = CopyRecords::default();
     for parent_id in commit.parent_ids() {
         let stream = repo
             .store()
-            .get_copy_records(None, parent_id, commit.id())
+            .get_copy_records(paths, parent_id, commit.id())
             .map_err(snapshot_err)?;
         let collected: Vec<_> = pollster::block_on(stream.collect());
         let collected: Vec<_> = collected.into_iter().collect::<Result<_, _>>().map_err(snapshot_err)?;
@@ -4861,7 +4843,7 @@ fn build_change_detail(
 
     let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
     let tree = commit.tree();
-    let copy_records = change_copy_records(repo, &commit)?;
+    let copy_records = change_copy_records(repo, &commit, None)?;
     let mut stream = parent_tree.diff_stream_with_copies(&tree, &EverythingMatcher, &copy_records);
 
     let mut files = Vec::new();
@@ -4932,7 +4914,7 @@ fn build_change_diff(
     let repo_ref: &dyn Repo = repo.as_ref();
     let commit = resolve_change_commit(repo, change_id)?;
     let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
-    let copy_records = change_copy_records(repo, &commit)?;
+    let copy_records = change_copy_records(repo, &commit, None)?;
     diff_trees(repo, change_id.to_owned(), None, parent_tree, commit.tree(), copy_records)
 }
 
@@ -5203,7 +5185,7 @@ fn search_commit(
     let repo_ref: &dyn Repo = repo.as_ref();
     let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
     let tree = commit.tree();
-    let copy_records = change_copy_records(repo, commit)?;
+    let copy_records = change_copy_records(repo, commit, None)?;
     let tree_diff = parent_tree.diff_stream_with_copies(&tree, &EverythingMatcher, &copy_records);
     let labels = MergeDiff::new(parent_tree.labels(), tree.labels());
     let mut stream = std::pin::pin!(materialized_diff_stream(repo.store(), tree_diff, labels));
@@ -5819,10 +5801,6 @@ struct SelectedChanges {
     whole_files: usize,
     /// Files with a subset of their hunks selected.
     partial_files: usize,
-    /// Diff entries the selection leaves behind — unselected files plus
-    /// partially selected files with unchosen hunks. Zero means the
-    /// selection covers every change the commit makes.
-    remaining_files: usize,
 }
 
 /// Builds the selected side of a file/hunk selection over one change's
@@ -5840,116 +5818,74 @@ fn select_changes(
 ) -> Result<SelectedChanges, BackendError> {
     // Partition the selection: whole files stay the restore_tree fast
     // path; hunk entries rebuild their file's content below.
-    let mut whole_paths = Vec::new();
-    let mut partial: Vec<(RepoPathBuf, &[SplitHunk])> = Vec::new();
+    let mut paths = Vec::with_capacity(selection.len());
+    let mut partial = HashMap::new();
     for entry in selection {
         let repo_path = RepoPathBuf::from_internal_string(entry.path.as_str()).map_err(|err| {
             BackendError::MutationFailed(format!("not a valid repository path: {err}"))
         })?;
         match entry.hunks.as_deref() {
-            None => whole_paths.push(repo_path),
+            None => {}
             Some([]) => {
                 return Err(BackendError::MutationFailed(format!(
                     "no hunks selected in {}",
                     entry.path
                 )));
             }
-            Some(hunks) => partial.push((repo_path, hunks)),
+            Some(hunks) => {
+                partial.entry(repo_path.clone()).or_insert(hunks);
+            }
         }
+        paths.push(repo_path);
     }
-    let whole_matcher = FilesMatcher::new(&whole_paths);
-
-    // Partition the change's own diff by the selection before building
-    // trees: degenerate selections are refused up front and the counts
-    // feed the callers' summaries and policies. Hunk-selected paths are
-    // counted below, where their hunks are matched.
     let commit_tree = commit.tree();
-    let parent_tree = pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
-    let partial_paths: HashSet<RepoPathBuf> = partial.iter().map(|(p, _)| p.clone()).collect();
-    let (mut whole_files, mut remaining_files) = (0usize, 0usize);
-    pollster::block_on(async {
-        let mut stream = parent_tree.diff_stream(&commit_tree, &EverythingMatcher);
-        while let Some(entry) = stream.next().await {
-            if partial_paths.contains(&entry.path) {
-                continue;
-            }
-            if whole_matcher.matches(&entry.path) {
-                whole_files += 1;
-            } else {
-                remaining_files += 1;
-            }
-        }
-    });
-
-    // Rebuild each hunk-selected file.
-    let mut partial_files = 0usize;
-    let mut matched: HashSet<RepoPathBuf> = HashSet::new();
+    let parent_tree =
+        pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
+    let copies = change_copy_records(repo, commit, Some(&paths))?;
+    let matcher = FilesMatcher::new(paths);
+    let mut stream = parent_tree.diff_stream_with_copies(&commit_tree, &matcher, &copies);
+    let mut whole_paths = Vec::new();
+    let mut whole_files = 0;
     let mut partial_overrides: Vec<(RepoPathBuf, MergedTreeValue)> = Vec::new();
-    if !partial.is_empty() {
-        let partial_repo_paths: Vec<RepoPathBuf> = partial.iter().map(|(p, _)| p.clone()).collect();
-        let partial_matcher = FilesMatcher::new(&partial_repo_paths);
-        let copies = CopyRecords::default();
-        let tree_diff =
-            parent_tree.diff_stream_with_copies(&commit_tree, &partial_matcher, &copies);
-        let labels = MergeDiff::new(parent_tree.labels(), commit_tree.labels());
-        let store = repo.store();
-        let mut stream = std::pin::pin!(materialized_diff_stream(store, tree_diff, labels));
-        pollster::block_on(async {
-            while let Some(entry) = stream.next().await {
-                let values = entry.values.map_err(snapshot_err)?;
-                let file_path = entry.path.target().to_owned();
-                let Some((_, wanted)) = partial.iter().find(|(p, _)| *p == file_path) else {
-                    continue;
-                };
-                let display = file_path.as_internal_file_string();
-                let (before_file, before_content) =
-                    split_file_side(values.before, &file_path).await?;
-                let (after_file, after_content) =
-                    split_file_side(values.after, &file_path).await?;
-                let splice =
-                    splice_hunks(&before_content, &after_content, wanted, display, true)?;
-                partial_files += 1;
-                matched.insert(file_path.clone());
-                if !splice.all {
-                    // Unchosen hunks of this file stay behind; an
-                    // all-hunks selection leaves nothing of it there.
-                    remaining_files += 1;
-                }
-                let content = splice.content;
-                // The selected side keeps the parent side's file mode; a
-                // mode-only flip stays behind (documented on the trait).
-                let (executable, copy_id) = match (&before_file, &after_file) {
-                    (Some((exec, copy)), _) | (None, Some((exec, copy))) => (*exec, copy.clone()),
-                    (None, None) => {
-                        return Err(BackendError::MutationFailed(format!(
-                            "{display} does not change anything in this change"
-                        )));
-                    }
-                };
-                let id = store
-                    .write_file(&file_path, &mut content.as_slice())
-                    .await
-                    .map_err(mutation_err)?;
-                partial_overrides.push((
-                    file_path,
-                    Merge::resolved(Some(TreeValue::File {
-                        id,
-                        executable,
-                        copy_id,
-                    })),
-                ));
+    pollster::block_on(async {
+        while let Some(entry) = stream.next().await {
+            // Selecting a rename moves the path along with the picked
+            // contents. A copy leaves its independently editable source alone.
+            if let Some((source, CopyOperation::Rename)) = &entry.path.source {
+                whole_paths.push(source.clone());
             }
-            Ok::<_, BackendError>(())
-        })?;
-    }
-    for (p, _) in &partial {
-        if !matched.contains(p) {
-            return Err(BackendError::MutationFailed(format!(
-                "{} does not change anything in {change_id}",
-                p.as_internal_file_string()
-            )));
+            let target = entry.path.target.clone();
+            let Some(wanted) = partial.remove(&target) else {
+                entry.values.map_err(snapshot_err)?;
+                whole_paths.push(target);
+                whole_files += 1;
+                continue;
+            };
+            let (splice, executable, copy_id) =
+                splice_file(&parent_tree, &commit_tree, entry, wanted, true).await?;
+            let id = repo
+                .store()
+                .write_file(&target, &mut splice.content.as_slice())
+                .await
+                .map_err(mutation_err)?;
+            partial_overrides.push((
+                target,
+                Merge::resolved(Some(TreeValue::File {
+                    id,
+                    executable,
+                    copy_id,
+                })),
+            ));
         }
+        Ok::<_, BackendError>(())
+    })?;
+    if let Some(path) = partial.keys().next() {
+        return Err(BackendError::MutationFailed(format!(
+            "{} does not change anything in {change_id}",
+            path.as_internal_file_string()
+        )));
     }
+    let partial_files = partial_overrides.len();
     if whole_files == 0 && partial_files == 0 {
         return Err(BackendError::MutationFailed(format!(
             "none of the selected files change anything in {change_id}"
@@ -5959,12 +5895,17 @@ fn select_changes(
     // The selected side's tree: the parent tree with the whole selected
     // paths restored from the change's tree, then the hunk-selected
     // files' rebuilt content layered on top.
+    let selected_paths = FilesMatcher::new(
+        whole_paths
+            .iter()
+            .chain(partial_overrides.iter().map(|(target, _)| target)),
+    );
     let selected_tree = pollster::block_on(restore_tree(
         &commit_tree,
         &parent_tree,
         format!("commit {}", commit.id().hex()),
         "parents".to_owned(),
-        &whole_matcher,
+        &FilesMatcher::new(whole_paths),
     ))
     .map_err(mutation_err)?;
     let selected_tree = if partial_overrides.is_empty() {
@@ -5976,13 +5917,32 @@ fn select_changes(
         }
         pollster::block_on(builder.write_tree()).map_err(mutation_err)?
     };
+    check_unselected_paths(&parent_tree, &selected_tree, &selected_paths)?;
     Ok(SelectedChanges {
         tree: selected_tree,
         parent_tree,
         whole_files,
         partial_files,
-        remaining_files,
     })
+}
+
+/// A file/directory collision can turn an unchecked sibling into part of a
+/// tree conflict. Refuse before committing or checking out such a selection.
+fn check_unselected_paths(
+    before: &MergedTree,
+    after: &MergedTree,
+    selected: &FilesMatcher,
+) -> Result<(), BackendError> {
+    let others = DifferenceMatcher::new(EverythingMatcher, selected);
+    let mut diff = before.diff_stream(after, &others);
+    if let Some(entry) = pollster::block_on(diff.next()) {
+        entry.values.map_err(snapshot_err)?;
+        return Err(BackendError::MutationFailed(format!(
+            "applying this selection would also change {}",
+            entry.path.as_internal_file_string()
+        )));
+    }
+    Ok(())
 }
 
 /// One hunk-selected file rebuilt from its freshly derived diff: the
@@ -5994,13 +5954,13 @@ struct HunkSplice {
     all: bool,
 }
 
-/// What one freshly derived hunk contributes to the splice: nothing, its
-/// whole diff, or just the picked line indices.
-#[derive(Clone, Copy)]
-enum HunkPick<'a> {
+/// What one freshly derived hunk contributes to the splice. For a partial
+/// hunk the mask is indexed by its rendered lines.
+#[derive(Clone)]
+enum HunkPick {
     Unselected,
     Whole,
-    Lines(&'a [u32]),
+    Lines(Vec<bool>),
 }
 
 /// Derives `before → after`'s unified hunks exactly as the diff surface
@@ -6038,12 +5998,21 @@ fn splice_hunks(
     );
     let mut chosen = vec![HunkPick::Unselected; raw_hunks.len()];
     for want in wanted {
-        let found = raw_hunks.iter().position(|hunk| {
-            hunk.left_line_range.start + 1 == want.old_start as usize
-                && hunk.right_line_range.start + 1 == want.new_start as usize
-                && hunk.left_line_range.len() == want.old_lines as usize
-                && hunk.right_line_range.len() == want.new_lines as usize
-        });
+        let starts = (want.old_start as usize, want.new_start as usize);
+        // Unified hunks are in file order, regardless of the order of the picks.
+        let found = raw_hunks
+            .binary_search_by_key(&starts, |hunk| {
+                (
+                    hunk.left_line_range.start + 1,
+                    hunk.right_line_range.start + 1,
+                )
+            })
+            .ok()
+            .filter(|&index| {
+                let hunk = &raw_hunks[index];
+                hunk.left_line_range.len() == want.old_lines as usize
+                    && hunk.right_line_range.len() == want.new_lines as usize
+            });
         let Some(found) = found else {
             return Err(BackendError::MutationFailed(format!(
                 "the diff of {display} no longer matches the selected \
@@ -6058,6 +6027,7 @@ fn splice_hunks(
                 )));
             }
             Some(picks) => {
+                let mut picked = vec![false; raw_hunks[found].lines.len()];
                 for &pick in picks {
                     match raw_hunks[found].lines.get(pick as usize) {
                         None => {
@@ -6072,20 +6042,28 @@ fn splice_hunks(
                                  added or removed lines carry a change to pick"
                             )));
                         }
-                        Some(_) => {}
+                        Some(_) => picked[pick as usize] = true,
                     }
                 }
-                HunkPick::Lines(picks)
+                HunkPick::Lines(picked)
             }
         };
     }
-    let all = chosen.iter().zip(&raw_hunks).all(|(pick, hunk)| match pick {
-        HunkPick::Unselected => false,
-        HunkPick::Whole => true,
-        HunkPick::Lines(picks) => hunk.lines.iter().enumerate().all(|(index, (line_type, _))| {
-            matches!(line_type, DiffLineType::Context) || picks.contains(&(index as u32))
-        }),
-    });
+    let all = chosen
+        .iter()
+        .zip(&raw_hunks)
+        .all(|(pick, hunk)| match pick {
+            HunkPick::Unselected => false,
+            HunkPick::Whole => true,
+            HunkPick::Lines(picked) => {
+                hunk.lines
+                    .iter()
+                    .enumerate()
+                    .all(|(index, (line_type, _))| {
+                        matches!(line_type, DiffLineType::Context) || picked[index]
+                    })
+            }
+        });
     // Splice the kept hunks into the parent content. Left lines split
     // \n-inclusive, matching the diff's own line ranges, so unchanged
     // stretches (including skipped hunks) copy through byte-exact.
@@ -6114,7 +6092,7 @@ fn splice_hunks(
             let applies = match pick {
                 HunkPick::Unselected => !keep_wanted,
                 HunkPick::Whole => keep_wanted,
-                HunkPick::Lines(picks) => picks.contains(&(index as u32)) == keep_wanted,
+                HunkPick::Lines(picked) => picked[index] == keep_wanted,
             };
             let emit = match line_type {
                 DiffLineType::Context => true,
@@ -6145,19 +6123,56 @@ fn files_phrase(whole: usize, partial: usize) -> String {
     }
 }
 
-/// One side of a hunk-selected file in a split: its raw bytes plus the
-/// parts a rebuilt tree entry needs. Only regular files and absent sides
-/// qualify — conflicts, symlinks, and other exotic entries must be split
-/// whole, because a partial hunk application over them has no meaning.
+/// Rebuild a file from the same source and target that supplied the visible
+/// hunks. A split retains the parent's mode, a discard retains the change's.
+async fn splice_file(
+    parent_tree: &MergedTree,
+    commit_tree: &MergedTree,
+    entry: CopiesTreeDiffEntry,
+    wanted: &[SplitHunk],
+    keep_wanted: bool,
+) -> Result<(HunkSplice, bool, CopyId), BackendError> {
+    let values = entry.values.map_err(snapshot_err)?;
+    let (before, old) = split_file_side(parent_tree, entry.path.source(), values.before).await?;
+    let (after, new) = split_file_side(commit_tree, entry.path.target(), values.after).await?;
+    let display = entry.path.target.as_internal_file_string();
+    let splice = splice_hunks(&old, &new, wanted, display, keep_wanted)?;
+    let mode = if keep_wanted {
+        before.or(after)
+    } else {
+        after.or(before)
+    };
+    let (executable, copy_id) = mode.ok_or_else(|| {
+        BackendError::MutationFailed(format!("{display} does not change anything in this change"))
+    })?;
+    Ok((splice, executable, copy_id))
+}
+
 async fn split_file_side(
-    value: MaterializedTreeValue,
+    tree: &MergedTree,
     path: &RepoPath,
+    value: MergedTreeValue,
 ) -> Result<(Option<(bool, CopyId)>, Vec<u8>), BackendError> {
-    match value {
-        MaterializedTreeValue::Absent => Ok((None, Vec::new())),
-        MaterializedTreeValue::File(mut file) => {
-            let content = file.read_all(path).await.map_err(snapshot_err)?;
-            Ok((Some((file.executable, file.copy_id)), content))
+    use futures::io::AsyncReadExt as _;
+    match value.into_resolved() {
+        Ok(None) => Ok((None, Vec::new())),
+        Ok(Some(TreeValue::File {
+            id,
+            executable,
+            copy_id,
+        })) => {
+            let reader = tree
+                .store()
+                .read_file(path, &id)
+                .await
+                .map_err(snapshot_err)?;
+            let mut content = Vec::new();
+            reader
+                .take(MAX_DIFF_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut content)
+                .await
+                .map_err(snapshot_err)?;
+            Ok((Some((executable, copy_id)), content))
         }
         _ => Err(BackendError::MutationFailed(format!(
             "{} is not a regular file here (or is conflicted); hunks cannot \
@@ -9080,6 +9095,184 @@ mod tests {
             .file_annotate(dir.path(), &theirs_id, "notes.txt")
             .unwrap_err();
         assert!(err.to_string().contains("conflicted"), "got {err}");
+    }
+
+    const BEFORE_RENAME: &str =
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\n";
+
+    fn rename_with_edits(root: &Path, backend: &JjBackend) -> String {
+        build_colocated_repo(root, backend);
+        std::fs::write(root.join("file.txt"), BEFORE_RENAME).unwrap();
+        let base = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &base).unwrap();
+        std::fs::rename(root.join("file.txt"), root.join("moved.txt")).unwrap();
+        let edited = BEFORE_RENAME
+            .replace("two\n", "two edited\n")
+            .replace("eleven\n", "eleven edited\n");
+        std::fs::write(root.join("moved.txt"), edited).unwrap();
+        backend.refresh(root).unwrap().working_copy
+    }
+
+    #[test]
+    fn discarding_a_rename_restores_the_original_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        let diff = backend.change_diff(root, &wc).unwrap();
+        assert_eq!(diff.files[0].status, FileStatus::Renamed);
+        backend.restore_file(root, &wc, "moved.txt", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt")).unwrap(),
+            BEFORE_RENAME
+        );
+        assert!(!root.join("moved.txt").exists());
+        assert!(backend.change_detail(root, &wc).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn splitting_a_rename_keeps_both_paths_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        std::fs::write(root.join("other.txt"), "stay behind\n").unwrap();
+        backend.refresh(root).unwrap();
+        backend
+            .split_change(
+                root,
+                &wc,
+                &[SplitSelection::whole("moved.txt")],
+                "move file",
+            )
+            .unwrap();
+        let selected = backend.change_detail(root, &wc).unwrap();
+        assert_eq!(selected.files.len(), 1);
+        assert_eq!(selected.files[0].status, FileStatus::Renamed);
+        assert_eq!(selected.files[0].renamed_from.as_deref(), Some("file.txt"));
+        let remainder = backend.open(root).unwrap().working_copy;
+        let rest = backend.change_detail(root, &remainder).unwrap();
+        assert_eq!(rest.files.len(), 1);
+        assert_eq!(rest.files[0].path, "other.txt");
+    }
+
+    #[test]
+    fn hunk_selections_on_a_rename_use_the_original_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        let diff = backend.change_diff(root, &wc).unwrap();
+        let hunks = text_hunks(&diff, "moved.txt");
+        assert_eq!(hunks.len(), 2);
+        let first = hunk_coords(&hunks[0]);
+        let original_edit = std::fs::read(root.join("moved.txt")).unwrap();
+        let discarded = backend
+            .restore_file(root, &wc, "moved.txt", Some(std::slice::from_ref(&first)))
+            .unwrap();
+        assert!(!root.join("file.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("moved.txt")).unwrap(),
+            BEFORE_RENAME.replace("eleven\n", "eleven edited\n")
+        );
+        backend
+            .revert_operation(root, &discarded.operation_id.unwrap())
+            .unwrap();
+        backend
+            .split_change(
+                root,
+                &wc,
+                &[SplitSelection {
+                    path: "moved.txt".into(),
+                    hunks: Some(vec![first]),
+                }],
+                "move and edit",
+            )
+            .unwrap();
+        let selected = backend.change_diff(root, &wc).unwrap();
+        assert_eq!(selected.files.len(), 1);
+        assert_eq!(selected.files[0].status, FileStatus::Renamed);
+        assert_eq!(
+            line_texts(&text_hunks(&selected, "moved.txt")[0], DiffLineKind::Added),
+            ["two edited"]
+        );
+        let remainder = backend.open(root).unwrap().working_copy;
+        let diff = backend.change_diff(root, &remainder).unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].status, FileStatus::Modified);
+        assert_eq!(
+            line_texts(&text_hunks(&diff, "moved.txt")[0], DiffLineKind::Added),
+            ["eleven edited"]
+        );
+        assert_eq!(
+            std::fs::read(root.join("moved.txt")).unwrap(),
+            original_edit
+        );
+    }
+
+    #[test]
+    fn discarding_a_copy_preserves_independent_edits_to_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        let independent = BEFORE_RENAME.replace("three\n", "independent edit\n");
+        std::fs::write(root.join("file.txt"), &independent).unwrap();
+        backend.refresh(root).unwrap();
+        let diff = backend.change_diff(root, &wc).unwrap();
+        let copy = diff.files.iter().find(|f| f.path == "moved.txt").unwrap();
+        assert_eq!(copy.status, FileStatus::Copied);
+        backend.restore_file(root, &wc, "moved.txt", None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt")).unwrap(),
+            independent
+        );
+        assert!(!root.join("moved.txt").exists());
+    }
+
+    #[test]
+    fn discarding_a_rename_preserves_files_created_under_its_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        std::fs::create_dir(root.join("file.txt")).unwrap();
+        std::fs::write(root.join("file.txt/keep"), "independent\n").unwrap();
+        let before = backend.refresh(root).unwrap();
+        let diff = backend.change_diff(root, &wc).unwrap();
+        let moved = diff.files.iter().find(|f| f.path == "moved.txt").unwrap();
+        assert_eq!(moved.status, FileStatus::Renamed);
+        let error = backend
+            .restore_file(root, &wc, "moved.txt", None)
+            .unwrap_err();
+        assert!(error.to_string().contains("file.txt/keep"), "{error}");
+        assert_eq!(
+            backend.open(root).unwrap().operations[0].id,
+            before.operations[0].id
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt/keep")).unwrap(),
+            "independent\n"
+        );
+    }
+
+    #[test]
+    fn a_file_moved_inside_its_old_name_can_still_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let wc = rename_with_edits(root, &backend);
+        std::fs::create_dir(root.join("file.txt")).unwrap();
+        std::fs::rename(root.join("moved.txt"), root.join("file.txt/inside")).unwrap();
+        backend.refresh(root).unwrap();
+        backend
+            .restore_file(root, &wc, "file.txt/inside", None)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt")).unwrap(),
+            BEFORE_RENAME
+        );
+        assert!(backend.change_detail(root, &wc).unwrap().files.is_empty());
     }
 
     #[test]

@@ -599,7 +599,7 @@ impl WorkbenchView {
         let (Some(diff), Some(node)) = (self.split_diff(), self.header_node()) else {
             return;
         };
-        let summary = split_summary(Some(&diff.files), &self.header.split);
+        let summary = split_summary(diff, &self.header.split);
         if !self.split_ready(&summary) {
             return;
         }

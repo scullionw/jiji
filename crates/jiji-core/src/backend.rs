@@ -310,7 +310,8 @@ pub trait RepoBackend: Send + Sync {
     /// refresh and try again), the same never-clobber posture as
     /// `resolve_conflict`. A partial file keeps the parent side's
     /// executable bit in the carved half; a mode-only flip rides the
-    /// remainder.
+    /// remainder. Selecting a renamed file carries its path change with the
+    /// selected content. Unselected edits stay at the new path in the remainder.
     ///
     /// One curated deviation, both ways the same: a selection that changes
     /// nothing or covers every change is refused — the CLI warns and
@@ -873,7 +874,9 @@ pub trait RepoBackend: Send + Sync {
     /// coordinates are verified against a freshly computed diff under
     /// `split_change`'s rules (refused when the change moved underneath
     /// the surface), the file's other hunks stay put, and a selection
-    /// covering every hunk behaves as the whole-file restore.
+    /// covering every hunk behaves as the whole-file restore. Restoring a
+    /// whole rename brings back its original path. Restoring a copied file
+    /// leaves the source path alone.
     fn restore_file(
         &self,
         path: &Path,

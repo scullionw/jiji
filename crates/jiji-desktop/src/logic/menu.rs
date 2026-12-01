@@ -761,15 +761,17 @@ fn diff_menu(
                     .danger(),
                 );
             }
-            mutate.push(
-                MenuItem::new(
-                    "diff.restoreHunk",
-                    "Discard This Hunk",
-                    IconName::Undo,
-                    restore(hunk_coords(hunk)),
-                )
-                .danger(),
-            );
+            if hunks.len() > 1 {
+                mutate.push(
+                    MenuItem::new(
+                        "diff.restoreHunk",
+                        "Discard This Hunk",
+                        IconName::Undo,
+                        restore(hunk_coords(hunk)),
+                    )
+                    .danger(),
+                );
+            }
         }
         mutate.push(
             MenuItem::new(
@@ -1833,8 +1835,24 @@ mod tests {
         );
         assert!(find(&context, "diff.restoreHunk").is_some());
         assert!(find(&context, "diff.restoreLine").is_none());
-        // Nothing on a one-hunk file (that is the file), a truncated diff
-        // (its coordinates cannot be trusted), or off the rows.
+        // A single hunk can still offer an individual changed line.
+        let single_replacement = FileDiff {
+            content: FileDiffContent::Text {
+                hunks: vec![hunks[1].clone()],
+                truncated: false,
+            },
+            ..lib_rs()
+        };
+        let one_hunk = self::menu(
+            Some(&snapshot),
+            diff_target(&single_replacement, true, Some((None, Some(12)))),
+        );
+        assert_eq!(
+            find(&one_hunk, "diff.restoreLine").unwrap().action,
+            one_line.action
+        );
+        assert!(find(&one_hunk, "diff.restoreHunk").is_none());
+        // A single changed line is already covered by Discard Changes to File.
         let single = lib_rs();
         let whole = self::menu(
             Some(&snapshot),

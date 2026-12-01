@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiji_core::snapshot::{
-    DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent, SplitHunk, SplitSelection,
+    ChangeDiff, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent, SplitHunk,
+    SplitSelection,
 };
 
 /// One hunk's part in a selection: all of it, or some of its changed
@@ -32,13 +33,20 @@ pub fn file_hunks(file: &FileDiff) -> &[DiffHunk] {
     }
 }
 
-/// Hunk-level picking needs a clean, fully rendered text diff with more
-/// than one hunk to choose between.
+/// A complete text diff can be divided between hunks or within a single
+/// hunk that contains multiple changed lines.
 pub fn can_select_hunks(file: &FileDiff) -> bool {
-    matches!(
-        &file.content,
-        FileDiffContent::Text { hunks, truncated: false } if !file.has_conflict && hunks.len() >= 2
-    )
+    match &file.content {
+        FileDiffContent::Text {
+            hunks,
+            truncated: false,
+        } if !file.has_conflict => match hunks.as_slice() {
+            [] => false,
+            [one] => can_select_lines(one),
+            _ => true,
+        },
+        _ => false,
+    }
 }
 
 pub fn changed_line_indices(hunk: &DiffHunk) -> Vec<u32> {
@@ -51,7 +59,11 @@ pub fn changed_line_indices(hunk: &DiffHunk) -> Vec<u32> {
 }
 
 pub fn can_select_lines(hunk: &DiffHunk) -> bool {
-    changed_line_indices(hunk).len() >= 2
+    hunk.lines
+        .iter()
+        .filter(|line| line.kind != DiffLineKind::Context)
+        .nth(1)
+        .is_some()
 }
 
 /// A hunk's unified-diff coordinates, as the backend verifies them.
@@ -182,9 +194,9 @@ pub struct SplitSummary {
     pub valid: bool,
 }
 
-pub fn split_summary(files: Option<&[FileDiff]>, selection: &Selection) -> SplitSummary {
+pub fn split_summary(diff: &ChangeDiff, selection: &Selection) -> SplitSummary {
     let mut summary = SplitSummary::default();
-    for file in files.unwrap_or_default() {
+    for file in &diff.files {
         match selection.get(&file.path) {
             None => {}
             Some(SplitPick::All) => summary.whole += 1,
@@ -199,9 +211,8 @@ pub fn split_summary(files: Option<&[FileDiff]>, selection: &Selection) -> Split
             }
         }
     }
-    let count = files.map_or(0, <[FileDiff]>::len);
-    summary.all_covered = count > 0 && summary.whole == count;
-    summary.valid = files.is_some() && summary.whole + summary.partial > 0 && !summary.all_covered;
+    summary.all_covered = !diff.truncated && summary.whole > 0 && summary.whole == diff.files.len();
+    summary.valid = summary.whole + summary.partial > 0 && !summary.all_covered;
     summary
 }
 
@@ -328,22 +339,25 @@ mod tests {
 
     #[test]
     fn a_split_needs_something_on_each_side() {
-        let files = [file("a.rs", 2), file("b.rs", 1)];
+        let mut change = diff([file("a.rs", 2), file("b.rs", 1)]);
         let mut selection = Selection::new();
-        assert!(!split_summary(Some(&files), &selection).valid);
+        assert!(!split_summary(&change, &selection).valid);
         toggle_file(&mut selection, "a.rs");
-        let summary = split_summary(Some(&files), &selection);
+        let summary = split_summary(&change, &selection);
         assert!(summary.valid && !summary.all_covered);
         assert!(selection_ready(&summary, None));
         // Moving into an existing change needs a destination instead.
         assert!(!selection_ready(&summary, Some(None)));
         assert!(selection_ready(&summary, Some(Some("kx"))));
         toggle_file(&mut selection, "b.rs");
-        let summary = split_summary(Some(&files), &selection);
+        let summary = split_summary(&change, &selection);
         assert!(summary.all_covered && !summary.valid);
         // Everything may still move into another change.
         assert!(selection_ready(&summary, Some(Some("kx"))));
-        assert!(!split_summary(None, &selection).valid);
+        // Selecting every displayed row still leaves the unlisted files behind.
+        change.truncated = true;
+        let summary = split_summary(&change, &selection);
+        assert!(summary.valid && !summary.all_covered);
     }
 
     #[test]
@@ -365,9 +379,14 @@ mod tests {
     }
 
     #[test]
-    fn one_file_splits_only_when_its_hunks_can_be_told_apart() {
+    fn one_file_splits_by_hunk_or_by_line() {
         assert!(splittable(&[file("a.rs", 2)]));
-        assert!(!splittable(&[file("a.rs", 1)]));
+        let single = file("a.rs", 1);
+        assert!(splittable(std::slice::from_ref(&single)));
+        let mut selection = Selection::new();
+        toggle_line(&mut selection, &single, 0, 2);
+        let payload = split_payload(&[single], &selection);
+        assert_eq!(payload[0].hunks.as_ref().unwrap()[0].lines, Some(vec![2]));
         assert!(splittable(&[file("a.rs", 1), file("b.rs", 1)]));
         assert!(movable(&[file("a.rs", 1)]) && !movable(&[]));
         let mut conflicted = file("a.rs", 2);
@@ -421,6 +440,15 @@ mod tests {
         ]
     }
 
+    fn diff(files: impl Into<Vec<FileDiff>>) -> ChangeDiff {
+        ChangeDiff {
+            id: "a".into(),
+            from: None,
+            files: files.into(),
+            truncated: false,
+        }
+    }
+
     fn hunks(picks: &[(usize, HunkPick)]) -> SplitPick {
         SplitPick::Hunks(picks.iter().cloned().collect())
     }
@@ -440,13 +468,11 @@ mod tests {
     }
 
     #[test]
-    fn hunks_are_offered_only_on_a_whole_clean_text_diff_with_several() {
+    fn only_complete_clean_text_with_separable_edits_offers_picks() {
         assert!(can_select_hunks(&text("a.ts", two_hunks())));
-        // One hunk is the whole file.
-        assert!(!can_select_hunks(&text(
-            "a.ts",
-            vec![two_hunks()[0].clone()]
-        )));
+        let [replacement, addition] = two_hunks().try_into().unwrap();
+        assert!(can_select_hunks(&text("a.ts", vec![replacement])));
+        assert!(!can_select_hunks(&text("a.ts", vec![addition])));
         // Conflict markers are not the file's content.
         let conflicted = FileDiff {
             has_conflict: true,
@@ -562,11 +588,11 @@ mod tests {
 
     #[test]
     fn the_summary_needs_something_checked_and_something_left() {
-        let files = a_and_b();
-        let summary = |selection: Selection| split_summary(Some(&files), &selection);
+        let change = diff(a_and_b());
+        let summary = |selection: Selection| split_summary(&change, &selection);
         assert!(!summary(Selection::new()).valid);
         let all_a = Selection::from([("a.ts".to_owned(), SplitPick::All)]);
-        assert!(!split_summary(None, &all_a).valid);
+        assert!(!split_summary(&diff([]), &all_a).valid);
         let partial = summary(Selection::from([(
             "a.ts".to_owned(),
             hunks(&[(1, HunkPick::All)]),
@@ -668,15 +694,16 @@ mod tests {
             text("b.ts", vec![])
         ]));
         assert!(splittable(&[text("a.ts", two_hunks())]));
-        assert!(!splittable(&[text("a.ts", vec![two_hunks()[0].clone()])]));
+        assert!(splittable(&[text("a.ts", vec![two_hunks()[0].clone()])]));
+        assert!(!splittable(&[text("a.ts", vec![two_hunks()[1].clone()])]));
         assert!(!splittable(&[]));
     }
 
     #[test]
     fn a_new_change_needs_a_remainder_and_a_move_needs_a_destination() {
-        let files = a_and_b();
+        let change = diff(a_and_b());
         let some = split_summary(
-            Some(&files),
+            &change,
             &Selection::from([("a.ts".to_owned(), SplitPick::All)]),
         );
         assert!(selection_ready(&some, None));
@@ -684,7 +711,7 @@ mod tests {
         assert!(selection_ready(&some, Some(Some("dest"))));
         // Everything may move into another change, but nothing may not.
         let all = split_summary(
-            Some(&files),
+            &change,
             &Selection::from([
                 ("a.ts".to_owned(), SplitPick::All),
                 ("b.ts".to_owned(), SplitPick::All),
@@ -693,9 +720,7 @@ mod tests {
         assert!(all.all_covered);
         assert!(!selection_ready(&all, None));
         assert!(selection_ready(&all, Some(Some("dest"))));
-        let none = split_summary(Some(&files), &Selection::new());
+        let none = split_summary(&change, &Selection::new());
         assert!(!selection_ready(&none, Some(Some("dest"))));
-        let unread = split_summary(None, &Selection::new());
-        assert!(!selection_ready(&unread, Some(Some("dest"))));
     }
 }

@@ -1,8 +1,10 @@
 //! The split tray: carve a change in two by file, hunk or line, or move
 //! the picked part into another change.
 
+use std::sync::Arc;
+
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Toggled, Window};
-use jiji_core::snapshot::{FileDiff, GraphNode, RepoSnapshot};
+use jiji_core::snapshot::{ChangeDiff, GraphNode, RepoSnapshot};
 
 use super::title_or_none;
 use crate::logic::inspect::{
@@ -67,7 +69,7 @@ impl WorkbenchView {
                 .child(self.confirm_row(String::new(), vec![cancel], cx))
                 .into_any_element();
         }
-        let summary = split_summary(Some(files), &self.header.split);
+        let summary = split_summary(&diff, &self.header.split);
         let ready = self.split_ready(&summary);
         let marks = bookmarks_at(snapshot, &node.id);
         let names = marks
@@ -109,11 +111,6 @@ impl WorkbenchView {
         } else {
             summary.whole == 0 && summary.hunks + summary.lines == 1
         };
-        let unchecked_note = if summary.partial > 0 {
-            " — including the other hunks of partially checked files —"
-        } else {
-            ""
-        };
 
         let this = cx.entity().downgrade();
         let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap().child(segmented(
@@ -146,7 +143,7 @@ impl WorkbenchView {
             .child(title)
             .child(controls);
 
-        if !into && !splittable(files) {
+        if !into && !diff.truncated && !splittable(files) {
             tray = tray.child(quiet(
                 "This change touches only one file, and its diff offers nothing to carve apart — nothing to split. “Into an existing change” can still move it somewhere else.",
             ));
@@ -154,13 +151,18 @@ impl WorkbenchView {
             tray = tray
                 .child(self.label(
                     if into {
-                        "Check the files — or single hunks — to move into the destination"
+                        "Choose files, hunks or lines to move into the destination"
                     } else {
-                        "Check the files — or single hunks — to carve off into their own change"
+                        "Choose files, hunks or lines to keep in the first change"
                     },
                     cx,
                 ))
-                .child(self.split_file_list(files, window, cx));
+                .child(self.split_file_list(&diff, window, cx));
+            if diff.truncated {
+                tray = tray.child(quiet(
+                    "The file list is truncated. Unlisted files stay unchecked.",
+                ));
+            }
             if !into {
                 let focused = self.header.split_desc.read(cx).is_focused(window);
                 tray = tray
@@ -198,14 +200,14 @@ impl WorkbenchView {
                     )];
                     if summary.all_covered {
                         items.push((
-                            "Every file is fully checked — leave a file or a hunk for the new change on top."
+                            "Leave a file, hunk or line for the change on top."
                                 .into(),
                             true,
                         ));
                     } else {
                         items.push((
                             format!(
-                                "Everything unchecked{unchecked_note} moves to a new change directly on top, keeping ~~\u{201c}{node_title}\u{201d}~~."
+                                "Everything unchecked moves to a new change directly on top, keeping ~~\u{201c}{node_title}\u{201d}~~."
                             ),
                             false,
                         ));
@@ -300,7 +302,7 @@ impl WorkbenchView {
                     } else {
                         items.push((
                             format!(
-                                "Everything unchecked{unchecked_note} stays here as ~~\u{201c}{node_title}\u{201d}~~."
+                                "Everything unchecked stays here as ~~\u{201c}{node_title}\u{201d}~~."
                             ),
                             false,
                         ));
@@ -337,14 +339,14 @@ impl WorkbenchView {
             if ready {
                 "↵ to confirm"
             } else if summary.whole + summary.partial == 0 {
-                "Check the files or hunks to move"
+                "Choose files, hunks or lines to move"
             } else {
                 "Pick the change they move into — ↑↓ or click"
             }
         } else if ready {
             "⌘↵ to confirm"
         } else {
-            "Check files or hunks for the first change — leaving something on each side"
+            "Choose part of the diff for the first change"
         };
         let buttons = vec![
             self.cancel_button("Cancel", cx),
@@ -370,7 +372,7 @@ impl WorkbenchView {
     /// hunk's changed lines on demand.
     pub(super) fn split_file_list(
         &mut self,
-        files: &[FileDiff],
+        diff: &Arc<ChangeDiff>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -468,7 +470,7 @@ impl WorkbenchView {
             .role(Role::Group)
             .aria_label("Files and hunks to split off");
         let mut key = 0usize;
-        for file in files {
+        for (file_index, file) in diff.files.iter().enumerate() {
             let pick = self.header.split.get(&file.path);
             let checked = pick == Some(&SplitPick::All);
             let partial = matches!(pick, Some(SplitPick::Hunks(_)));
@@ -540,13 +542,13 @@ impl WorkbenchView {
                 line = line.child(
                     expander(
                         ("split-expand", key).into(),
-                        format!("{} hunks", file_hunks(file).len()),
+                        counted(file_hunks(file).len(), "hunk"),
                         hunks_open,
                     )
                     .tooltip(tooltip(if hunks_open {
                         "Hide this file's hunks"
                     } else {
-                        "Pick single hunks of this file"
+                        "Choose hunks or lines from this file"
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.header.split_hunks_open.remove(&path) {
@@ -629,7 +631,7 @@ impl WorkbenchView {
                     line = line.child(
                         expander(
                             ("split-expand-lines", key).into(),
-                            format!("{} lines", changed_line_indices(hunk).len()),
+                            counted((added + removed) as usize, "line"),
                             lines_open,
                         )
                         .tooltip(tooltip(if lines_open {
@@ -654,7 +656,7 @@ impl WorkbenchView {
                     let line_on = on
                         || matches!(hunk_pick, Some(HunkPick::Lines(set)) if set.contains(&line_index));
                     let added = source.kind == jiji_core::snapshot::DiffLineKind::Added;
-                    let target = file.clone();
+                    let reviewed = Arc::clone(diff);
                     key += 1;
                     let name = format!(
                         "{} line: {}",
@@ -674,7 +676,7 @@ impl WorkbenchView {
                             if !this.header.acting {
                                 split::toggle_line(
                                     &mut this.header.split,
-                                    &target,
+                                    &reviewed.files[file_index],
                                     index,
                                     line_index,
                                 );

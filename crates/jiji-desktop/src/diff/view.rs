@@ -1064,15 +1064,10 @@ impl DiffSurface {
                     target.old_no = *old_no;
                     target.new_no = *new_no;
                 }
-                Row::Split { left, right } => {
-                    target.old_no = left.map(|cell| cell.no);
-                    target.new_no = right.map(|cell| cell.no);
-                    match side {
-                        Side::Left if left.is_some() => target.new_no = None,
-                        Side::Right if right.is_some() => target.old_no = None,
-                        _ => {}
-                    }
-                }
+                Row::Split { left, right } => match side {
+                    Side::Left => target.old_no = left.map(|cell| cell.no),
+                    Side::Right => target.new_no = right.map(|cell| cell.no),
+                },
                 _ => {}
             }
             target.line_text = self
@@ -2931,6 +2926,42 @@ mod tests {
 
     fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
+    }
+
+    #[gpui::test]
+    fn a_split_diff_click_only_targets_the_line_on_that_side(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("split-line-menu");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let prepared = Prepared::new(Arc::new(diff_of(&[(
+            "new.txt",
+            None,
+            &["first", "second"],
+        )])));
+        surface.update(cx, |surface, cx| surface.set_doc(&prepared, false, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&surface);
+        let (left, right, y) = surface.read_with(cx, |surface, _| {
+            let geo = surface.geo.unwrap();
+            let layout = surface.layout();
+            let row = layout.row_of_line(0, 0).unwrap();
+            (
+                geo.left_code,
+                geo.right_code,
+                geo.top + layout.tops[row] + LINE_H / 2.,
+            )
+        });
+        for (x, line) in [(left, None), (right, Some((None, Some(1))))] {
+            let at = point(px(x + CODE_PAD_L), px(y));
+            cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+            let DiffEvent::Context { target, .. } = events.try_recv().unwrap() else {
+                panic!("expected a diff context menu");
+            };
+            assert_eq!(target.path.as_deref(), Some("new.txt"));
+            assert_eq!(target.line(), line);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
