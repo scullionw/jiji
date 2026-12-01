@@ -50,7 +50,7 @@ variables:
 | `JIJI_DATA_DIR=<dir>` | keep preferences, recents, licence and the log here instead of the real data and log directories, and never read the Tauri app's — set it for any test run |
 | `JIJI_MOCK_BACKEND=1` | serve the mock repository (needs a directory containing `.jj`) |
 | `JIJI_OFFLINE=1` | reach nothing on its own: no GitHub token is looked up (the Keychain, `GITHUB_TOKEN`, `gh`) and GitHub is never asked, so Publish reads as not connected, and upstream checks are off for the run (a Fetch now still fetches) — set it for any scripted run |
-| `JIJI_MOCK_FORGE=1\|stack\|stray\|others\|takeover` | `headless` builds, with the mock backend: put GitHub as the tests capture it (`testing::forge`) behind the mock repository, so a scripted run can draw Publish with pull requests on it. `1` is the mock stack's two pull requests as a plain chain, `stack` the same two linked as a GitHub stack, `stray` the lower one closed as merged without having landed, `others` the plain chain with two pull requests by other people on it, `takeover` the plain chain with a teammate's pull request on its top that can be taken over (its branch is one the mock repository has on its remote) and one from a fork, which cannot. Nothing is looked up or reached |
+| `JIJI_MOCK_FORGE=1\|ready\|waiting\|failing\|stack\|stray\|others\|takeover` | `headless` builds, with the mock backend: put GitHub as the tests capture it (`testing::forge`) behind the mock repository, so a scripted run can draw Publish with pull requests on it. `1` is the mock stack's two pull requests as a plain chain, its branches ahead of GitHub's; `ready`, `waiting` and `failing` publish the branches first, so the stack can land: all clear, with checks running and a review to come, or held by failing checks, requested changes and a draft. `stack` is the plain chain linked as a GitHub stack, `stray` the lower one closed as merged without having landed, `others` the plain chain with two pull requests by other people on it, `takeover` the plain chain with a teammate's pull request on its top that can be taken over (its branch is one the mock repository has on its remote) and one from a fork, which cannot. Nothing is looked up or reached |
 | `JIJI_DEV_LICENSE=unregistered\|real` | debug builds only: exercise the unregistered state, or read the real licence |
 | `JIJI_SCRIPT=<steps>` | drive the window: see `src/script.rs` |
 | `JIJI_HEADLESS=1` | never show the window; a scripted run nobody sees (needs a `headless` build) |
@@ -214,6 +214,26 @@ One look, stated once so new surfaces keep it. The tokens are in
   diffstat (`ui::diffstat`), the split read before the numbers are; in
   the file tree the diffstat stands alone, in a column of its own, and
   the numbers are on hover.
+- **Landing is the line arriving at trunk.** A stack's page draws it the
+  way the graph does: the tip at the top, trunk's diamond at the bottom,
+  a numbered station per pull request — filled for the one that lands
+  next, dashed while it has no pull request — and a landed one turned to
+  history, a diamond in the ok hue on trunk's line. Someone else's pull
+  request resting on a branch leaves the line on a spur in its author's
+  hue. Each row carries its gates in columns (its branch against
+  GitHub's, its checks, its review: a light and a word, the light alone
+  when room runs short) and what the plan on screen does to it ("Merges
+  now", "After #41"). In the stack list a block per pull request, in its
+  standing's tone, reads the stack's health the way the diffstat reads a
+  change.
+- **The verdict states, then acts.** Under a stack's header, one band says
+  where it stands in every mode (landing, publishing, shipping, taking a
+  pull request over): a tinted tile, a title ("Ready to land", "Waiting on
+  GitHub", "Not ready to land"), one sentence of what the round does, what
+  is in the way and how to clear it, and the button that runs it, always
+  in the same place. The plan's steps, its rules and its notes follow the
+  line, in full and in view; nothing that decides what runs is folded
+  away.
 - **A section is a page bar and a ledger** (`ui::page_bar_marked`,
   `ui::group_head`, `ui::page_notice`, `ui::tray`): the section's mark,
   name and count on the toolbar line with the page's filter and acts,

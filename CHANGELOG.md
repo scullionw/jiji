@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Publish's stack page is redesigned around landing. The stack is drawn as
+  its line running down into trunk, a station per pull request, with each
+  one's branch, checks and review in columns and what the next Land or
+  Publish does to it beside them. Someone else's pull request on the stack
+  branches off on a spur. A verdict over the line says whether the stack is
+  ready, waiting on GitHub or held, lists what is in the way, and holds the
+  button that acts, such as Publish updates when a branch moved here. Every
+  step of the round, the merge rules and the notes sit under the line,
+  unfolded. The stack list shows a block per pull request in its state's
+  color.
+
 ## 0.6.0 - 2026-11-28
 
 Landing a stack is now checked before anything is cleaned up, GitHub's own

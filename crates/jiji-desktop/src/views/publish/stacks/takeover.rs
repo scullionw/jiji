@@ -1,13 +1,12 @@
 //! Taking over someone else's pull request, and giving it back: the
-//! question asked on the pull request's row, and the card in the action
-//! column that says what it will do and waits to be confirmed.
+//! question asked on the pull request's row, the plan read for it, and
+//! running it once it is confirmed. The verdict states the plan and holds
+//! its button (`verdict.rs`); the plan section lists its steps and what
+//! they mean (`plan.rs`).
 
-use gpui::{div, prelude::*, px, Context};
-use jiji_forge::{PrSummary, TakeOverPlan};
+use gpui::Context;
+use jiji_forge::PrSummary;
 
-use crate::logic::publish::{other_pr, take_over_action_text};
-use crate::theme::{theme, TEXT_S};
-use crate::ui::{btn, h_flex, v_flex};
 use crate::views::publish::PublishView;
 
 impl PublishView {
@@ -126,129 +125,5 @@ impl PublishView {
         self.takeover_error = None;
         self.takeover_loading = false;
         cx.notify();
-    }
-
-    fn take_over_heading(plan: &TakeOverPlan) -> String {
-        let who = other_pr(plan.number, plan.author.as_deref());
-        if plan.giving_back {
-            format!("Give back {who}")
-        } else {
-            format!("Take over {who}")
-        }
-    }
-
-    /// The card in the action column: what taking over, or giving back,
-    /// will do and what it means, with the one button that runs it.
-    pub(super) fn render_take_over(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = theme(cx);
-        let mut card = v_flex();
-        let close = |label: &'static str, cx: &mut Context<Self>| {
-            btn("take-over-close", label)
-                .on_click(cx.listener(|this, _, _, cx| this.dismiss_take_over(cx)))
-        };
-        if self.takeover_loading {
-            return card
-                .child(self.plan_heading("Reading the pull request…", cx))
-                .child(self.plan_text("Asking GitHub for it as it is now.", cx))
-                .child(self.skeleton(cx));
-        }
-        let Some(plan) = &self.takeover else {
-            if let Some(error) = &self.takeover_error {
-                card = card
-                    .child(self.plan_heading("Could not read the pull request", cx))
-                    .child(self.error_line(error.clone(), cx));
-            }
-            return card.child(h_flex().mb(px(16.)).child(close("Close", cx)));
-        };
-        if let Some(outcome) = &self.takeover_outcome {
-            let steps = outcome
-                .steps
-                .iter()
-                .map(|step| {
-                    (
-                        step.status,
-                        take_over_action_text(&step.action),
-                        step.detail.clone(),
-                    )
-                })
-                .collect();
-            let who = other_pr(plan.number, plan.author.as_deref());
-            return card
-                .child(self.plan_heading(
-                    match (outcome.failed, plan.giving_back) {
-                        (true, false) => "Taking over interrupted".to_owned(),
-                        (true, true) => "Giving back interrupted".to_owned(),
-                        (false, false) => format!("Took over {who}"),
-                        (false, true) => format!("Gave back {who}"),
-                    },
-                    cx,
-                ))
-                .child(self.result_steps(steps, cx))
-                .child(h_flex().mt(px(8.)).mb(px(16.)).child(close("Done", cx)));
-        }
-        card = card
-            .child(self.plan_heading(Self::take_over_heading(plan), cx))
-            .child(self.plan_text(
-                match (plan.title.is_empty(), &plan.base_branch) {
-                    (false, Some(base)) => {
-                        format!("\u{201c}{}\u{201d} · {} → {base}", plan.title, plan.branch)
-                    }
-                    (false, None) => format!("\u{201c}{}\u{201d} · {}", plan.title, plan.branch),
-                    (true, _) => plan.branch.clone(),
-                },
-                cx,
-            ));
-        if !plan.blockers.is_empty() {
-            card = card.child(self.blockers(
-                plan.blockers.iter().map(|b| (b.clone(), false)).collect(),
-                cx,
-            ));
-            return card.child(h_flex().mb(px(16.)).child(close("Close", cx)));
-        }
-        let steps = plan.actions.iter().map(take_over_action_text).collect();
-        // The steps, the button that runs them, and under it what they
-        // mean, in full and in view: nothing of it is folded away.
-        card = card.child(self.action_list(steps, cx)).child(
-            self.stacked()
-                .child(
-                    btn(
-                        "take-over-go",
-                        match (self.taking_over, plan.giving_back) {
-                            (true, false) => "Taking over…",
-                            (true, true) => "Giving back…",
-                            (false, false) => "Take over",
-                            (false, true) => "Give back",
-                        },
-                    )
-                    .primary()
-                    .large()
-                    .disabled(self.executing())
-                    .on_click(cx.listener(|this, _, _, cx| this.confirm_take_over(cx))),
-                )
-                .child(
-                    btn("take-over-close", "Cancel")
-                        .large()
-                        .disabled(self.taking_over)
-                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_take_over(cx))),
-                ),
-        );
-        if let Some(error) = &self.takeover_error {
-            card = card.child(self.error_line(error.clone(), cx));
-        }
-        let mut notes = v_flex()
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(t.border2)
-            .child(
-                div()
-                    .mb(px(8.))
-                    .text_size(px(TEXT_S))
-                    .text_color(t.text3)
-                    .child("What this means"),
-            );
-        for note in &plan.warnings {
-            notes = notes.child(self.note(note.clone(), false, cx));
-        }
-        card.child(notes)
     }
 }

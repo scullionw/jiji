@@ -117,6 +117,7 @@ impl Host {
             };
         let forge: Box<dyn Forge> = if let Some(double) = mock_forge() {
             log::info!("JIJI_MOCK_FORGE set; Publish is answered by the test double");
+            mock_forge_pushed(backend.as_ref());
             double
         } else if std::env::var("JIJI_OFFLINE").as_deref() == Ok("1") {
             log::info!("JIJI_OFFLINE=1 set; no forge token is looked up or used");
@@ -442,12 +443,26 @@ impl Host {
 #[cfg(all(feature = "headless", not(test)))]
 fn mock_forge() -> Option<Box<dyn Forge>> {
     use crate::testing::forge::Fixture;
+    use jiji_forge::{ChecksRollup, ReviewDecision};
     if std::env::var("JIJI_MOCK_BACKEND").as_deref() != Ok("1") {
         return None;
     }
     let fixture = Fixture::mock_stack();
     match std::env::var("JIJI_MOCK_FORGE").ok()?.as_str() {
-        "1" => {}
+        "1" | "ready" => {}
+        "waiting" => {
+            fixture.pull(41, |pull| pull.summary.checks = ChecksRollup::Pending);
+            fixture.pull(42, |pull| {
+                pull.summary.review = ReviewDecision::ReviewRequired
+            });
+        }
+        "failing" => {
+            fixture.pull(41, |pull| pull.summary.checks = ChecksRollup::Failing);
+            fixture.pull(42, |pull| {
+                pull.summary.review = ReviewDecision::ChangesRequested;
+                pull.summary.is_draft = true;
+            });
+        }
         "stack" => {
             fixture.link_stack(&[41, 42]);
         }
@@ -513,6 +528,28 @@ fn mock_forge() -> Option<Box<dyn Forge>> {
 fn mock_forge() -> Option<Box<dyn Forge>> {
     None
 }
+
+/// `ready`, `waiting` and `failing` publish the mock stack before the run
+/// opens it, so its branches are where GitHub has them and the stack can
+/// land: all clear, waiting on checks and a review, or held by failing
+/// checks, requested changes and a draft.
+#[cfg(all(feature = "headless", not(test)))]
+fn mock_forge_pushed(backend: &dyn RepoBackend) {
+    let pushed = matches!(
+        std::env::var("JIJI_MOCK_FORGE").as_deref(),
+        Ok("ready" | "waiting" | "failing")
+    );
+    let Some(open) = std::env::var_os("JIJI_OPEN").filter(|_| pushed) else {
+        return;
+    };
+    let names = ["diff-model".to_owned(), "diff-virtualization".to_owned()];
+    for path in std::env::split_paths(&open) {
+        let _ = backend.push_bookmarks(&path, &names, Some("origin"));
+    }
+}
+
+#[cfg(not(all(feature = "headless", not(test))))]
+fn mock_forge_pushed(_: &dyn RepoBackend) {}
 
 /// The nearest ancestor that is a jj workspace root. The backend wants the
 /// exact root, but "open this repo" usually happens deep inside it; a file

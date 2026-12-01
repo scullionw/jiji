@@ -5,13 +5,14 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
 use jiji_forge::PublishStack;
 
 use super::BROWSER_W;
+use crate::logic::landing::{health, Light};
 use crate::logic::publish::stack_summary;
 use crate::logic::text::plural_s;
 use crate::theme::{theme, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    dot, h_flex, icon, kbd, lead_bar, node_mark, scrollbar, tooltip, truncated, v_flex, IconName,
-    Mark, Tabbable as _, Tabular as _,
+    h_flex, icon, kbd, lead_bar, node_mark, scrollbar, tooltip, truncated, v_flex, IconName, Mark,
+    Tabbable as _, Tabular as _,
 };
 use crate::views::publish::PublishView;
 
@@ -100,14 +101,14 @@ impl PublishView {
                 .child(
                     v_flex().flex_1().min_w_0().child(title).child(
                         h_flex()
-                            .gap(px(6.))
-                            .mt(px(3.))
+                            .gap(px(7.))
+                            .mt(px(4.))
                             .text_size(px(TEXT_XS))
                             .text_color(t.text3)
-                            .child(dot(t.tone(tone), 6.))
-                            .child(label)
-                            .child(div().w(px(1.)).h(px(9.)).bg(t.border1))
-                            .child(count),
+                            .child(self.health_blocks(stack, cx))
+                            .child(div().text_color(t.tone(tone)).child(label))
+                            .child(crate::ui::middot(cx))
+                            .child(div().tabular().child(count)),
                     ),
                 )
         };
@@ -136,6 +137,25 @@ impl PublishView {
                 .on_click(cx.listener(move |this, _, _, cx| this.select_stack(&key, cx)))
                 .into_any_element()
         }
+    }
+
+    /// A block per pull request, bottom first, in its standing's tone:
+    /// the stack's health read at a glance, the way the diffstat reads a
+    /// change.
+    fn health_blocks(&self, stack: &PublishStack, cx: &Context<Self>) -> gpui::Div {
+        let t = theme(cx);
+        let mut row = h_flex().flex_shrink_0().gap(px(1.5));
+        for segment in &stack.segments {
+            row = row.child(div().size(px(7.)).rounded(px(1.5)).bg(
+                match health(segment.pr.as_ref()) {
+                    Light::Pass => t.ok,
+                    Light::Wait => t.warn,
+                    Light::Fail => t.danger,
+                    Light::Off => t.border1,
+                },
+            ));
+        }
+        row
     }
 
     pub(super) fn render_browser(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

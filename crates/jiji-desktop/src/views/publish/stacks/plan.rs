@@ -1,641 +1,439 @@
-//! The plan card: what publishing, landing or shipping the selected
-//! stack will do, the blockers in its way, and the action column that
-//! holds it.
+//! The plan under the line: every step the round will take, in order,
+//! the rules it runs by, and what is worth knowing — or, once it ran,
+//! what each step did. The verdict above says where things stand; this is
+//! the fine print, in full and in view.
 
-use gpui::{div, prelude::*, px, Anchor, AnyElement, Context, FontWeight, SharedString};
-use jiji_core::snapshot::RepoSnapshot;
-use jiji_forge::{LandSegmentStatus, MergeMethod, PublishStack, ReviewDecision};
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
+use jiji_forge::{AutoLandStatus, MergeMethod, PublishStack, SubmitStepStatus};
 
-use super::ACTIONS_W;
-use crate::logic::autoland::can_queue;
+use crate::logic::landing::{sentence, steps_label};
 use crate::logic::publish::{
-    comment_preview, land_action_text, manual_land_label, method_word, ship_action_text,
-    stack_link_after_click, stack_link_wanted, submit_action_text, submit_step_text,
+    comment_preview, land_action_text, ship_action_text, stack_link_after_click, stack_link_wanted,
+    submit_action_text, submit_step_text, take_over_action_text,
 };
-use crate::logic::text::plural_s;
-use crate::theme::{theme, Theme, RADIUS_M, RADIUS_S, TEXT_L, TEXT_S, TEXT_XS, TOOLBAR_H};
-use crate::ui::ScrollY as _;
+use crate::theme::{theme, Theme, RADIUS_M, TEXT_S, TEXT_XS};
 use crate::ui::{
-    btn, checkbox, h_flex, icon, menu_row, popover, popover_layer, scrollbar, segmented, v_flex,
-    IconName, Segment,
+    checkbox, h_flex, icon, segmented, v_flex, wrapped, IconName, Segment, Tabular as _,
 };
-use crate::views::publish::{Mode, Page, PublishView};
+use crate::views::publish::{Mode, PublishView};
+
+/// One step of a run, and what became of it once it ran.
+type Ran = (SubmitStepStatus, String, Option<String>);
+
+/// What the plan section shows, in its two columns.
+#[derive(Default)]
+struct Sections {
+    steps: Option<(&'static str, Vec<String>)>,
+    ran: Option<(&'static str, Vec<Ran>)>,
+    side: Vec<AnyElement>,
+}
 
 impl PublishView {
-    pub(super) fn plan_heading(
-        &self,
-        text: impl Into<SharedString>,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
+    /// A section's heading: what it is and how much of it there is.
+    fn heading(&self, title: &'static str, aside: Option<String>, cx: &Context<Self>) -> gpui::Div {
         let t = theme(cx);
-        div()
+        h_flex()
+            .gap(px(8.))
+            .h(px(24.))
             .mb(px(6.))
-            .text_size(px(TEXT_L))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(t.text1)
-            .child(text.into())
-    }
-
-    pub(super) fn plan_text(&self, text: impl Into<SharedString>, cx: &Context<Self>) -> gpui::Div {
-        let t = theme(cx);
-        div()
-            .mb(px(12.))
             .text_size(px(TEXT_S))
-            .line_height(gpui::relative(1.55))
-            .text_color(t.text2)
-            .child(text.into())
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text2)
+                    .child(title),
+            )
+            .children(aside.map(|aside| div().text_color(t.text3).tabular().child(aside)))
     }
 
-    pub(super) fn footnote(&self, text: impl Into<SharedString>, cx: &Context<Self>) -> gpui::Div {
-        let t = theme(cx);
+    /// A paragraph that wraps to the room it has.
+    fn para(&self, text: impl Into<SharedString>, size: f32, ink: gpui::Hsla) -> gpui::Div {
         div()
-            .mb(px(12.))
-            .text_size(px(TEXT_XS))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(size))
             .line_height(gpui::relative(1.5))
-            .text_color(t.text3)
-            .child(text.into())
+            .text_color(ink)
+            .child(wrapped(text))
     }
 
-    pub(super) fn note(
-        &self,
-        text: impl Into<SharedString>,
-        warn: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
+    /// The steps a run will take, numbered on a hairline.
+    fn step_list(&self, steps: Vec<String>, cx: &Context<Self>) -> gpui::Div {
         let t = theme(cx);
-        div()
-            .mb(px(8.))
-            .text_size(px(TEXT_S))
-            .line_height(gpui::relative(1.5))
-            .text_color(if warn { t.warn } else { t.text2 })
-            .child(text.into())
-    }
-
-    pub(super) fn error_line(&self, text: String, cx: &Context<Self>) -> gpui::Div {
-        let t = theme(cx);
-        div()
-            .mb(px(8.))
-            .text_size(px(TEXT_S))
-            .line_height(gpui::relative(1.5))
-            .text_color(t.danger)
-            .child(text)
-    }
-
-    /// What stands in the way: a bar per blocker, quieter for the ones
-    /// that clear by themselves.
-    pub(super) fn blockers(&self, items: Vec<(String, bool)>, cx: &Context<Self>) -> gpui::Div {
-        let t = theme(cx);
-        let mut list = v_flex().mb(px(8.));
-        for (message, wait) in items {
+        let mut list = div();
+        let last = steps.len().saturating_sub(1);
+        for (index, step) in steps.into_iter().enumerate() {
             list = list.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
                     .gap(px(10.))
-                    .py(px(4.))
-                    .text_size(px(TEXT_S))
-                    .line_height(gpui::relative(1.5))
-                    .text_color(t.text1)
-                    .child(div().w(px(3.)).flex_shrink_0().rounded(px(2.)).bg(if wait {
-                        t.warn
-                    } else {
-                        t.danger
-                    }))
-                    .child(div().flex_1().min_w_0().child(message)),
+                    .pb(px(if index == last { 0. } else { 8. }))
+                    .when(index != last, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left(px(9.))
+                                .top(px(20.))
+                                .bottom(px(0.))
+                                .w(px(1.))
+                                .bg(t.border1),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(px(19.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.border1)
+                            .bg(t.bg1)
+                            .text_size(px(TEXT_XS - 1.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text3)
+                            .tabular()
+                            .child((index + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .pt(px(1.))
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.para(step, TEXT_S, t.text1)),
+                    ),
             );
         }
         list
     }
 
-    /// The steps a run will take, numbered.
-    pub(super) fn action_list(&self, steps: Vec<String>, cx: &Context<Self>) -> AnyElement {
+    /// The steps of a run that happened, each with how it went.
+    fn ran_list(&self, steps: Vec<Ran>, cx: &Context<Self>) -> gpui::Div {
         let t = theme(cx);
-        let mut list = v_flex()
-            .mb(px(4.))
-            .text_size(px(TEXT_S))
-            .line_height(gpui::relative(1.5))
-            .text_color(t.text1);
-        for (index, step) in steps.into_iter().enumerate() {
+        let mut list = v_flex().gap(px(8.));
+        for (status, text, detail) in steps {
+            let (glyph, color) = match status {
+                SubmitStepStatus::Done => (IconName::Check, t.ok),
+                SubmitStepStatus::Failed => (IconName::Close, t.danger),
+                SubmitStepStatus::Skipped => (IconName::Minus, t.text3),
+            };
+            let mut body = v_flex().flex_1().min_w_0().child(self.para(
+                text,
+                TEXT_S,
+                if status == SubmitStepStatus::Skipped {
+                    t.text3
+                } else {
+                    t.text1
+                },
+            ));
+            if let Some(detail) = detail {
+                body = body.child(self.para(
+                    detail,
+                    TEXT_XS,
+                    if status == SubmitStepStatus::Failed {
+                        t.danger
+                    } else {
+                        t.text3
+                    },
+                ));
+            }
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(px(19.))
+                            .rounded(px(10.))
+                            .bg(Theme::fade(color, if t.is_dark() { 0.16 } else { 0.12 }))
+                            .child(icon(glyph, 11., color)),
+                    )
+                    .child(div().pt(px(1.)).flex().flex_1().min_w_0().child(body)),
+            );
+        }
+        list
+    }
+
+    /// Notes worth knowing, each a line in the warning's voice.
+    fn notes(
+        &self,
+        title: &'static str,
+        notes: Vec<String>,
+        warn: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let mut list = v_flex().gap(px(6.));
+        for note in notes {
+            let note = sentence(&note);
             list = list.child(
                 div()
                     .flex()
                     .flex_row()
                     .gap(px(8.))
-                    .py(px(3.))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_shrink_0()
-                            .font_family(t.mono.clone())
-                            .text_size(px(TEXT_XS))
-                            .text_color(t.text3)
-                            .child(format!("{}", index + 1)),
-                    )
-                    .child(div().flex_1().min_w_0().child(step)),
+                    .child(div().pt(px(2.)).child(icon(
+                        if warn {
+                            IconName::CircleAlert
+                        } else {
+                            IconName::Dot
+                        },
+                        12.,
+                        if warn { t.warn } else { t.text3 },
+                    )))
+                    .child(self.para(note, TEXT_S, t.text2)),
             );
         }
-        list.into_any_element()
+        v_flex()
+            .child(self.heading(title, None, cx))
+            .child(list)
+            .into_any_element()
     }
 
-    pub(super) fn skeleton(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// How a land merges: the method, and whether to go past checks.
+    fn merge_rules(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
-        let bar = |width: f32| {
-            div()
-                .h(px(10.))
-                .my(px(8.))
-                .w(gpui::relative(width))
-                .rounded(px(RADIUS_S))
-                .bg(Theme::fade(t.text1, 0.08))
-        };
-        crate::ui::motion::breathing("plan-skeleton", v_flex().child(bar(1.)).child(bar(0.62)))
+        let view = cx.entity().downgrade();
+        let method = self.land_method;
+        let bypass = self.land_bypass;
+        v_flex()
+            .gap(px(10.))
+            .child(self.heading("Merge rules", None, cx))
+            .child(h_flex().child(segmented(
+                "land-method",
+                "Merge method",
+                vec![
+                    Segment::text(None, "Auto"),
+                    Segment::text(Some(MergeMethod::Squash), "Squash"),
+                    Segment::text(Some(MergeMethod::Rebase), "Rebase"),
+                    Segment::text(Some(MergeMethod::Merge), "Merge"),
+                ],
+                &method,
+                cx,
+                move |picked, _, cx| {
+                    let picked = *picked;
+                    let _ = view.update(cx, |this, cx| {
+                        if this.executing() {
+                            return;
+                        }
+                        this.land_method = picked;
+                        this.replan_land(cx);
+                    });
+                },
+            )))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .text_size(px(TEXT_S))
+                    .text_color(if bypass { t.warn } else { t.text2 })
+                    .child(checkbox(
+                        "land-bypass",
+                        "Bypass checks & reviews",
+                        Some(bypass),
+                        cx,
+                        cx.listener(|this, _, _, cx| {
+                            if this.executing() {
+                                return;
+                            }
+                            this.land_bypass = !this.land_bypass;
+                            this.replan_land(cx);
+                        }),
+                    ))
+                    .child("Bypass checks & reviews"),
+            )
+            .child(self.para(
+                "Auto picks squash, then rebase, then a merge commit, from what the repository \
+                 allows. Bypass goes past checks, reviews and the merge queue where GitHub lets \
+                 you.",
+                TEXT_XS,
+                t.text3,
+            ))
+            .into_any_element()
     }
 
-    pub(super) fn stacked(&self) -> gpui::Div {
-        v_flex().gap(px(8.)).mt(px(16.)).mb(px(12.))
-    }
-
-    pub(super) fn render_land_plan(
-        &self,
-        stack: &PublishStack,
-        watching: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let t = theme(cx);
-        let executing = self.executing();
-        let job_active = self.job_active(cx);
-        let mut card = v_flex();
-        if watching {
-            card = card
-                .child(self.plan_heading("Landing in progress", cx))
-                .child(self.plan_text(
-                    "Jiji is watching this stack. Each PR lands when its requirements are met.",
-                    cx,
-                ))
-                .child(self.footnote("Keep this repository open.", cx));
-        } else if self.land_loading {
-            card = card
-                .child(self.plan_heading("Checking readiness…", cx))
-                .child(self.plan_text("Reading checks and reviews from GitHub.", cx))
-                .child(self.skeleton(cx));
-        } else if let Some(outcome) = &self.land_outcome {
+    fn land_sections(&self, job: Option<&AutoLandStatus>, cx: &mut Context<Self>) -> Sections {
+        let mut sections = Sections::default();
+        if let Some(status) = job.filter(|status| status.live) {
+            if let Some(outcome) = &status.record.state.last_outcome {
+                let remote = self.job_remote(cx);
+                sections.ran = Some((
+                    "Last round",
+                    outcome
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            (
+                                step.status,
+                                land_action_text(&step.action, &remote),
+                                step.detail.clone(),
+                            )
+                        })
+                        .collect(),
+                ));
+            }
+            return sections;
+        }
+        if self.land_loading {
+            return sections;
+        }
+        if let Some(outcome) = &self.land_outcome {
             let remote = self
                 .land
                 .as_ref()
                 .map_or_else(|| self.job_remote(cx), |plan| plan.remote.clone());
-            let steps = outcome
-                .steps
-                .iter()
-                .map(|step| {
-                    (
-                        step.status,
-                        land_action_text(&step.action, &remote),
-                        step.detail.clone(),
-                    )
-                })
-                .collect();
-            card = card
-                .child(self.plan_heading(
-                    if outcome.failed {
-                        "Round interrupted"
-                    } else {
-                        "Round complete"
-                    },
-                    cx,
-                ))
-                .child(self.plan_text(
-                    if outcome.failed {
-                        "Completed steps are preserved. Check the result and try again."
-                    } else {
-                        "Check the stack for its next landing step."
-                    },
-                    cx,
-                ))
-                .child(self.result_steps(steps, cx))
-                .child(h_flex().mt(px(8.)).mb(px(16.)).child(
-                    btn("land-again", "Check again").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(head) = this.land_for.clone() {
-                            this.load_land_plan(head, cx);
-                        }
-                    })),
-                ));
-        } else if let Some(plan) = &self.land {
-            let candidate = plan
-                .segments
-                .iter()
-                .find(|segment| {
-                    matches!(
-                        segment.status,
-                        LandSegmentStatus::Landing | LandSegmentStatus::Waiting
-                    )
-                })
-                .and_then(|segment| segment.pr.as_ref());
-            let needs_user = plan.blockers.iter().any(|blocker| !blocker.wait);
-            card = card
-                .child(self.plan_heading(
-                    if needs_user {
-                        "Before this can land"
-                    } else if !plan.blockers.is_empty() {
-                        "Waiting on GitHub"
-                    } else {
-                        "Land this stack"
-                    },
-                    cx,
-                ))
-                .child(self.plan_text(
-                    if stack.pr_count > 1 && stack.github_stack.is_some() {
-                        format!(
-                            "Land {} pull requests in order. GitHub lands the ones that \
-                             are ready together and rebases the rest.",
-                            stack.pr_count
+            sections.ran = Some((
+                "This round",
+                outcome
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        (
+                            step.status,
+                            land_action_text(&step.action, &remote),
+                            step.detail.clone(),
                         )
-                    } else if stack.pr_count > 1 {
-                        format!(
-                            "Land {} pull requests in order, rebasing the stack as it goes.",
-                            stack.pr_count
-                        )
-                    } else {
-                        format!(
-                            "Merge into {} and clean up the local branch.",
-                            plan.base_branch
-                        )
-                    },
-                    cx,
-                ));
-            if let Some(pr) = candidate.filter(|pr| {
-                pr.review == ReviewDecision::ReviewRequired
-                    && !plan.options.bypass
-                    && plan.blockers.is_empty()
-            }) {
-                card = card.child(self.note(
-                    format!("#{} is waiting for review", pr.number),
-                    true,
-                    cx,
-                ));
-            }
-            if stack
-                .segments
-                .iter()
-                .any(|segment| segment.pr.as_ref().is_some_and(|pr| pr.is_draft))
-            {
-                card = card.child(self.note(
-                    "Draft PRs will be marked ready as they land.",
-                    false,
-                    cx,
-                ));
-            }
-            if !plan.blockers.is_empty() {
-                card = card.child(
-                    self.blockers(
-                        plan.blockers
-                            .iter()
-                            .map(|blocker| (blocker.message.clone(), blocker.wait))
-                            .collect(),
-                        cx,
-                    ),
-                );
-            }
-            if plan.options.bypass {
-                card = card.child(self.note(
-                    "Bypass is on. This attempts to merge past checks, reviews, and merge queues.",
-                    true,
-                    cx,
-                ));
-            }
-            let queueable = can_queue(plan) && !job_active;
-            let mut go = self.stacked();
-            if queueable {
-                go = go.child(
-                    btn(
-                        "autoland-queue",
-                        if self.queueing {
-                            "Starting…"
-                        } else {
-                            "Auto-land when ready"
-                        },
-                    )
-                    .primary()
-                    .large()
-                    .trailing(icon(IconName::ArrowRight, 14., t.accent_contrast))
-                    .disabled(self.queueing || executing)
-                    .on_click(cx.listener(|this, _, _, cx| this.queue_autoland(cx))),
-                );
-            }
-            if !plan.actions.is_empty() {
-                let mut land = btn(
-                    "land-go",
-                    if self.landing {
-                        "Landing…"
-                    } else {
-                        manual_land_label(plan)
-                    },
-                )
-                .large()
-                .disabled(executing || !plan.blockers.is_empty() || job_active)
-                .on_click(cx.listener(|this, _, _, cx| this.land_stack(cx)));
-                if !queueable {
-                    land = land.primary();
-                }
-                go = go.child(land);
-            }
-            card = card.child(go);
-            if job_active {
-                card = card.child(self.footnote(
-                    "Another stack is auto-landing. Stop it to start this one.",
-                    cx,
-                ));
-            } else if queueable {
-                card = card.child(self.footnote("Runs while Jiji is open. Stop at any time.", cx));
-            }
-
-            let view = cx.entity().downgrade();
-            let method = self.land_method;
-            let bypass = self.land_bypass;
-            card = card.child(self.disclosure(
-                "land-settings",
-                "Merge settings",
-                Some(method.map_or("Auto", method_word).to_owned()),
-                |cx| {
-                    v_flex()
-                        .gap(px(8.))
-                        .pt(px(4.))
-                        .pb(px(8.))
-                        .text_size(px(TEXT_S))
-                        .text_color(t.text2)
-                        .child("Merge method")
-                        .child(segmented(
-                            "land-method",
-                            "Merge method",
-                            vec![
-                                Segment::text(None, "Auto"),
-                                Segment::text(Some(MergeMethod::Squash), "Squash"),
-                                Segment::text(Some(MergeMethod::Rebase), "Rebase"),
-                                Segment::text(Some(MergeMethod::Merge), "Merge"),
-                            ],
-                            &method,
-                            cx,
-                            move |picked, _, cx| {
-                                let picked = *picked;
-                                let _ = view.update(cx, |this, cx| {
-                                    if this.executing() {
-                                        return;
-                                    }
-                                    this.land_method = picked;
-                                    this.replan_land(cx);
-                                });
-                            },
-                        ))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(checkbox(
-                                    "land-bypass",
-                                    "Bypass checks & reviews",
-                                    Some(bypass),
-                                    cx,
-                                    cx.listener(|this, _, _, cx| {
-                                        if this.executing() {
-                                            return;
-                                        }
-                                        this.land_bypass = !this.land_bypass;
-                                        this.replan_land(cx);
-                                    }),
-                                ))
-                                .child("Bypass checks & reviews"),
-                        )
-                        .into_any_element()
-                },
-                cx,
+                    })
+                    .collect(),
             ));
-            if !plan.actions.is_empty() {
-                let steps: Vec<String> = plan
-                    .actions
+            return sections;
+        }
+        let Some(plan) = self.land.clone() else {
+            return sections;
+        };
+        if !plan.actions.is_empty() {
+            sections.steps = Some((
+                "This round",
+                plan.actions
                     .iter()
                     .map(|action| land_action_text(action, &plan.remote))
-                    .collect();
-                let count = steps.len();
-                card = card.child(self.disclosure(
-                    "land-round",
-                    "This round",
-                    Some(format!("{count} step{}", plural_s(count))),
-                    |cx| self.action_list(steps, cx),
-                    cx,
-                ));
-            }
-            if !plan.warnings.is_empty() {
-                let warnings = plan.warnings.clone();
-                card = card.child(self.disclosure(
-                    "land-notes",
-                    "Notes",
-                    Some(warnings.len().to_string()),
-                    |cx| {
-                        let mut notes = v_flex().pt(px(4.));
-                        for warning in warnings {
-                            notes = notes.child(self.note(warning, true, cx));
-                        }
-                        notes.into_any_element()
-                    },
-                    cx,
-                ));
-            }
+                    .collect(),
+            ));
         }
-        if let Some(error) = &self.land_error {
-            card =
-                card.child(self.error_line(error.clone(), cx))
-                    .child(
-                        h_flex()
-                            .mb(px(16.))
-                            .child(btn("land-retry", "Try again").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(head) = this.land_for.clone() {
-                                        this.load_land_plan(head, cx);
-                                    }
-                                },
-                            ))),
-                    );
+        sections.side.push(self.merge_rules(cx));
+        let mut notes = plan.warnings.clone();
+        if plan
+            .segments
+            .iter()
+            .any(|segment| segment.pr.as_ref().is_some_and(|pr| pr.is_draft))
+        {
+            notes.push("Draft pull requests are marked ready as they land.".to_owned());
         }
-        if let Some(error) = &self.queue_error {
-            card = card.child(self.error_line(error.clone(), cx));
+        if !notes.is_empty() {
+            sections.side.push(self.notes("Notes", notes, true, cx));
         }
-        card
+        sections
     }
 
-    pub(super) fn render_submit_plan(
-        &self,
-        stack: &PublishStack,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let executing = self.executing();
-        let job_active = self.job_active(cx);
-        let recheck = |this: &mut Self, cx: &mut Context<Self>| {
-            if let Some(head) = this
-                .selected_stack()
-                .and_then(|stack| stack.submit_head.clone())
-            {
-                this.load_plan(head, cx);
-            }
-        };
-        let mut card = v_flex();
+    fn publish_sections(&self, stack: &PublishStack, cx: &mut Context<Self>) -> Sections {
+        let t = theme(cx);
+        let mut sections = Sections::default();
         if self.plan_loading {
-            card = card
-                .child(self.plan_heading("Checking for updates…", cx))
-                .child(self.plan_text("Comparing your stack with GitHub.", cx))
-                .child(self.skeleton(cx));
-        } else if let Some(outcome) = &self.outcome {
+            return sections;
+        }
+        if let Some(outcome) = &self.outcome {
             let remote = self
                 .plan
                 .as_ref()
                 .map_or_else(|| self.job_remote(cx), |plan| plan.remote.clone());
-            let steps = outcome
-                .steps
-                .iter()
-                .map(|step| {
-                    (
-                        step.status,
-                        match &self.plan {
-                            Some(plan) => submit_step_text(plan, &step.action),
-                            None => submit_action_text(&step.action, &remote),
-                        },
-                        step.detail.clone(),
-                    )
-                })
-                .collect();
-            card = card
-                .child(self.plan_heading(
-                    if outcome.failed {
-                        "Publishing interrupted"
-                    } else {
-                        "Stack published"
-                    },
-                    cx,
-                ))
-                .child(self.result_steps(steps, cx))
-                .child(
-                    h_flex().mt(px(8.)).mb(px(16.)).child(
-                        btn("submit-again", "Check again")
-                            .on_click(cx.listener(move |this, _, _, cx| recheck(this, cx))),
-                    ),
-                );
-        } else if let Some(plan) = &self.plan {
-            let idle = plan.actions.is_empty() && plan.blockers.is_empty();
-            card = card
-                .child(self.plan_heading(
-                    if idle {
-                        "All up to date"
-                    } else if stack.pr_count > 0 {
-                        "Update this stack"
-                    } else {
-                        "Publish this stack"
-                    },
-                    cx,
-                ))
-                .child(self.plan_text(
-                    if idle {
-                        "Your local stack and GitHub are in sync."
-                    } else {
-                        "Push your changes and keep the pull requests connected."
-                    },
-                    cx,
-                ));
-            if !plan.blockers.is_empty() {
-                card = card.child(self.blockers(
-                    plan.blockers.iter().map(|b| (b.clone(), false)).collect(),
-                    cx,
-                ));
-            }
-            if !plan.actions.is_empty() {
-                let steps = plan
-                    .actions
+            sections.ran = Some((
+                "This publish",
+                outcome
+                    .steps
                     .iter()
-                    .map(|action| submit_step_text(plan, action))
-                    .collect();
-                card = card.child(self.action_list(steps, cx)).child(
-                    self.stacked().child(
-                        btn(
-                            "submit-go",
-                            if self.publishing {
-                                "Publishing…"
-                            } else if stack.pr_count > 0 {
-                                "Publish updates"
-                            } else {
-                                "Publish stack"
+                    .map(|step| {
+                        (
+                            step.status,
+                            match &self.plan {
+                                Some(plan) => submit_step_text(plan, &step.action),
+                                None => submit_action_text(&step.action, &remote),
                             },
+                            step.detail.clone(),
                         )
-                        .primary()
-                        .large()
-                        .disabled(executing || !plan.blockers.is_empty() || job_active)
-                        .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
-                    ),
-                );
-            }
-            // GitHub's own stack: offered once there are two pull
-            // requests to link, and always while one exists to dissolve.
-            let linked = stack.github_stack.is_some();
-            if plan.segments.len() >= 2 || linked {
-                let wanted = stack_link_wanted(plan, linked);
-                let t = theme(cx);
-                card = card.child(
-                    self.disclosure(
-                        "submit-stack",
-                        "GitHub stack",
-                        Some(
-                            match (linked, wanted) {
-                                (true, true) => "Linked",
-                                (true, false) => "Will be dissolved",
-                                (false, true) => "Will be linked",
-                                (false, false) => "Not linked",
-                            }
-                            .to_owned(),
+                    })
+                    .collect(),
+            ));
+            return sections;
+        }
+        let Some(plan) = self.plan.clone() else {
+            return sections;
+        };
+        if !plan.actions.is_empty() {
+            sections.steps = Some((
+                "This publish",
+                plan.actions
+                    .iter()
+                    .map(|action| submit_step_text(&plan, action))
+                    .collect(),
+            ));
+        }
+        // GitHub's own stack: offered once there are two pull requests to
+        // link, and always while one exists to dissolve.
+        let linked = stack.github_stack.is_some();
+        if plan.segments.len() >= 2 || linked {
+            let wanted = stack_link_wanted(&plan, linked);
+            sections.side.push(
+                v_flex()
+                    .gap(px(8.))
+                    .child(
+                        self.heading(
+                            "GitHub stack",
+                            Some(
+                                match (linked, wanted) {
+                                    (true, true) => "Linked",
+                                    (true, false) => "Will be dissolved",
+                                    (false, true) => "Will be linked",
+                                    (false, false) => "Not linked",
+                                }
+                                .to_owned(),
+                            ),
+                            cx,
                         ),
-                        |cx| {
-                            v_flex()
+                    )
+                    .child(
+                        h_flex()
                             .gap(px(8.))
-                            .pt(px(4.))
-                            .pb(px(8.))
                             .text_size(px(TEXT_S))
                             .text_color(t.text2)
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .child(checkbox(
-                                        "submit-stack-link",
-                                        "Link as a GitHub stack",
-                                        Some(wanted),
-                                        cx,
-                                        cx.listener(move |this, _, _, cx| {
-                                            if this.executing() {
-                                                return;
-                                            }
-                                            this.stack_link =
-                                                stack_link_after_click(linked, wanted);
-                                            if let Some(head) = this.plan_head.clone() {
-                                                this.load_plan(head, cx);
-                                            }
-                                        }),
-                                    ))
-                                    .child("Link as a GitHub stack"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_XS))
-                                    .line_height(gpui::relative(1.5))
-                                    .text_color(t.text3)
-                                    .child(
-                                        "GitHub shows the pull requests as one stack and lands \
-                                         them together. It has no auto-merge for stacked pull \
-                                         requests, and other tools must merge them through \
-                                         its newer merge endpoint.",
-                                    ),
-                            )
-                            .into_any_element()
-                        },
-                        cx,
-                    ),
-                );
-            }
-            if let Some(preview) = &plan.stack_comment_preview {
-                let text = comment_preview(preview);
-                let t = theme(cx);
-                card = card.child(self.disclosure(
+                            .child(checkbox(
+                                "submit-stack-link",
+                                "Link as a GitHub stack",
+                                Some(wanted),
+                                cx,
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.executing() {
+                                        return;
+                                    }
+                                    this.stack_link = stack_link_after_click(linked, wanted);
+                                    if let Some(head) = this.plan_head.clone() {
+                                        this.load_plan(head, cx);
+                                    }
+                                }),
+                            ))
+                            .child("Link as a GitHub stack"),
+                    )
+                    .child(self.para(
+                        "GitHub shows the pull requests as one stack and lands them together. \
+                         It has no auto-merge for stacked pull requests, and other tools must \
+                         merge them through its newer merge endpoint.",
+                        TEXT_XS,
+                        t.text3,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(preview) = &plan.stack_comment_preview {
+            let text = comment_preview(preview);
+            sections.side.push(
+                self.disclosure(
                     "submit-comment",
                     "Stack comment preview",
                     None,
@@ -653,315 +451,185 @@ impl PublishView {
                             .into_any_element()
                     },
                     cx,
-                ));
-            }
-            if let Some(path) = &plan.pr_template_path {
-                card = card.child(self.footnote(format!("Uses {path}."), cx).mt(px(8.)));
-            }
-            if !plan.warnings.is_empty() {
-                let warnings = plan.warnings.clone();
-                card = card.child(self.disclosure(
-                    "submit-notes",
-                    "Notes",
-                    Some(warnings.len().to_string()),
-                    |cx| {
-                        let mut notes = v_flex().pt(px(4.));
-                        for warning in warnings {
-                            notes = notes.child(self.note(warning, true, cx));
-                        }
-                        notes.into_any_element()
-                    },
-                    cx,
-                ));
-            }
-        }
-        if let Some(error) = &self.plan_error {
-            card = card.child(self.error_line(error.clone(), cx)).child(
-                h_flex().mb(px(16.)).child(
-                    btn("submit-retry", "Try again")
-                        .on_click(cx.listener(move |this, _, _, cx| recheck(this, cx))),
-                ),
-            );
-        }
-        card
-    }
-
-    pub(super) fn render_ship_plan(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let executing = self.executing();
-        let job_active = self.job_active(cx);
-        let mut card = v_flex();
-        if self.ship_loading {
-            card = card
-                .child(self.plan_heading("Checking trunk…", cx))
-                .child(self.plan_text("Fetching the latest remote state.", cx))
-                .child(self.skeleton(cx));
-        } else if let Some(outcome) = &self.ship_outcome {
-            let steps = outcome
-                .steps
-                .iter()
-                .map(|step| {
-                    (
-                        step.status,
-                        ship_action_text(&step.action),
-                        step.detail.clone(),
-                    )
-                })
-                .collect();
-            card = card
-                .child(self.plan_heading(
-                    if outcome.failed {
-                        "Shipping interrupted"
-                    } else {
-                        "Shipped to trunk"
-                    },
-                    cx,
-                ))
-                .child(self.result_steps(steps, cx));
-        } else if let Some(plan) = &self.ship {
-            card = card
-                .child(self.plan_heading(format!("Ship to {}", plan.trunk_bookmark), cx))
-                .child(self.plan_text(
-                    "Push this stack directly to trunk. This skips pull request review.",
-                    cx,
-                ));
-            if !plan.blockers.is_empty() {
-                card = card.child(self.blockers(
-                    plan.blockers.iter().map(|b| (b.clone(), false)).collect(),
-                    cx,
-                ));
-            }
-            if !plan.actions.is_empty() {
-                card = card.child(
-                    self.action_list(plan.actions.iter().map(ship_action_text).collect(), cx),
-                );
-            }
-            for warning in &plan.warnings {
-                card = card.child(self.note(warning.clone(), true, cx));
-            }
-            if !plan.actions.is_empty() {
-                card = card.child(
-                    self.stacked().child(
-                        btn(
-                            "ship-go",
-                            if self.shipping {
-                                "Shipping…".to_owned()
-                            } else {
-                                format!("Ship to {}", plan.trunk_bookmark)
-                            },
-                        )
-                        .primary()
-                        .large()
-                        .disabled(executing || !plan.blockers.is_empty() || job_active)
-                        .on_click(cx.listener(|this, _, _, cx| this.ship_stack(cx))),
-                    ),
-                );
-            } else if plan.blockers.is_empty() {
-                card = card.child(self.footnote("Already shipped.", cx));
-            }
-        }
-        if let Some(error) = &self.ship_error {
-            card = card.child(self.error_line(error.clone(), cx));
-        }
-        card
-    }
-
-    pub(super) fn render_action_column(
-        &mut self,
-        stack: &PublishStack,
-        snapshot: &RepoSnapshot,
-        watching: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = theme(cx);
-        let connected = self.connected(cx);
-        let executing = self.executing();
-        let mut head = h_flex()
-            .flex_shrink_0()
-            .h(px(TOOLBAR_H))
-            .gap(px(8.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(t.border2);
-        if connected && stack.submit_head.is_some() {
-            let mut options = Vec::new();
-            if stack.head_bookmark.is_some() && stack.pr_count > 0 {
-                options.push(Segment::text(Mode::Land, "Land"));
-            }
-            options.push(Segment::text(
-                Mode::Publish,
-                if stack.pr_count > 0 {
-                    "Update"
-                } else {
-                    "Publish"
-                },
-            ));
-            let view = cx.entity().downgrade();
-            let (bookmark, submit) = (stack.head_bookmark.clone(), stack.submit_head.clone());
-            head = head.child(segmented(
-                "stack-mode",
-                "Stack action",
-                options,
-                &self.mode,
-                cx,
-                move |mode, _, cx| {
-                    let mode = *mode;
-                    let (bookmark, submit) = (bookmark.clone(), submit.clone());
-                    let _ = view.update(cx, |this, cx| {
-                        if this.executing() {
-                            return;
-                        }
-                        match (mode, bookmark, submit) {
-                            (Mode::Land, Some(bookmark), _) => this.load_land_plan(bookmark, cx),
-                            (Mode::Publish, _, Some(head)) => this.load_plan(head, cx),
-                            _ => {}
-                        }
-                    });
-                },
-            ));
-            if let Some(head_change) = stack.head_change.clone() {
-                let mut more = div().relative().child(
-                    btn("stack-more", "More")
-                        .ghost()
-                        .on(self.mode == Mode::Ship || self.more.is_open())
-                        .expanded(self.more.is_open())
-                        .tooltip("More stack actions")
-                        .trailing(icon(IconName::ChevronDown, 12., t.text3))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.more.toggle(window, cx);
-                            cx.notify();
-                        })),
-                );
-                if self.more.is_open() {
-                    let trunk = snapshot.trunk_bookmark.clone();
-                    let mut ship = menu_row(
-                        "stack-ship",
-                        Some(IconName::ArrowUp),
-                        format!("Ship directly to {trunk}"),
-                        cx,
-                    );
-                    ship = if executing {
-                        ship.opacity(0.5)
-                    } else {
-                        ship.on_click(cx.listener(move |this, _, window, cx| {
-                            this.more.close(window, cx);
-                            this.load_ship_plan(head_change.clone(), cx)
-                        }))
-                    };
-                    more = more.child(popover_layer(
-                        Anchor::TopRight,
-                        30.,
-                        self.more.panel(
-                            "stack-more-menu",
-                            gpui::Role::Menu,
-                            "More stack actions",
-                            popover(cx).min_w(px(220.)).p(px(4.)).child(ship),
-                        ),
-                        cx.listener(|this, _, window, cx| {
-                            this.more.close(window, cx);
-                            cx.notify();
-                        }),
-                    ));
-                }
-                head = head.child(div().flex_1()).child(more);
-            }
-        } else {
-            head = head.child(
-                div()
-                    .pl(px(4.))
-                    .text_size(px(TEXT_S))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text2)
-                    .child("Next step"),
-            );
-        }
-
-        let plan = if self.takeover_for.is_some() {
-            self.render_take_over(cx)
-        } else if !connected {
-            v_flex()
-                .child(self.plan_heading("Connect to publish", cx))
-                .child(self.plan_text("Sign in to see checks, reviews, and landing options.", cx))
-                .child(
-                    self.stacked().child(
-                        btn("plan-connect", "Connect GitHub")
-                            .primary()
-                            .large()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.connection.open(window, cx);
-                                cx.notify();
-                            })),
-                    ),
                 )
-        } else if stack.submit_head.is_none() {
-            let pr = stack.segments.last().and_then(|segment| segment.pr.clone());
-            // Its bottom pull request rests on trunk or on a stack that
-            // is here, so that is the one that can be taken over; one
-            // above it follows once the one below is a bookmark here.
-            let bottom = stack
-                .segments
-                .first()
-                .and_then(|segment| segment.pr.as_ref())
-                .map(|pr| pr.number);
-            let mut ways = self.stacked().child(
-                btn("plan-fetch", "Fetch for review")
-                    .primary()
-                    .large()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(pr) = pr.clone() {
-                            this.page = Page::Review;
-                            this.open_review_panel(pr, window, cx);
-                        }
-                    })),
+                .into_any_element(),
             );
-            if let Some(number) = bottom {
-                ways = ways.child(
-                    btn("plan-take-over", format!("Take over #{number}\u{2026}"))
-                        .large()
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.ask_take_over(number, cx)),
-                        ),
-                );
-            }
-            v_flex()
-                .child(self.plan_heading("Bring this stack home", cx))
-                .child(self.plan_text(
-                    "This stack is on GitHub. Fetch its head to review it locally, or take \
-                     it over to make it yours to publish and land.",
-                    cx,
-                ))
-                .child(ways)
+        }
+        let mut notes = plan.warnings.clone();
+        if let Some(path) = &plan.pr_template_path {
+            notes.push(format!("New descriptions start from {path}."));
+        }
+        if !notes.is_empty() {
+            sections
+                .side
+                .push(self.notes("Notes", notes, !plan.warnings.is_empty(), cx));
+        }
+        sections
+    }
+
+    fn ship_sections(&self, cx: &mut Context<Self>) -> Sections {
+        let mut sections = Sections::default();
+        if let Some(outcome) = &self.ship_outcome {
+            sections.ran = Some((
+                "This ship",
+                outcome
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        (
+                            step.status,
+                            ship_action_text(&step.action),
+                            step.detail.clone(),
+                        )
+                    })
+                    .collect(),
+            ));
+            return sections;
+        }
+        let Some(plan) = &self.ship else {
+            return sections;
+        };
+        if !plan.actions.is_empty() {
+            sections.steps = Some((
+                "This ship",
+                plan.actions.iter().map(ship_action_text).collect(),
+            ));
+        }
+        if !plan.warnings.is_empty() {
+            sections
+                .side
+                .push(self.notes("Notes", plan.warnings.clone(), true, cx));
+        }
+        sections
+    }
+
+    fn take_over_sections(&self, cx: &mut Context<Self>) -> Sections {
+        let mut sections = Sections::default();
+        let Some(plan) = &self.takeover else {
+            return sections;
+        };
+        if let Some(outcome) = &self.takeover_outcome {
+            sections.ran = Some((
+                "What ran",
+                outcome
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        (
+                            step.status,
+                            take_over_action_text(&step.action),
+                            step.detail.clone(),
+                        )
+                    })
+                    .collect(),
+            ));
+            return sections;
+        }
+        if !plan.blockers.is_empty() {
+            return sections;
+        }
+        sections.steps = Some((
+            if plan.giving_back {
+                "Giving back"
+            } else {
+                "Taking over"
+            },
+            plan.actions.iter().map(take_over_action_text).collect(),
+        ));
+        // What it means, in full and in view: nothing of it is folded away.
+        if !plan.warnings.is_empty() {
+            sections
+                .side
+                .push(self.notes("What this means", plan.warnings.clone(), false, cx));
+        }
+        sections
+    }
+
+    /// The plan section under the line, or nothing when there is no plan
+    /// to show.
+    pub(super) fn render_details(
+        &self,
+        stack: &PublishStack,
+        job: Option<&AutoLandStatus>,
+        wide: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = theme(cx);
+        let sections = if self.takeover_for.is_some() {
+            self.take_over_sections(cx)
+        } else if !self.connected(cx) || stack.submit_head.is_none() {
+            Sections::default()
         } else {
             match self.mode {
-                Mode::Land => self.render_land_plan(stack, watching, cx),
-                Mode::Publish => self.render_submit_plan(stack, cx),
-                Mode::Ship => self.render_ship_plan(cx),
+                Mode::Land => self.land_sections(job, cx),
+                Mode::Publish => self.publish_sections(stack, cx),
+                Mode::Ship => self.ship_sections(cx),
             }
         };
-        v_flex()
-            .w(px(ACTIONS_W))
-            .flex_shrink_0()
-            .min_h_0()
-            .border_l_1()
-            .border_color(t.border2)
-            .child(head)
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("plan-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .scroll_y()
-                            .track_scroll(&self.plan_scroll)
-                            .p(px(16.))
-                            .child(plan),
-                    )
-                    .child(scrollbar("plan-scrollbar", &self.plan_scroll)),
-            )
+        let mut main = v_flex().flex_1().min_w_0().max_w(px(640.));
+        let mut any = false;
+        if let Some((title, steps)) = sections.ran {
+            any = true;
+            let count = steps.len();
+            main = main
+                .child(self.heading(title, Some(steps_label(count)), cx))
+                .child(self.ran_list(steps, cx));
+        } else if let Some((title, steps)) = sections.steps {
+            any = true;
+            let count = steps.len();
+            main = main
+                .child(self.heading(title, Some(steps_label(count)), cx))
+                .child(self.step_list(steps, cx));
+        }
+        if !any && sections.side.is_empty() {
+            return None;
+        }
+        let body = if wide && !any {
+            // Nothing to list: the rules and notes side by side.
+            let mut row = div().flex().flex_row().items_start().gap(px(48.));
+            for section in sections.side {
+                row = row.child(
+                    v_flex()
+                        .w(px(320.))
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .child(section),
+                );
+            }
+            row
+        } else if wide {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(40.))
+                .child(main)
+                .child(
+                    v_flex()
+                        .gap(px(22.))
+                        .w(px(300.))
+                        .flex_shrink_0()
+                        .children(sections.side),
+                )
+        } else {
+            let side = v_flex().gap(px(22.)).children(sections.side);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(22.))
+                .when(any, |col| col.child(main))
+                .child(side)
+        };
+        Some(
+            div()
+                .mt(px(4.))
+                .pt(px(18.))
+                .px(px(16.))
+                .pb(px(28.))
+                .border_t_1()
+                .border_color(t.border2)
+                .child(body)
+                .into_any_element(),
+        )
     }
 }

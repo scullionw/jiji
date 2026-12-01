@@ -141,7 +141,6 @@ pub struct PublishView {
 
     list_scroll: ScrollHandle,
     chain_scroll: ScrollHandle,
-    plan_scroll: ScrollHandle,
     review_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -302,7 +301,6 @@ impl PublishView {
             rerun_note: None,
             list_scroll: ScrollHandle::new(),
             chain_scroll: ScrollHandle::new(),
-            plan_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -1160,7 +1158,7 @@ impl PublishView {
         }
         let line = |text: String, color: Hsla| {
             div()
-                .pl(px(15.))
+                .pl(px(34.))
                 .text_size(px(TEXT_S))
                 .line_height(gpui::relative(1.5))
                 .text_color(color)
@@ -1176,7 +1174,27 @@ impl PublishView {
                 )
             ));
         }
+        // The job's mark on a tint of its tone, as a verdict wears it; the
+        // job at work keeps a slow heartbeat.
+        let tile = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded(px(crate::theme::RADIUS_M))
+            .bg(crate::theme::Theme::fade(
+                color,
+                if t.is_dark() { 0.16 } else { 0.12 },
+            ))
+            .child(if status.live && !terminal {
+                crate::ui::motion::pulse_dot(color, 8.).into_any_element()
+            } else {
+                dot(color, 8.).into_any_element()
+            });
+        let head = job.head_bookmark.clone();
         let mut band = v_flex()
+            .debug_selector(move || format!("job-band-{head}"))
             .flex_shrink_0()
             .pt(px(8.))
             .px(px(16.))
@@ -1185,14 +1203,9 @@ impl PublishView {
             .border_color(t.border2)
             .child(
                 h_flex()
-                    .gap(px(8.))
-                    .min_h(px(28.))
-                    // The job at work keeps a slow heartbeat.
-                    .child(if status.live && !terminal {
-                        crate::ui::motion::pulse_dot(color, 7.).into_any_element()
-                    } else {
-                        dot(color, 7.).into_any_element()
-                    })
+                    .gap(px(10.))
+                    .min_h(px(30.))
+                    .child(tile)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1233,7 +1246,7 @@ impl PublishView {
                 })
                 .collect();
             let count = steps.len();
-            band = band.child(div().pl(px(15.)).mt(px(6.)).child(self.disclosure(
+            band = band.child(div().pl(px(34.)).mt(px(6.)).child(self.disclosure(
                 &format!("job-round-{}", job.head_bookmark),
                 "Last round",
                 Some(format!("{count} step{}", if count == 1 { "" } else { "s" })),
@@ -1357,7 +1370,17 @@ impl Render for PublishView {
                 ),
             );
         }
-        for job in &jobs {
+        // The selected stack's live job is told by its own verdict; every
+        // other job — another stack's, an interrupted or finished one —
+        // keeps its band across the page.
+        let shown_in_verdict = |job: &AutoLandStatus| {
+            self.page == Page::Stacks
+                && job.live
+                && self.selected_stack().is_some_and(|stack| {
+                    stack.head_bookmark.as_ref() == Some(&job.record.state.head_bookmark)
+                })
+        };
+        for job in jobs.iter().filter(|job| !shown_in_verdict(job)) {
             root = root.child(self.render_job(job, &snapshot, cx));
         }
         root.child(match self.page {
@@ -1574,6 +1597,35 @@ mod tests {
               first, so what merges is what you see here"
             ]
         );
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
+    #[gpui::test]
+    fn a_branch_that_moved_here_is_answered_with_its_publish_plan(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-land-fix", &fixture, false, cx);
+        assert!(bench.land(cx).actions.is_empty());
+        // The verdict holds the fix beside what is in the way: publishing,
+        // planned first and shown, never pushed by this click.
+        let mut visual = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+        let fix = visual
+            .debug_bounds("land-publish")
+            .expect("a held stack whose branch moved offers to publish it");
+        visual.simulate_click(fix.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view, _| {
+            assert!(view.mode == Mode::Publish);
+            let plan = view.plan.as_ref().expect("the publish plan is on screen");
+            assert!(
+                plan.actions
+                    .iter()
+                    .any(|action| matches!(action, SubmitAction::Push { .. })),
+                "{:?}",
+                plan.actions
+            );
+            assert!(view.outcome.is_none(), "nothing was published yet");
+        });
+        assert!(fixture.take_asked().is_empty(), "GitHub was asked nothing");
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
@@ -2706,6 +2758,31 @@ mod tests {
         bench.publish.read_with(cx, |view, cx| {
             assert!(view.job_active(cx));
             assert_eq!(view.queue_error, None);
+        });
+        // The job of the stack on screen is told by its verdict, with its
+        // Stop there; away from the stack, its band says it.
+        {
+            cx.run_until_parked();
+            let mut visual = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+            assert!(visual.debug_bounds("verdict-job-stop").is_some());
+            assert!(visual
+                .debug_bounds("job-band-diff-virtualization")
+                .is_none());
+        }
+        bench.publish.update(cx, |view, cx| {
+            view.page = Page::Review;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        {
+            let mut visual = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+            assert!(visual
+                .debug_bounds("job-band-diff-virtualization")
+                .is_some());
+        }
+        bench.publish.update(cx, |view, cx| {
+            view.page = Page::Stacks;
+            cx.notify();
         });
 
         bench.model.update(cx, |model, cx| model.stop_autoland(cx));

@@ -1,23 +1,33 @@
 //! The Stacks page: the stack browser on the left, and for the selected
-//! stack its landing-order ledger beside the plan card that acts on it.
+//! stack its header, the verdict that says where it stands and acts on
+//! it, the stack drawn as a line into trunk, and the plan under it.
 
 mod browser;
 mod ledger;
 mod plan;
 mod takeover;
+mod verdict;
 
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Window};
+use std::collections::HashMap;
+
+use gpui::{div, prelude::*, px, Anchor, AnyElement, Context, FontWeight, Window};
 use jiji_core::snapshot::RepoSnapshot;
-use jiji_forge::{AutoLandStatus, LandSegment, PublishStack, StackLink, SubmitHead, SubmitOptions};
+use jiji_forge::{
+    AutoLandStatus, LandAction, LandSegment, PublishStack, StackLink, SubmitHead, SubmitOptions,
+};
 
+use self::ledger::{Columns, Line};
 use super::{Mode, Page, PublishView};
-use crate::logic::publish::stack_summary;
-use crate::logic::text::plural_s;
+use crate::logic::landing::{job_notes, land_notes, publish_notes, ship_notes};
+use crate::logic::text::counted;
 use crate::theme::{theme, TEXT_L, TEXT_S, TOOLBAR_H};
-use crate::ui::{btn, dot, empty_state, h_flex, truncated, trunk_label, v_flex, IconName};
+use crate::ui::ScrollY as _;
+use crate::ui::{
+    btn, empty_state, h_flex, icon, menu_row, middot, node_mark, popover, popover_layer, scrollbar,
+    segmented, tooltip, truncated, trunk_label, v_flex, IconName, Mark, Segment, Tabular as _,
+};
 
 const BROWSER_W: f32 = 280.;
-const ACTIONS_W: f32 = 300.;
 
 impl PublishView {
     /// Selecting a stack answers a read-only plan; executing replaces it
@@ -296,15 +306,238 @@ impl PublishView {
         .detach();
     }
 
+    /// The stack's header: its mark and title, what it is, and the ways
+    /// to act on it — the mode, the workbench, the rest.
+    fn render_header(
+        &mut self,
+        stack: &PublishStack,
+        snapshot: &RepoSnapshot,
+        width: f32,
+        hue: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx);
+        let connected = self.connected(cx);
+        let executing = self.executing();
+        let mark = div()
+            .id("stack-mark")
+            .flex()
+            .flex_shrink_0()
+            .w(px(14.))
+            .justify_center()
+            .when(stack.is_active, |el| el.tooltip(tooltip("Current stack")))
+            .child(if stack.is_active {
+                node_mark(Mark::WorkingCopy, t.working_copy, 13.).into_any_element()
+            } else {
+                node_mark(Mark::Station { filled: true }, hue, 11.).into_any_element()
+            });
+        let mut bar = h_flex()
+            .h(px(TOOLBAR_H))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .border_b_1()
+            .border_color(t.border2)
+            .child(mark)
+            .child(
+                div()
+                    .id("stack-title")
+                    .role(gpui::Role::Heading)
+                    .aria_level(2)
+                    .aria_label(stack.title.clone())
+                    .min_w(px(80.))
+                    .flex_shrink_1()
+                    .text_size(px(TEXT_L))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text1)
+                    .child(truncated(stack.title.clone())),
+            );
+        if width >= 780. {
+            let mut facts = h_flex()
+                .flex_shrink_0()
+                .gap(px(7.))
+                .text_size(px(TEXT_S))
+                .text_color(t.text3);
+            let mut first = true;
+            let mut fact = |facts: gpui::Div, child: AnyElement| {
+                let facts = if first {
+                    facts
+                } else {
+                    facts.child(middot(cx))
+                };
+                first = false;
+                facts.child(child)
+            };
+            if stack.pr_count > 0 {
+                facts = fact(
+                    facts,
+                    div()
+                        .tabular()
+                        .child(counted(stack.pr_count as usize, "pull request"))
+                        .into_any_element(),
+                );
+            }
+            if stack.change_count > 0 {
+                facts = fact(
+                    facts,
+                    div()
+                        .tabular()
+                        .child(counted(stack.change_count as usize, "change"))
+                        .into_any_element(),
+                );
+            }
+            facts = fact(
+                facts,
+                h_flex()
+                    .gap(px(6.))
+                    .child("into")
+                    .child(trunk_label(
+                        if stack.base.is_empty() {
+                            snapshot.trunk_bookmark.clone()
+                        } else {
+                            stack.base.clone()
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+            if let Some(linked) = stack.github_stack {
+                // GitHub's own stack, and how much of the chain is in it.
+                facts = fact(
+                    facts,
+                    div()
+                        .tabular()
+                        .child(if linked.linked == stack.pr_count {
+                            format!("GitHub stack {}", linked.number)
+                        } else {
+                            format!(
+                                "GitHub stack {}, {} of {} linked",
+                                linked.number, linked.linked, stack.pr_count
+                            )
+                        })
+                        .into_any_element(),
+                );
+            }
+            if stack.submit_head.is_none() {
+                facts = fact(facts, div().child("on GitHub only").into_any_element());
+            }
+            bar = bar.child(facts);
+        }
+        bar = bar.child(div().flex_1().min_w(px(8.)));
+        if connected && stack.submit_head.is_some() && self.takeover_for.is_none() {
+            let mut options = Vec::new();
+            if stack.head_bookmark.is_some() && stack.pr_count > 0 {
+                options.push(Segment::text(Mode::Land, "Land").with_icon(IconName::GitMerge));
+            }
+            options.push(
+                Segment::text(
+                    Mode::Publish,
+                    if stack.pr_count > 0 {
+                        "Update"
+                    } else {
+                        "Publish"
+                    },
+                )
+                .with_icon(IconName::ArrowUp),
+            );
+            let view = cx.entity().downgrade();
+            let (bookmark, submit) = (stack.head_bookmark.clone(), stack.submit_head.clone());
+            bar = bar.child(segmented(
+                "stack-mode",
+                "Stack action",
+                options,
+                &self.mode,
+                cx,
+                move |mode, _, cx| {
+                    let mode = *mode;
+                    let (bookmark, submit) = (bookmark.clone(), submit.clone());
+                    let _ = view.update(cx, |this, cx| {
+                        if this.executing() {
+                            return;
+                        }
+                        match (mode, bookmark, submit) {
+                            (Mode::Land, Some(bookmark), _) => this.load_land_plan(bookmark, cx),
+                            (Mode::Publish, _, Some(head)) => this.load_plan(head, cx),
+                            _ => {}
+                        }
+                    });
+                },
+            ));
+        }
+        if let Some(head) = stack.head_change.clone() {
+            let app = self.app.clone();
+            bar = bar.child(
+                btn("stack-workbench", "Workbench")
+                    .ghost()
+                    .icon(IconName::Workbench)
+                    .tooltip("Open this stack on the workbench")
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |model, cx| model.jump_to_change(&head, cx))
+                    }),
+            );
+        }
+        if let (true, Some(head_change)) = (
+            connected && stack.submit_head.is_some(),
+            stack.head_change.clone(),
+        ) {
+            let mut more = div().relative().child(
+                btn("stack-more", "More")
+                    .ghost()
+                    .on(self.mode == Mode::Ship || self.more.is_open())
+                    .expanded(self.more.is_open())
+                    .tooltip("More stack actions")
+                    .trailing(icon(IconName::ChevronDown, 12., t.text3))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.more.toggle(window, cx);
+                        cx.notify();
+                    })),
+            );
+            if self.more.is_open() {
+                let trunk = snapshot.trunk_bookmark.clone();
+                let mut ship = menu_row(
+                    "stack-ship",
+                    Some(IconName::ArrowUp),
+                    format!("Ship directly to {trunk}"),
+                    cx,
+                );
+                ship = if executing {
+                    ship.opacity(0.5)
+                } else {
+                    ship.on_click(cx.listener(move |this, _, window, cx| {
+                        this.more.close(window, cx);
+                        this.load_ship_plan(head_change.clone(), cx)
+                    }))
+                };
+                more = more.child(popover_layer(
+                    Anchor::TopRight,
+                    30.,
+                    self.more.panel(
+                        "stack-more-menu",
+                        gpui::Role::Menu,
+                        "More stack actions",
+                        popover(cx).min_w(px(220.)).p(px(4.)).child(ship),
+                    ),
+                    cx.listener(|this, _, window, cx| {
+                        this.more.close(window, cx);
+                        cx.notify();
+                    }),
+                ));
+            }
+            bar = bar.child(more);
+        }
+        bar.into_any_element()
+    }
+
     fn render_detail(
         &mut self,
         stack: &PublishStack,
         snapshot: &RepoSnapshot,
         jobs: &[AutoLandStatus],
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let (label, tone) = stack_summary(stack.status);
         let job = jobs.iter().find(|status| {
             status.live && Some(&status.record.state.head_bookmark) == stack.head_bookmark.as_ref()
         });
@@ -317,109 +550,120 @@ impl PublishView {
             }
             _ => Vec::new(),
         };
-        let fact = || h_flex().flex_shrink_0().gap(px(6.));
-        // The stack's header, two bars like a change's: the title and its
-        // one verb, then where the stack stands.
-        let mut title_bar = h_flex()
-            .h(px(TOOLBAR_H))
-            .gap(px(8.))
-            .pl(px(16.))
-            .pr(px(8.))
-            .border_b_1()
-            .border_color(t.border2)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(TEXT_L))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text1)
-                    .child(truncated(stack.title.clone())),
-            );
-        if let Some(head) = stack.head_change.clone() {
-            let app = self.app.clone();
-            title_bar = title_bar.child(
-                btn("stack-workbench", "Workbench")
-                    .ghost()
-                    .icon(IconName::Workbench)
-                    .tooltip("Open this stack on the workbench")
-                    .on_click(move |_, _, cx| {
-                        app.update(cx, |model, cx| model.jump_to_change(&head, cx))
-                    }),
-            );
-        }
-        let mut meta_bar = h_flex()
-            .min_h(px(30.))
-            .gap(px(12.))
-            .pl(px(16.))
-            .pr(px(8.))
-            .overflow_hidden()
-            .text_size(px(TEXT_S))
-            .text_color(t.text3)
-            .child(
-                fact()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text2)
-                    .child(dot(t.tone(tone), 6.))
-                    .child(label),
-            )
-            .child(div().w(px(1.)).h(px(11.)).flex_shrink_0().bg(t.border1))
-            .child(fact().child(format!(
-                "{} pull request{}",
-                stack.pr_count,
-                plural_s(stack.pr_count as usize)
-            )));
-        if stack.change_count > 0 {
-            meta_bar = meta_bar.child(fact().child(format!(
-                "{} change{}",
-                stack.change_count,
-                plural_s(stack.change_count as usize)
-            )));
-        }
-        meta_bar = meta_bar.child(fact().child("into").child(trunk_label(
-            if stack.base.is_empty() {
-                snapshot.trunk_bookmark.clone()
-            } else {
-                stack.base.clone()
+        // The stack's line, as the graph draws it.
+        let hue = self
+            .snapshot
+            .as_deref()
+            .zip(stack.head_change.as_deref())
+            .and_then(|(snapshot, head)| crate::ui::line_of(snapshot, head, &t))
+            .unwrap_or(t.accent);
+        let settled = || Some(HashMap::new());
+        let (notes, round) = if !self.connected(cx) || stack.submit_head.is_none() {
+            (settled(), None)
+        } else {
+            match self.mode {
+                Mode::Land => (
+                    if let Some(job) = job {
+                        Some(job_notes(&job.record.state.segments))
+                    } else if self.land_outcome.is_some() {
+                        settled()
+                    } else if self.land_loading {
+                        None
+                    } else {
+                        self.land.as_ref().map(land_notes).or_else(settled)
+                    },
+                    Some("This round"),
+                ),
+                Mode::Publish => (
+                    if self.outcome.is_some() {
+                        settled()
+                    } else if self.plan_loading {
+                        None
+                    } else {
+                        self.plan.as_ref().map(publish_notes).or_else(settled)
+                    },
+                    Some("This publish"),
+                ),
+                Mode::Ship => (
+                    if self.ship_outcome.is_some() {
+                        settled()
+                    } else if self.ship_loading {
+                        None
+                    } else {
+                        self.ship
+                            .as_ref()
+                            .map(|plan| {
+                                ship_notes(
+                                    plan,
+                                    stack
+                                        .segments
+                                        .iter()
+                                        .filter_map(|segment| segment.bookmark.as_deref()),
+                                )
+                            })
+                            .or_else(settled)
+                    },
+                    Some("When shipped"),
+                ),
+            }
+        };
+        let retargets: HashMap<u64, String> = match (&self.land, self.mode) {
+            (Some(plan), Mode::Land) => plan
+                .actions
+                .iter()
+                .filter_map(|action| match action {
+                    LandAction::RetargetOther {
+                        number, to_base, ..
+                    } => Some((*number, to_base.clone())),
+                    _ => None,
+                })
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let columns = Columns {
+            words: width >= 860.,
+            round: round.filter(|_| width >= 620.),
+        };
+        let (head, rows) = self.render_line(
+            Line {
+                stack,
+                snapshot,
+                landing: &landing,
+                notes: notes.as_ref(),
+                retargets: &retargets,
+                columns,
+                hue,
             },
             cx,
-        )));
-        if let Some(linked) = stack.github_stack {
-            // GitHub's own stack, and how much of the chain is in it.
-            meta_bar = meta_bar.child(fact().child(if linked.linked == stack.pr_count {
-                format!("GitHub stack {}", linked.number)
-            } else {
-                format!(
-                    "GitHub stack {} · {} of {} linked",
-                    linked.number, linked.linked, stack.pr_count
-                )
-            }));
-        }
-        if stack.is_active {
-            meta_bar = meta_bar.child(fact().child(dot(t.working_copy, 6.)).child("Current stack"));
-        } else if stack.submit_head.is_none() {
-            meta_bar = meta_bar.child(fact().child("On GitHub only"));
-        }
+        );
+        let details = self.render_details(stack, job, width >= 840., cx);
         v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(t.border2)
-                    .child(title_bar)
-                    .child(meta_bar),
-            )
+            .child(self.render_header(stack, snapshot, width, hue, cx))
+            .child(self.render_verdict(stack, snapshot, job, cx))
+            .child(head)
             .child(
                 div()
+                    .relative()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_chain(stack, &landing, cx))
-                    .child(self.render_action_column(stack, snapshot, job.is_some(), cx)),
+                    .child(
+                        // Block flow, so the plan's paragraphs wrap to the
+                        // width they are given.
+                        div()
+                            .id("chain-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .scroll_y()
+                            .track_scroll(&self.chain_scroll)
+                            .children(rows)
+                            .children(details),
+                    )
+                    .child(scrollbar("chain-scrollbar", &self.chain_scroll)),
             )
             .into_any_element()
     }
@@ -428,11 +672,14 @@ impl PublishView {
         &mut self,
         snapshot: &RepoSnapshot,
         jobs: &[AutoLandStatus],
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The room the detail has: the window, less the rail and the
+        // stack browser.
+        let width = f32::from(window.viewport_size().width) - crate::theme::RAIL_W - BROWSER_W;
         let detail = match self.selected_stack().cloned() {
-            Some(stack) => self.render_detail(&stack, snapshot, jobs, cx),
+            Some(stack) => self.render_detail(&stack, snapshot, jobs, width, cx),
             None => div()
                 .flex_1()
                 .min_w_0()

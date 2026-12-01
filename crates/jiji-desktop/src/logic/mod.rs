@@ -8,6 +8,7 @@ pub mod dnd;
 pub mod evolution;
 pub mod graph;
 pub mod inspect;
+pub mod landing;
 pub mod menu;
 pub mod ops;
 pub mod palette;
