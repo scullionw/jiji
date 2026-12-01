@@ -107,11 +107,12 @@ impl AppModel {
         let pending = cx
             .background_spawn(async move {
                 let path = Path::new(&read.repo);
-                let backend = host.backend();
-                let diff = match &read.from {
-                    Some(from) => backend.compare_diff(path, from, &read.id),
-                    None => backend.change_diff(path, &read.id),
-                }?;
+                let diff = host.backend().diff_at_operation(
+                    path,
+                    &read.op,
+                    read.from.as_deref(),
+                    &read.id,
+                )?;
                 Ok::<_, CommandError>(Prepared::new(Arc::new(diff)))
             })
             .shared();

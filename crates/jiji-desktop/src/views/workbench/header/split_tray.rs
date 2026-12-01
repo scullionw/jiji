@@ -39,7 +39,6 @@ impl WorkbenchView {
             format!("\u{201c}{}\u{201d}", title_or_none(&node.description)),
             cx,
         );
-        let files: Option<Vec<FileDiff>> = self.header_files().map(<[FileDiff]>::to_vec);
         let quiet = |text: &'static str| {
             div()
                 .mt(px(8.))
@@ -47,7 +46,7 @@ impl WorkbenchView {
                 .text_color(t.text3)
                 .child(text)
         };
-        let Some(files) = files else {
+        let Some(diff) = self.split_diff().cloned() else {
             let cancel = self.cancel_button("Cancel", cx);
             return self
                 .tray(false, "Split this change", cx)
@@ -56,7 +55,8 @@ impl WorkbenchView {
                 .child(self.confirm_row(String::new(), vec![cancel], cx))
                 .into_any_element();
         };
-        if !movable(&files) {
+        let files = diff.files.as_slice();
+        if !movable(files) {
             let cancel = self.cancel_button("Cancel", cx);
             return self
                 .tray(false, "Split this change", cx)
@@ -67,8 +67,8 @@ impl WorkbenchView {
                 .child(self.confirm_row(String::new(), vec![cancel], cx))
                 .into_any_element();
         }
-        let summary = split_summary(Some(&files), &self.header.split);
-        let ready = self.split_ready();
+        let summary = split_summary(Some(files), &self.header.split);
+        let ready = self.split_ready(&summary);
         let marks = bookmarks_at(snapshot, &node.id);
         let names = marks
             .iter()
@@ -146,7 +146,7 @@ impl WorkbenchView {
             .child(title)
             .child(controls);
 
-        if !into && !splittable(&files) {
+        if !into && !splittable(files) {
             tray = tray.child(quiet(
                 "This change touches only one file, and its diff offers nothing to carve apart — nothing to split. “Into an existing change” can still move it somewhere else.",
             ));
@@ -160,7 +160,7 @@ impl WorkbenchView {
                     },
                     cx,
                 ))
-                .child(self.split_file_list(&files, window, cx));
+                .child(self.split_file_list(files, window, cx));
             if !into {
                 let focused = self.header.split_desc.read(cx).is_focused(window);
                 tray = tray

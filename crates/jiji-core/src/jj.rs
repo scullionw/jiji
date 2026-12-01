@@ -899,6 +899,26 @@ impl RepoBackend for JjBackend {
         build_compare_diff(&repo, from_change_id, to_change_id)
     }
 
+    fn diff_at_operation(
+        &self,
+        path: &Path,
+        operation_id: &str,
+        from: Option<&str>,
+        to: &str,
+    ) -> Result<ChangeDiff, BackendError> {
+        let (_workspace, mut repo) = self.load_repo_at_head(path)?;
+        // Usually the graph still shows the head. If another client
+        // advanced it, resolve both change IDs in the graph's original view.
+        if short_operation_id(repo.op_id()) != operation_id {
+            let operation = resolve_operation(&repo, operation_id)?;
+            repo = pollster::block_on(repo.loader().load_at(&operation)).map_err(snapshot_err)?;
+        }
+        match from {
+            Some(from) => build_compare_diff(&repo, from, to),
+            None => build_change_diff(&repo, to),
+        }
+    }
+
     fn search_history(&self, path: &Path, query: &str) -> Result<HistorySearch, BackendError> {
         let (_workspace, repo) = self.load_repo_at_head(path)?;
         build_history_search(&repo, query)
@@ -1236,11 +1256,12 @@ impl RepoBackend for JjBackend {
                 pollster::block_on(builder.write_tree()).map_err(mutation_err)?
             }
         };
+        let target = display_id(repo.as_ref(), &commit);
         if new_tree.tree_ids() == commit_tree.tree_ids() {
             return Ok(MutationOutcome {
                 operation_id: None,
-                summary: format!("{file_path} is already unchanged in {change_id}"),
-                target_change: Some(change_id.to_owned()),
+                summary: format!("{file_path} is already unchanged in {target}"),
+                target_change: Some(target),
             });
         }
         let mut tx = repo.start_transaction();
@@ -1261,8 +1282,8 @@ impl RepoBackend for JjBackend {
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary: match &what {
-                Some(phrase) => format!("Discarded {phrase} of {file_path} in {change_id}"),
-                None => format!("Discarded changes to {file_path} in {change_id}"),
+                Some(phrase) => format!("Discarded {phrase} of {file_path} in {target}"),
+                None => format!("Discarded changes to {file_path} in {target}"),
             },
             target_change: Some(display_id(new_repo.as_ref(), &new_commit)),
         })
@@ -1537,9 +1558,10 @@ impl RepoBackend for JjBackend {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
+        let change_id = display_id(repo.as_ref(), &commit);
+        check_mutable(&workspace, repo.as_ref(), &commit, &change_id)?;
 
-        let selected = select_changes(&repo, &commit, change_id, selection)?;
+        let selected = select_changes(&repo, &commit, &change_id, selection)?;
         // The curated deviation documented on the trait: a split may not
         // cover every change — the CLI warns and leaves an empty half
         // behind, but from a plan panel that is always a mistake.
@@ -1606,7 +1628,8 @@ impl RepoBackend for JjBackend {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
+        let change_id = display_id(repo.as_ref(), &commit);
+        check_mutable(&workspace, repo.as_ref(), &commit, &change_id)?;
         let destination = resolve_change_commit_for_mutation(&repo, destination_id)?;
         if destination.id() == commit.id() {
             return Err(BackendError::MutationFailed(format!(
@@ -1616,7 +1639,7 @@ impl RepoBackend for JjBackend {
         let destination_display = display_id(repo.as_ref(), &destination);
         check_mutable(&workspace, repo.as_ref(), &destination, &destination_display)?;
 
-        let selected = select_changes(&repo, &commit, change_id, selection)?;
+        let selected = select_changes(&repo, &commit, &change_id, selection)?;
         let moved = files_phrase(selected.whole_files, selected.partial_files);
         let source = CommitWithSelection {
             commit: commit.clone(),
@@ -1645,7 +1668,7 @@ impl RepoBackend for JjBackend {
             return Ok(MutationOutcome {
                 operation_id: None,
                 summary: format!("Nothing to move from {change_id}"),
-                target_change: Some(change_id.to_owned()),
+                target_change: Some(change_id),
             });
         };
         let abandoned = !squashed.abandoned_commits.is_empty();
@@ -5499,6 +5522,8 @@ fn file_diff_content(
 
     let mut hunks = Vec::new();
     let mut hunks_truncated = false;
+    let mut previous_start = 0;
+    let mut context = None;
     for hunk in &raw_hunks {
         if *line_budget <= 0 {
             hunks_truncated = true;
@@ -5512,14 +5537,23 @@ fn file_diff_content(
             hunks_truncated = true;
         }
         *line_budget -= take as isize;
-        let context = family.and_then(|f| {
+        if let Some(family) = family {
             let start = if label_old_side {
                 hunk.left_line_range.start
             } else {
                 hunk.right_line_range.start
             };
-            crate::funcname::enclosing_symbol(&label_lines, start, f)
-        });
+            // Hunk starts are ordered on either side. If there is no new
+            // declaration between them, the previous hunk's label still applies.
+            if let Some(label) = crate::funcname::enclosing_symbol(
+                &label_lines[previous_start..],
+                start - previous_start,
+                family,
+            ) {
+                context = Some(label);
+            }
+            previous_start = start;
+        }
         // Only the line structure comes from jj-lib. Its intraline tokens
         // word-diff a changed region's whole removed run against its whole
         // added run, letting matches jump across line boundaries; the
@@ -5547,7 +5581,7 @@ fn file_diff_content(
         hunks.push(DiffHunk {
             old_start: hunk.left_line_range.start as u32 + 1,
             new_start: hunk.right_line_range.start as u32 + 1,
-            context,
+            context: context.clone(),
             lines: crate::intraline::refine_lines(&lines),
         });
     }
@@ -7790,6 +7824,71 @@ mod tests {
             .change_detail(dir.path(), "kkkkkkkkkkkkkkkk")
             .unwrap_err();
         assert!(matches!(err, BackendError::ChangeMissing(_)));
+    }
+
+    #[test]
+    fn a_diff_reads_the_operation_that_supplied_its_change_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        build_test_repo(root);
+        let backend = test_backend();
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "first version\n").unwrap();
+        let shown = backend.refresh(root).unwrap();
+        let change = &shown.working_copy;
+        let base = &shown.bookmarks.iter().find(|b| b.is_trunk).unwrap().target;
+        let op = &shown.operations[0].id;
+        let own_diff = backend.change_diff(root, change).unwrap();
+        let comparison = backend.compare_diff(root, base, change).unwrap();
+
+        std::fs::write(&path, "another version\n").unwrap();
+        let newer = backend.refresh(root).unwrap();
+        assert_eq!(&newer.working_copy, change);
+        assert_ne!(backend.change_diff(root, change).unwrap(), own_diff);
+        assert_eq!(
+            backend.diff_at_operation(root, op, None, change).unwrap(),
+            own_diff
+        );
+        assert_eq!(
+            backend.diff_at_operation(root, op, Some(base), change).unwrap(),
+            comparison
+        );
+        assert_eq!(
+            backend.open(root).unwrap().operations[0].id,
+            newer.operations[0].id
+        );
+    }
+
+    #[test]
+    fn hunk_labels_carry_forward_until_the_next_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        build_test_repo(root);
+        let backend = test_backend();
+        let path = root.join("table.rs");
+        let mut lines: Vec<_> = (0..48).map(|i| format!("    record({i});\n")).collect();
+        lines[0] = "fn first() {\n".into();
+        lines[22] = "}\n".into();
+        // The third hunk starts on this declaration. It labels the fourth hunk.
+        lines[23] = "fn second() {\n".into();
+        lines[47] = "}\n".into();
+        std::fs::write(&path, lines.concat()).unwrap();
+        let parent = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &parent).unwrap();
+        for i in [1, 13, 26, 40] {
+            lines[i] = format!("    update({i});\n");
+        }
+        std::fs::write(path, lines.concat()).unwrap();
+        let child = backend.refresh(root).unwrap().working_copy;
+        let diff = backend.change_diff(root, &child).unwrap();
+        let labels: Vec<_> = text_hunks(&diff, "table.rs")
+            .iter()
+            .map(|h| h.context.as_deref())
+            .collect();
+        assert_eq!(
+            labels,
+            [None, Some("fn first() {"), Some("fn first() {"), Some("fn second() {")]
+        );
     }
 
     #[test]

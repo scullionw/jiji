@@ -79,7 +79,7 @@ impl RepoWatcher {
         let mut filter = EventFilter::new(root, repo_dir, base_ignores);
         std::thread::Builder::new()
             .name("jiji-repo-watcher".into())
-            .spawn(move || debounce_loop(&rx, &mut filter, on_change.as_ref()))
+            .spawn(move || debounce_loop(&rx, &mut filter, on_change.as_ref(), MAX_DELAY))
             .map_err(|err| BackendError::OpenFailed(format!("could not watch repo: {err}")))?;
         Ok(Self { _watcher: watcher })
     }
@@ -91,6 +91,7 @@ fn debounce_loop(
     rx: &mpsc::Receiver<notify::Result<notify::Event>>,
     filter: &mut EventFilter,
     on_change: &(dyn Fn() + Send),
+    max_delay: Duration,
 ) {
     // (fire-at, latest-allowed-fire-at) while a change is pending.
     let mut pending: Option<(Instant, Instant)> = None;
@@ -99,37 +100,46 @@ fn debounce_loop(
             Some((at, cap)) => at.min(cap).saturating_duration_since(Instant::now()),
             None => Duration::from_secs(3600),
         };
+        // recv_timeout(0) still returns the next queued event. A busy
+        // repository can keep that queue nonempty past either deadline.
+        if timeout.is_zero() {
+            pending = None;
+            on_change();
+            continue;
+        }
         match rx.recv_timeout(timeout) {
-            Ok(Ok(event)) => {
-                if event_is_relevant(&event, filter) {
-                    let now = Instant::now();
-                    let cap = pending.map_or(now + MAX_DELAY, |(_, cap)| cap);
-                    pending = Some((now + DEBOUNCE, cap));
-                }
-            }
+            Ok(Ok(event)) if !event_is_relevant(&event, filter) => continue,
+            Ok(Ok(_)) => {}
             Ok(Err(err)) => {
                 // A lost or errored event means we cannot tell whether
-                // something changed; refresh rather than miss one.
+                // something changed, including an ignore file.
                 tracing::warn!("repo watcher event error: {err}");
-                let now = Instant::now();
-                let cap = pending.map_or(now + MAX_DELAY, |(_, cap)| cap);
-                pending = Some((now + DEBOUNCE, cap));
+                filter.ignore_chains.clear();
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if pending.take().is_some() {
-                    on_change();
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        let now = Instant::now();
+        let cap = pending.map_or(now + max_delay, |(_, cap)| cap);
+        pending = Some((now + DEBOUNCE, cap));
     }
 }
 
 fn event_is_relevant(event: &notify::Event, filter: &mut EventFilter) -> bool {
+    if event.need_rescan() {
+        filter.ignore_chains.clear();
+        return true;
+    }
     if matches!(event.kind, notify::EventKind::Access(_)) {
         return false;
     }
-    event.paths.iter().any(|path| filter.is_relevant(path))
+    // A rename can report both paths. Even when the first needs a
+    // refresh, the second can invalidate a cached .gitignore.
+    let mut relevant = false;
+    for path in &event.paths {
+        relevant |= filter.is_relevant(path);
+    }
+    relevant
 }
 
 /// Classifies one event path. Pure with respect to the filesystem except
@@ -334,6 +344,59 @@ mod tests {
         assert!(filter.is_relevant(&repo_dir.join("op_heads/heads/abc")));
         assert!(!filter.is_relevant(&repo_dir.join("index/x")));
         assert!(!filter.is_relevant(&root.join("unrelated/file.rs")));
+    }
+
+    #[test]
+    fn a_rescan_reloads_ignores_even_without_event_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        let mut filter = test_filter(root);
+        assert!(!filter.is_relevant(&root.join("build.log")));
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+
+        let rescan =
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(event_is_relevant(&rescan, &mut filter));
+        assert!(filter.is_relevant(&root.join("build.log")));
+    }
+
+    #[test]
+    fn a_rename_onto_gitignore_invalidates_cached_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut filter = test_filter(root);
+        assert!(filter.is_relevant(&root.join("build.log")));
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+
+        let rename = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Name(
+            notify::event::RenameMode::Both,
+        )))
+        .add_path(root.join("ignore.tmp"))
+        .add_path(root.join(".gitignore"));
+        assert!(event_is_relevant(&rename, &mut filter));
+        assert!(!filter.is_relevant(&root.join("build.log")));
+    }
+
+    #[test]
+    fn queued_events_cannot_delay_a_due_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut filter = test_filter(dir.path());
+        let (events, rx) = mpsc::channel();
+        for name in ["a", "b"] {
+            let event = notify::Event::new(notify::EventKind::Any).add_path(dir.path().join(name));
+            events.send(Ok(event)).unwrap();
+        }
+        drop(events);
+
+        let (fired, calls) = mpsc::channel();
+        debounce_loop(
+            &rx,
+            &mut filter,
+            &move || fired.send(()).unwrap(),
+            Duration::ZERO,
+        );
+        assert_eq!(calls.try_iter().count(), 2);
     }
 
     #[test]

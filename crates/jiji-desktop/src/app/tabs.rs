@@ -92,6 +92,7 @@ impl AppModel {
         }
         self.active_id = id;
         self.intent = None;
+        self.menu = None;
         let tab = self.tab_mut();
         tab.ui.selected_range = None;
         if tab.snapshot.is_some() && !tab.seen {

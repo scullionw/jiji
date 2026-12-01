@@ -338,6 +338,7 @@ impl WorkbenchView {
             if snapshot.repo_path != self.snapshot.repo_path {
                 self.view_menu.saved = model.store.saved_views(&snapshot.repo_path);
             }
+            self.refresh_split_selection(&snapshot);
             let model = Rc::new(build_graph_model(&snapshot));
             // A rewrite moves the rows it moved, unless motion is reduced.
             self.motion = (!cx.reduce_motion())
@@ -766,7 +767,12 @@ impl WorkbenchView {
         // after a refresh failed, the dimmed diff is an older one, and its
         // paths, hunks and conflicts would be taken for the current
         // change's: the menu is the bare surface's until they match.
-        let loaded = self.diff.loaded.clone().filter(|_| self.diff.fresh());
+        let loaded = self.diff.loaded.clone().filter(|_| {
+            self.diff.fresh()
+                && self.app.read(cx)
+                    .snapshot()
+                    .is_some_and(|snapshot| Arc::ptr_eq(snapshot, &self.snapshot))
+        });
         let file = loaded.as_ref().and_then(|(_, diff)| {
             let path = target.path.as_deref()?;
             diff.files.iter().find(|file| file.path == path)
@@ -1497,6 +1503,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_tabs_dismisses_the_previous_repos_file_menu(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("file-menu-tab-switch", cx);
+        let items = menu_for(&model, window, on_header(VIEWPORT), cx);
+        assert!(items.contains(&"diff.restoreFile"));
+        model.update(cx, |model, cx| {
+            model.new_tab(cx);
+            assert!(model.menu.is_none());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn discarding_from_an_open_menu_preserves_an_edit_saved_since(cx: &mut TestAppContext) {
+        use jiji_core::RepoBackend as _;
+
+        let dir = crate::testing::scratch("discard-after-save");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let root = Path::new(&repo);
+        let path = root.join("notes.txt");
+        let base = "first\n1\n2\n3\n4\n5\n6\n7\n8\nlast\n";
+        std::fs::write(&path, base).unwrap();
+        let backend = jiji_core::JjBackend::default();
+        let parent = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &parent).unwrap();
+
+        let reviewed = base.replace("first", "reviewed").replace("last", "another edit");
+        std::fs::write(&path, &reviewed).unwrap();
+        let model = crate::testing::install(&dir, cx);
+        // Drive refresh explicitly so the filesystem watcher cannot race the menu.
+        model.update(cx, |model, cx| {
+            model.plant_repo(backend.refresh(root).unwrap(), cx)
+        });
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+
+        let target = DiffTarget {
+            path: Some("notes.txt".into()),
+            new_no: Some(1),
+            ..DiffTarget::default()
+        };
+        menu_for(&model, window, target.clone(), cx);
+        let actions: Vec<_> = sections(&model, cx)
+            .into_iter()
+            .flatten()
+            .filter(|item| {
+                matches!(
+                    item.id,
+                    "diff.restoreLine" | "diff.restoreHunk" | "diff.restoreFile"
+                )
+            })
+            .map(|item| item.action.unwrap())
+            .collect();
+        assert_eq!(actions.len(), 3);
+
+        // The replacement has identical hunk coordinates and the same change ID.
+        let saved = reviewed.replace("reviewed", "just saved in the editor");
+        std::fs::write(&path, &saved).unwrap();
+        for action in actions {
+            model.update(cx, |model, cx| model.run_action(action, cx));
+            cx.run_until_parked();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+            model.read_with(cx, |model, _| {
+                assert!(model.ui().error.as_deref().unwrap().contains("rewritten"));
+                assert!(model.ui().last_mutation.is_none());
+            });
+        }
+
+        model.update(cx, |model, cx| {
+            model.apply_snapshot(Arc::new(backend.refresh(root).unwrap()), cx)
+        });
+        cx.run_until_parked();
+        menu_for(&model, window, target, cx);
+        let current_hunk = sections(&model, cx)
+            .into_iter()
+            .flatten()
+            .find(|item| item.id == "diff.restoreHunk")
+            .unwrap();
+        model.update(cx, |model, cx| {
+            model.run_action(current_hunk.action.unwrap(), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            base.replace("last", "another edit")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_diff_that_is_not_the_one_asked_for_offers_nothing_to_change(cx: &mut TestAppContext) {
         let dir = crate::testing::scratch("stale-diff-menu");
         let (model, repo) = crate::testing::install_mock(&dir, cx);
@@ -1845,6 +1940,51 @@ mod tests {
         assert_eq!(top("nzpwlxvr", &mut cx), Some(after));
         assert!(moving > after);
         assert_eq!(frame(16, &mut cx), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_split_selection_belongs_to_the_reviewed_version(cx: &mut TestAppContext) {
+        use jiji_core::RepoBackend as _;
+
+        let dir = crate::testing::scratch("split-after-save");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let root = Path::new(&repo);
+        std::fs::write(root.join("picked.txt"), "reviewed\n").unwrap();
+        std::fs::write(root.join("other.txt"), "keep here\n").unwrap();
+        let backend = jiji_core::JjBackend::default();
+        let shown = backend.refresh(root).unwrap();
+        let working_copy = shown.working_copy.clone();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |model, cx| model.plant_repo(shown, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
+            model.send_intent(
+                crate::app::UiIntent::Split {
+                    into: false,
+                    path: Some("picked.txt".into()),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        assert!(view.read_with(cx, |view, _| view.header.split.contains_key("picked.txt")));
+
+        std::fs::write(root.join("picked.txt"), "saved after selecting\n").unwrap();
+        crate::testing::press(window.into(), "cmd-enter", cx);
+        let updated = backend.refresh(root).unwrap();
+        assert_eq!(
+            updated.working_copy, working_copy,
+            "the split ran on a newer edit"
+        );
+        model.update(cx, |model, cx| model.apply_snapshot(Arc::new(updated), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.header.tray, super::header::Tray::Split);
+            assert!(view.header.split.is_empty());
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

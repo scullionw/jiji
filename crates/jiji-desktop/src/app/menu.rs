@@ -390,16 +390,16 @@ impl AppModel {
                 self.report(repo, task, cx);
             }
             MenuAction::AnnotateFile { change_id, path } => self.open_annotate(change_id, path, cx),
-            MenuAction::RestoreFile { change_id, path } => self
+            MenuAction::RestoreFile { commit_id, path } => self
                 .mutate_quiet(cx, move |backend, repo| {
-                    backend.restore_file(repo, &change_id, &path, None)
+                    backend.restore_file(repo, &commit_id, &path, None)
                 }),
             MenuAction::RestoreHunk {
-                change_id,
+                commit_id,
                 path,
                 hunk,
             } => self.mutate_quiet(cx, move |backend, repo| {
-                backend.restore_file(repo, &change_id, &path, Some(&[hunk]))
+                backend.restore_file(repo, &commit_id, &path, Some(&[hunk]))
             }),
             MenuAction::RestoreOperation(op) => self.mutate_quiet(cx, move |backend, path| {
                 backend.restore_operation(path, &op)

@@ -9,12 +9,13 @@ mod split_tray;
 mod trays;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, ScrollHandle, Task,
     UniformListScrollHandle, Window,
 };
-use jiji_core::snapshot::{FileDiff, GraphNode, MutationOutcome, NodeKind};
+use jiji_core::snapshot::{ChangeDiff, GraphNode, MutationOutcome, NodeKind, RepoSnapshot};
 
 use super::WorkbenchView;
 use crate::app::UiIntent;
@@ -221,9 +222,31 @@ impl WorkbenchView {
         find_node(&self.snapshot, self.header.node.as_deref()?)
     }
 
-    /// The files of the diff on screen, when it is this change's own.
-    fn header_files(&self) -> Option<&[FileDiff]> {
-        self.diff.current().map(|diff| diff.files.as_slice())
+    /// Split coordinates belong to the selected change's own, up-to-date diff.
+    fn split_diff(&self) -> Option<&Arc<ChangeDiff>> {
+        let (key, diff) = self.diff.loaded.as_ref()?;
+        (self.diff.fresh() && key.from.is_none() && Some(&key.id) == self.header.node.as_ref())
+            .then_some(diff)
+    }
+
+    pub(super) fn refresh_split_selection(&mut self, next: &RepoSnapshot) {
+        if self.header.tray != Tray::Split || self.header.split.is_empty() {
+            return;
+        }
+        let Some(node) = self.header_node() else {
+            return;
+        };
+        if next.repo_path == self.snapshot.repo_path
+            && find_node(next, &node.id).is_some_and(|next| next.commit_id == node.commit_id)
+        {
+            return;
+        }
+        self.header.split.clear();
+        self.header.split_hunks_open.clear();
+        self.header.split_lines_open.clear();
+        if !self.header.acting {
+            self.header.error = Some("This change was edited. Select the files or lines again.".into());
+        }
     }
 
     /// File what an open describe editor holds as the change's draft. Every
@@ -563,10 +586,9 @@ impl WorkbenchView {
         });
     }
 
-    fn split_ready(&self) -> bool {
-        let summary = split_summary(self.header_files(), &self.header.split);
+    fn split_ready(&self, summary: &split::SplitSummary) -> bool {
         selection_ready(
-            &summary,
+            summary,
             self.header
                 .split_into
                 .then_some(self.header.dest.as_deref()),
@@ -574,18 +596,20 @@ impl WorkbenchView {
     }
 
     fn submit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.split_ready() {
-            return;
-        }
-        let Some(files) = self.header_files() else {
+        let (Some(diff), Some(node)) = (self.split_diff(), self.header_node()) else {
             return;
         };
-        let selection = split_payload(files, &self.header.split);
+        let summary = split_summary(Some(&diff.files), &self.header.split);
+        if !self.split_ready(&summary) {
+            return;
+        }
+        let source = node.commit_id.clone();
+        let selection = split_payload(&diff.files, &self.header.split);
         let dest = self.header.dest.clone().filter(|_| self.header.split_into);
         let description = self.header.split_desc.read(cx).text().to_owned();
-        self.mutate_node(window, cx, move |backend, path, id| match &dest {
-            Some(dest) => backend.squash_into(path, id, &selection, dest),
-            None => backend.split_change(path, id, &selection, &description),
+        self.mutate_node(window, cx, move |backend, path, _| match &dest {
+            Some(dest) => backend.squash_into(path, &source, &selection, dest),
+            None => backend.split_change(path, &source, &selection, &description),
         });
     }
 

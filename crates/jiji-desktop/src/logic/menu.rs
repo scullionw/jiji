@@ -67,11 +67,11 @@ pub enum MenuAction {
         path: String,
     },
     RestoreFile {
-        change_id: String,
+        commit_id: String,
         path: String,
     },
     RestoreHunk {
-        change_id: String,
+        commit_id: String,
         path: String,
         hunk: SplitHunk,
     },
@@ -743,7 +743,7 @@ fn diff_menu(
         }
         if let (Some(hunk), Some(line), true) = (clicked_hunk, line, can_select_hunks(file)) {
             let restore = |hunk: SplitHunk| MenuAction::RestoreHunk {
-                change_id: change_id.to_owned(),
+                commit_id: node.commit_id.clone(),
                 path: file.path.clone(),
                 hunk,
             };
@@ -777,7 +777,7 @@ fn diff_menu(
                 "Discard Changes to File",
                 IconName::Undo,
                 MenuAction::RestoreFile {
-                    change_id: change_id.to_owned(),
+                    commit_id: node.commit_id.clone(),
                     path: file.path.clone(),
                 },
             )
@@ -1314,7 +1314,7 @@ mod tests {
         assert_eq!(
             restore.action,
             Some(MenuAction::RestoreHunk {
-                change_id: node.id.clone(),
+                commit_id: node.commit_id.clone(),
                 path: "src/a.rs".into(),
                 hunk: SplitHunk {
                     old_start: 10,
@@ -1752,7 +1752,7 @@ mod tests {
         assert_eq!(
             discard.action,
             Some(MenuAction::RestoreFile {
-                change_id: "aaaa".into(),
+                commit_id: "caaaa".into(),
                 path: "src/lib.rs".into()
             })
         );
@@ -1801,7 +1801,7 @@ mod tests {
         assert_eq!(
             discard.action,
             Some(MenuAction::RestoreHunk {
-                change_id: "aaaa".into(),
+                commit_id: "caaaa".into(),
                 path: "src/lib.rs".into(),
                 hunk: coords.clone(),
             })
@@ -1811,7 +1811,7 @@ mod tests {
         assert_eq!(
             one_line.action,
             Some(MenuAction::RestoreHunk {
-                change_id: "aaaa".into(),
+                commit_id: "caaaa".into(),
                 path: "src/lib.rs".into(),
                 hunk: SplitHunk {
                     lines: Some(vec![2]),

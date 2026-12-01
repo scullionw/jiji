@@ -185,6 +185,21 @@ pub trait RepoBackend: Send + Sync {
         to_change_id: &str,
     ) -> Result<ChangeDiff, BackendError>;
 
+    /// Read the diff for the snapshot that requested it. Backends with
+    /// static diff fixtures can use their ordinary reads.
+    fn diff_at_operation(
+        &self,
+        path: &Path,
+        _operation_id: &str,
+        from: Option<&str>,
+        to: &str,
+    ) -> Result<ChangeDiff, BackendError> {
+        match from {
+            Some(from) => self.compare_diff(path, from, to),
+            None => self.change_diff(path, to),
+        }
+    }
+
     /// Set one change's description. The first mutation: every write action
     /// shares its shape — refuse immutable targets, run one jj transaction,
     /// and report the resulting operation as a breadcrumb. The caller
@@ -938,9 +953,18 @@ impl MockBackend {
     fn mutate(
         &self,
         path: &Path,
-        mutation: crate::mock::MockMutation,
+        mut mutation: crate::mock::MockMutation,
     ) -> Result<MutationOutcome, BackendError> {
+        use crate::mock::MockMutation::{RestoreFile, Split, SquashInto};
+
         let snapshot = self.overlaid_snapshot(path)?;
+        // The UI pins file actions to commits. The fixture history replays
+        // them by node ID after validating the version currently shown.
+        if let RestoreFile { id, .. } | Split { id, .. } | SquashInto { id, .. } = &mut mutation {
+            if let Some(node) = snapshot.nodes.iter().find(|node| node.commit_id == *id) {
+                id.clone_from(&node.id);
+            }
+        }
         let mut mutations = self.mutations.lock().expect("mock state lock poisoned");
         let index = mutations.len();
         let mut outcome = crate::mock::mutation_outcome(&snapshot, &mutations, &mutation, index)?;
