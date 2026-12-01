@@ -1802,7 +1802,7 @@ impl WorkbenchView {
         let mut body = v_flex().w_full().py(px(4.)).child(list);
         if snapshot.truncated {
             body = body.child(self.note(
-                "History goes deeper — this view stops at its newest 1,000 commits.",
+                "This view reached its history limit. Narrow the revset to see other changes.",
                 cx,
             ));
         }

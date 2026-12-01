@@ -236,6 +236,25 @@ fn repository_detection_accepts_nested_files_and_paths_with_spaces() {
         repo.canonicalize().unwrap()
     );
     assert!(repo_root(dir.path()).is_err());
+
+    // A CLI mutation requested from a nested checkout belongs to that
+    // checkout, including when Git uses a file for a linked worktree.
+    let nested = repo.join("vendor/library");
+    std::fs::create_dir_all(nested.join("src")).unwrap();
+    let git = nested.join(".git");
+    std::fs::write(&git, "gitdir: elsewhere").unwrap();
+    assert_eq!(
+        repo_root(&nested.join("src")).unwrap_err().code,
+        "not_a_jj_repo"
+    );
+    std::fs::remove_file(&git).unwrap();
+    std::fs::create_dir(&git).unwrap();
+    assert_eq!(repo_root(&nested).unwrap_err().code, "not_a_jj_repo");
+    std::fs::create_dir(nested.join(".jj")).unwrap();
+    assert_eq!(
+        repo_root(&nested.join("src")).unwrap(),
+        nested.canonicalize().unwrap()
+    );
 }
 
 #[test]

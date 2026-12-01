@@ -86,6 +86,14 @@ pub(crate) fn validate_repo_path(path: &Path) -> Result<(), BackendError> {
     Ok(())
 }
 
+/// The nearest checkout containing an existing, canonical file or directory.
+/// A nested Git checkout, including a submodule or worktree with a `.git`
+/// file, belongs to a different repository even if a jj workspace encloses it.
+pub fn enclosing_repo_root(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|dir| dir.join(".jj").is_dir() || dir.join(".git").exists())
+}
+
 /// The root of the plain Git repository enclosing `path`, if any: the
 /// nearest ancestor holding a `.git` directory. Linked worktrees and
 /// submodules (a `.git` file) don't count — jj cannot colocate there.

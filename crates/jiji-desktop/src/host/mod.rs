@@ -551,27 +551,15 @@ fn mock_forge_pushed(backend: &dyn RepoBackend) {
 #[cfg(not(all(feature = "headless", not(test))))]
 fn mock_forge_pushed(_: &dyn RepoBackend) {}
 
-/// The nearest ancestor that is a jj workspace root. The backend wants the
-/// exact root, but "open this repo" usually happens deep inside it; a file
-/// selects its containing repo.
-pub fn repo_root_for(path: &Path) -> Option<PathBuf> {
-    let start = if path.is_dir() { path } else { path.parent()? };
-    start
-        .ancestors()
-        .find(|dir| dir.join(".jj").is_dir())
-        .map(Path::to_path_buf)
-}
-
 /// jj works from anywhere inside a workspace, so opening does too: a
 /// subfolder or file opens its enclosing repo. A path that no longer exists
 /// passes through untouched, so a stale recent entry reports itself missing
 /// instead of quietly opening whichever repo encloses where it used to be.
-fn resolve_open_path(path: &str) -> String {
-    let requested = Path::new(path);
-    if !requested.exists() {
+pub(crate) fn resolve_open_path(path: &str) -> String {
+    let Ok(requested) = Path::new(path).canonicalize() else {
         return path.to_owned();
-    }
-    match repo_root_for(requested) {
+    };
+    match jiji_core::backend::enclosing_repo_root(&requested) {
         Some(root) => root.to_string_lossy().into_owned(),
         None => path.to_owned(),
     }

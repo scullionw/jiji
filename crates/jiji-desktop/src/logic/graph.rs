@@ -8,7 +8,7 @@
 //! waiting for the same parent as soon as it can (jj's `├─╯`), so twenty
 //! stacks on trunk cost two columns, not twenty.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiji_core::snapshot::{
     BookmarkState, GraphNode, NodeKind, RepoSnapshot, SyncState, WorkstreamSummary,
@@ -164,6 +164,10 @@ fn build(
         .enumerate()
         .map(|(local, (_, node))| (node.id.as_str(), local))
         .collect();
+    let links: Vec<_> = nodes
+        .iter()
+        .map(|(_, node)| linked_parents(node, &index))
+        .collect();
 
     // Stream membership. The working (active) stack is pinned on top;
     // everything else orders by recency — a stream by its head's timestamp,
@@ -185,9 +189,7 @@ fn build(
             .max()
             .unwrap_or(0)
             .max(0);
-        let lane = lane_override
-            .or_else(|| lane_of(snapshot, &ws.id))
-            .unwrap_or(lane_slot(si));
+        let lane = lane_override.unwrap_or_else(|| lane_slot(si));
         for (i, id) in present.iter().enumerate() {
             if rank.contains_key(id) {
                 continue;
@@ -205,9 +207,8 @@ fn build(
     let stream_count = workstreams.len() as i64;
     for (_, node) in &nodes {
         rank.entry(node.id.as_str())
-            .or_insert([1, -time_of(node), stream_count, 0]);
+            .or_insert_with(|| [1, -time_of(node), stream_count, 0]);
     }
-    let compare = |a: &&str, b: &&str| rank[*a].cmp(&rank[*b]).then_with(|| a.cmp(b));
 
     // Kahn's walk, children before parents (elided links count as parents
     // so the spine stays ordered). A branch is followed to its end before
@@ -219,44 +220,33 @@ fn build(
         .iter()
         .map(|(_, node)| (node.id.as_str(), 0))
         .collect();
-    for (_, node) in &nodes {
-        for parent in linked_parents(node, &index) {
+    for parents in &links {
+        for &parent in parents {
             *child_count.get_mut(parent).unwrap() += 1;
         }
     }
-    let mut ready: Vec<&str> = nodes
+    let mut ready: BTreeSet<_> = nodes
         .iter()
         .map(|(_, node)| node.id.as_str())
         .filter(|id| child_count[id] == 0)
+        .map(|id| (rank[id], id))
         .collect();
     let mut order: Vec<usize> = Vec::with_capacity(nodes.len());
     let mut placed: HashSet<&str> = HashSet::new();
-    let mut last: Option<usize> = None;
-    while !ready.is_empty() {
-        let follow = last.and_then(|last| {
-            linked_parents(nodes[last].1, &index)
-                .into_iter()
-                .find(|parent| child_count[parent] == 0 && !placed.contains(parent))
-        });
-        let id = match follow {
-            Some(id) => {
-                ready.retain(|candidate| *candidate != id);
-                id
-            }
-            None => {
-                ready.sort_by(compare);
-                ready.remove(0)
-            }
-        };
+    let mut follow = None;
+    while let Some(id) = follow.take().or_else(|| ready.pop_first().map(|(_, id)| id)) {
         let local = index[id];
         placed.insert(id);
         order.push(local);
-        last = Some(local);
-        for parent in linked_parents(nodes[local].1, &index) {
+        for &parent in &links[local] {
             let count = child_count.get_mut(parent).unwrap();
             *count -= 1;
             if *count == 0 {
-                ready.push(parent);
+                if follow.is_none() {
+                    follow = Some(parent);
+                } else {
+                    ready.insert((rank[parent], parent));
+                }
             }
         }
     }
@@ -292,7 +282,7 @@ fn build(
         if !spine.insert(nodes[local].1.id.as_str()) {
             break;
         }
-        cursor = linked_parents(nodes[local].1, &index).first().copied();
+        cursor = links[local].first().copied();
     }
 
     // Column machine: each active column waits for one parent id. A node
@@ -357,20 +347,20 @@ fn build(
         // route the same way but render dashed with a `~` row following.
         // Parents already drawn above us only happen on cyclic (broken)
         // data — skip them so no column waits forever.
-        let parents: Vec<&str> = linked_parents(node, &index)
-            .into_iter()
-            .filter(|parent| !drawn.contains(parent))
-            .collect();
         let mut edges_out = Vec::new();
         let mut elided_marks = Vec::new();
         let mut joined: HashSet<usize> = HashSet::new();
         let may_join = !spine.contains(id);
         let mut own_free = true;
-        for (ix, parent) in parents.iter().enumerate() {
+        let parents = links[local]
+            .iter()
+            .copied()
+            .filter(|parent| !drawn.contains(*parent));
+        for (ix, parent) in parents.enumerate() {
             let elided = !node.parents.iter().any(|direct| direct == parent);
             let waiting = columns
                 .iter()
-                .position(|slot| slot.as_ref().is_some_and(|slot| slot.expects == *parent));
+                .position(|slot| slot.as_ref().is_some_and(|slot| slot.expects == parent));
             let target = match waiting {
                 Some(waiting) if ix > 0 || (may_join && waiting < column) => {
                     joined.insert(waiting);
@@ -438,6 +428,7 @@ fn build(
             .collect();
 
         let head = head_of.get(id);
+        let terminal = edges_out.is_empty() && node.kind == NodeKind::Immutable;
         rows.push(GraphRow::Node(NodeRow {
             node: snapshot_ix,
             column,
@@ -454,7 +445,6 @@ fn build(
 
         // jj's `~`: a gap row right under the node, either on the way to a
         // drawn ancestor (rails continue) or where shown history ends.
-        let terminal = parents.is_empty() && node.kind == NodeKind::Immutable;
         if !elided_marks.is_empty() || terminal {
             let marks = if terminal {
                 vec![Rail {

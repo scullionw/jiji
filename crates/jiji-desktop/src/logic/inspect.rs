@@ -2,7 +2,7 @@
 //! workstream that owns it, what actions apply, and the contiguous
 //! multi-selection (⇧-click along a lane). No UI types.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use jiji_core::snapshot::{
     BookmarkState, GraphNode, NodeKind, RepoSnapshot, SyncState, WorkstreamSummary,
@@ -25,14 +25,23 @@ pub fn children_of<'a>(snapshot: &'a RepoSnapshot, id: &str) -> Vec<&'a GraphNod
 /// Every transitive descendant within the snapshot, nearest first. Powers
 /// the "N descendants will be rebased" line of mutation confirm panels.
 pub fn descendants_of<'a>(snapshot: &'a RepoSnapshot, id: &str) -> Vec<&'a GraphNode> {
+    let mut queue = VecDeque::from(children_of(snapshot, id));
+    if queue.is_empty() {
+        return Vec::new();
+    }
+    let mut children: HashMap<&str, Vec<&GraphNode>> = HashMap::new();
+    for node in &snapshot.nodes {
+        for parent in &node.parents {
+            children.entry(parent).or_default().push(node);
+        }
+    }
     let mut out = Vec::new();
     let mut seen: HashSet<&str> = HashSet::from([id]);
-    let mut queue = std::collections::VecDeque::from([id]);
-    while let Some(next) = queue.pop_front() {
-        for child in children_of(snapshot, next) {
-            if seen.insert(child.id.as_str()) {
-                out.push(child);
-                queue.push_back(child.id.as_str());
+    while let Some(node) = queue.pop_front() {
+        if seen.insert(node.id.as_str()) {
+            out.push(node);
+            if let Some(next) = children.get(node.id.as_str()) {
+                queue.extend(next);
             }
         }
     }

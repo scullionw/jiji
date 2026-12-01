@@ -299,14 +299,8 @@ fn repo_root(path: &Path) -> Result<PathBuf> {
     let path = path
         .canonicalize()
         .map_err(|err| Error::new("path_missing", format!("{}: {err}", path.display())))?;
-    let directory = if path.is_file() {
-        path.parent().unwrap()
-    } else {
-        &path
-    };
-    directory
-        .ancestors()
-        .find(|p| p.join(".jj").is_dir())
+    jiji_core::backend::enclosing_repo_root(&path)
+        .filter(|root| root.join(".jj").is_dir())
         .map(Path::to_path_buf)
         .ok_or_else(|| {
             Error::new(

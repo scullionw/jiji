@@ -99,8 +99,8 @@ impl<'a> RevsetBlockingExt<'a> for Box<dyn revset::Revset + 'a> {
     }
 }
 
-/// Safety valve for pathological repos: mutable history this deep is almost
-/// certainly a misconfigured trunk, and a graph that long is unusable anyway.
+/// Changes grouped into the default graph, plus the working copy if it
+/// falls outside this window.
 const MAX_MUTABLE_NODES: usize = 500;
 /// Commits a view lens (Team, All, a custom revset, …) may add to a
 /// snapshot. Past this the snapshot reports itself truncated; the graph is
@@ -318,11 +318,7 @@ impl JjBackend {
             // What sits on the set, among what is visible here. Asked by
             // itself: taken together with `immutable_heads()`, which can
             // name commits hidden here, the hidden would count too.
-            let outside = collect_revset(
-                expr.children().minus(&expr),
-                repo.as_ref(),
-                MAX_MUTABLE_NODES,
-            )?;
+            let outside: Vec<_> = all_revisions(expr.children().minus(&expr), repo.as_ref())?;
             // Someone else's commits sitting on the landed ones: a pull
             // request that was based on the landed branch and has not
             // been rebased yet. Abandoning under them would rewrite them.
@@ -332,11 +328,10 @@ impl JjBackend {
             // no bookmark of the user's; anything else that sits there
             // (a change of the user's that such a branch holds, a tagged
             // commit) stops the sweep below and is named.
-            let theirs = collect_revset(
+            let theirs: HashSet<_> = all_revisions(
                 RevsetExpression::commits(outside.clone())
                     .intersection(&someone_elses_expression(&workspace, repo.as_ref())?),
                 repo.as_ref(),
-                MAX_MUTABLE_NODES,
             )?;
             let theirs_sit = !theirs.is_empty();
             let mut sitting: Vec<String> = Vec::new();
@@ -1806,26 +1801,23 @@ impl RepoBackend for JjBackend {
         // bookmark points at a commit hidden here (their branch, after an
         // earlier round of this). Descendants taken in the same
         // expression would then include what is hidden.
-        let above = collect_revset(
+        let above: Vec<_> = all_revisions(
             RevsetExpression::commits(vec![commit.id().clone()]).descendants(),
             repo.as_ref(),
-            MAX_MUTABLE_NODES,
         )?;
-        let theirs = collect_revset(
+        let theirs: HashSet<_> = all_revisions(
             RevsetExpression::commits(above.clone())
                 .intersection(&someone_elses_expression(&workspace, repo.as_ref())?),
             repo.as_ref(),
-            MAX_MUTABLE_NODES,
         )?;
         let ours: Vec<CommitId> = above
-            .iter()
+            .into_iter()
             .filter(|id| !theirs.contains(id))
-            .cloned()
             .collect();
-        let hidden = collect_revset(
-            RevsetExpression::commits(theirs).minus(&RevsetExpression::commits(ours).ancestors()),
+        let hidden: Vec<_> = all_revisions(
+            RevsetExpression::commits(theirs.into_iter().collect())
+                .minus(&RevsetExpression::commits(ours).ancestors()),
             repo.as_ref(),
-            MAX_MUTABLE_NODES,
         )?;
         let resting = if hidden.is_empty() {
             Vec::new()
@@ -3345,44 +3337,26 @@ fn build_snapshot(
     // with the mutable set, so a stack does not vanish from the default
     // view the moment a fetch brings a branch that was pushed on top of
     // it; their kind stays immutable.
-    let held_ids = held_commit_ids(workspace, repo_ref)?;
-    let held_set: HashSet<CommitId> = held_ids.iter().cloned().collect();
-    let own_expr = if held_ids.is_empty() {
-        mutable_expr
-    } else {
-        mutable_expr.union(&RevsetExpression::commits(held_ids))
+    let held_expr = held_expression(workspace, repo_ref)?;
+    let own_expr = match &held_expr {
+        Some(held) => mutable_expr.union(held),
+        None => mutable_expr.clone(),
     };
     // Topological order, children before parents.
-    let own_ids = collect_revset(own_expr, repo_ref, MAX_MUTABLE_NODES)?;
-    let own_set: HashSet<CommitId> = own_ids.iter().cloned().collect();
-    let mutable_ids: Vec<CommitId> = own_ids
-        .iter()
-        .filter(|id| !held_set.contains(*id))
-        .cloned()
-        .collect();
-    let mutable_set: HashSet<CommitId> = mutable_ids.iter().cloned().collect();
-
-    let own_commits: Vec<Commit> = own_ids
-        .iter()
-        .map(|id| store.get_commit(id).map_err(snapshot_err))
-        .collect::<Result<_, _>>()?;
-    let mutable_commits: Vec<Commit> = own_commits
-        .iter()
-        .filter(|commit| mutable_set.contains(commit.id()))
-        .cloned()
-        .collect();
+    let (mut own_ids, own_truncated) =
+        capped_revisions(own_expr.clone(), repo_ref, MAX_MUTABLE_NODES)?;
 
     // The view lens: commits drawn beyond (or instead of) the mutable set.
     // Presets are ordinary revsets parsed with the user's alias context, so
     // `trunk()` and `mine()` mean exactly what they mean in the CLI.
-    let mut truncated = false;
-    let mut extra_ids: Vec<CommitId> = Vec::new();
-    if let Some(text) = view_revset_text(view_choice) {
+    let (extra_ids, extra_truncated) = if let Some(text) = view_revset_text(view_choice) {
         let expr = resolve_revset_text(workspace, repo_ref, &text)
             .map_err(BackendError::RevsetInvalid)?;
-        extra_ids = collect_revset(expr, repo_ref, MAX_VIEW_NODES)?;
-        truncated = extra_ids.len() == MAX_VIEW_NODES;
-    }
+        capped_revisions(expr, repo_ref, MAX_VIEW_NODES)?
+    } else {
+        (Vec::new(), false)
+    };
+    let truncated = extra_truncated || (view_keeps_default_set(view_choice) && own_truncated);
 
     // Commits the graph draws as first-class rows. Lens views that replace
     // the default set still pin the working copy — the "where am I" anchor
@@ -3397,7 +3371,8 @@ fn build_snapshot(
         };
         if view_keeps_default_set(view_choice) {
             own_ids.iter().for_each(&mut draw);
-        } else if let Some(wc) = &wc_commit_id {
+        }
+        if let Some(wc) = &wc_commit_id {
             draw(wc);
         }
         extra_ids.iter().for_each(&mut draw);
@@ -3428,6 +3403,43 @@ fn build_snapshot(
         .iter()
         .map(|id| store.get_commit(id).map_err(snapshot_err))
         .collect::<Result<_, _>>()?;
+
+    // A display cap limits rows. Mutability still comes from jj for
+    // every commit drawn by a lens, as a base, or as the working copy.
+    let members = |expr: &Arc<ResolvedRevsetExpression>| {
+        let ids = own_ids
+            .iter()
+            .chain(&drawn_ids)
+            .chain(&base_ids)
+            .cloned()
+            .collect();
+        all_revisions::<HashSet<_>>(RevsetExpression::commits(ids).intersection(expr), repo_ref)
+    };
+    let held_set = held_expr
+        .as_ref()
+        .map(members)
+        .transpose()?
+        .unwrap_or_default();
+    let mut own_set: HashSet<CommitId> = own_ids.iter().cloned().collect();
+    let mutable_set = if own_truncated {
+        members(&mutable_expr)?
+    } else {
+        own_set.difference(&held_set).cloned().collect()
+    };
+    if let Some(wc) = &wc_commit_id {
+        if (mutable_set.contains(wc) || held_set.contains(wc)) && own_set.insert(wc.clone()) {
+            own_ids.push(wc.clone());
+        }
+    }
+    let own_commits: Vec<Commit> = own_ids
+        .iter()
+        .map(|id| store.get_commit(id).map_err(snapshot_err))
+        .collect::<Result<_, _>>()?;
+    let mutable_commits: Vec<Commit> = own_commits
+        .iter()
+        .filter(|commit| mutable_set.contains(commit.id()))
+        .cloned()
+        .collect();
 
     // Short display ids, computed once per commit. Commits of a divergent
     // change key by commit id so every node id stays unique (`GraphNode::id`).
@@ -3464,17 +3476,17 @@ fn build_snapshot(
         if others.is_empty() || others.iter().any(|id| own_set.contains(id)) {
             continue;
         }
-        // Not trunk's copy either (a rebase merge lands commits that keep
-        // their change ids), nor one a tag pins.
+        // Trunk and tags can hold copies too. When the workstream list
+        // was capped, another local copy may also be outside that list.
         let settled = settled_expression(workspace, repo_ref)?;
-        let any_settled = RevsetExpression::commits(others)
-            .intersection(&settled)
+        let local_or_settled = if own_truncated { own_expr.union(&settled) } else { settled };
+        let only_remote_copies = RevsetExpression::commits(others)
+            .intersection(&local_or_settled)
             .evaluate(repo_ref)
             .map_err(snapshot_err)?
-            .iter_blocking()
-            .next()
-            .is_some();
-        if !any_settled {
+            .is_empty()
+            .map_err(snapshot_err)?;
+        if only_remote_copies {
             old_copies_held.insert(commit.id().clone());
         }
     }
@@ -3874,19 +3886,17 @@ fn settled_expression(
 /// remote bookmark has them in its history (jj's default
 /// `immutable_heads()` counts every untracked remote bookmark). That is
 /// what a fetch leaves when someone pushed a branch on top of a stack.
-/// Children before parents.
-fn held_commit_ids(workspace: &Workspace, repo: &dyn Repo) -> Result<Vec<CommitId>, BackendError> {
+fn held_expression(
+    workspace: &Workspace,
+    repo: &dyn Repo,
+) -> Result<Option<Arc<ResolvedRevsetExpression>>, BackendError> {
     let candidates = resolve_revset_text(workspace, repo, IMMUTABLE_UNDER_BOOKMARKS)
         .map_err(BackendError::RevsetInvalid)?;
     let any = candidates.clone().evaluate(repo).map_err(snapshot_err)?;
-    if any.iter_blocking().next().is_none() {
-        return Ok(Vec::new());
+    if any.is_empty().map_err(snapshot_err)? {
+        return Ok(None);
     }
-    collect_revset(
-        candidates.minus(&settled_expression(workspace, repo)?),
-        repo,
-        MAX_MUTABLE_NODES,
-    )
+    Ok(Some(candidates.minus(&settled_expression(workspace, repo)?)))
 }
 
 /// Someone else's commits: in the history of a remote branch that is no
@@ -6351,20 +6361,41 @@ fn remote_rank(name: &str) -> usize {
     }
 }
 
+fn all_revisions<C: FromIterator<CommitId>>(
+    expr: Arc<ResolvedRevsetExpression>,
+    repo: &dyn Repo,
+) -> Result<C, BackendError> {
+    let revset = expr.evaluate(repo).map_err(snapshot_err)?;
+    revset
+        .iter_blocking()
+        .collect::<Result<_, _>>()
+        .map_err(snapshot_err)
+}
+
 fn collect_revset(
     expr: Arc<ResolvedRevsetExpression>,
     repo: &dyn Repo,
     limit: usize,
 ) -> Result<Vec<CommitId>, BackendError> {
     let revset = expr.evaluate(repo).map_err(snapshot_err)?;
-    let mut ids = Vec::new();
-    for id in revset.iter_blocking().take(limit) {
-        ids.push(id.map_err(snapshot_err)?);
-    }
-    if ids.len() == limit {
-        tracing::warn!(limit, "mutable commit set truncated for snapshot");
-    }
-    Ok(ids)
+    revset
+        .iter_blocking()
+        .take(limit)
+        .collect::<Result<_, _>>()
+        .map_err(snapshot_err)
+}
+
+/// Look one commit past the last displayed row to distinguish a full
+/// page from a partial history.
+fn capped_revisions(
+    expr: Arc<ResolvedRevsetExpression>,
+    repo: &dyn Repo,
+    limit: usize,
+) -> Result<(Vec<CommitId>, bool), BackendError> {
+    let mut ids = collect_revset(expr, repo, limit + 1)?;
+    let truncated = ids.len() > limit;
+    ids.truncate(limit);
+    Ok((ids, truncated))
 }
 
 fn wc_node_kind(commit_id: &CommitId, wc_commit_id: &Option<CommitId>) -> NodeKind {
@@ -6549,7 +6580,9 @@ fn build_workstreams(
 
     let mut claimed: HashSet<CommitId> = HashSet::new();
     let mut workstreams = Vec::new();
-    for head in heads {
+    // Keep each existing head's chain first. A merge can leave its other
+    // parent unclaimed even though that parent has a mutable child.
+    for head in heads.chain(mutable_commits) {
         if claimed.contains(head.id()) {
             continue;
         }
@@ -7558,6 +7591,108 @@ mod tests {
         // Workstream summaries survive lens views (the sidebar still knows
         // the stacks), even when their rows are not drawn.
         assert_eq!(trunk.workstreams.len(), default.workstreams.len());
+    }
+
+    #[test]
+    fn a_working_copy_on_the_second_parent_of_a_merge_has_a_focus_workstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, repo) =
+            pollster::block_on(Workspace::init_simple(&test_settings(), dir.path())).unwrap();
+        let wc = repo
+            .view()
+            .get_wc_commit_id(workspace.workspace_name())
+            .unwrap();
+        let mut tx = repo.start_transaction();
+        let first = write_commit(
+            &mut tx,
+            vec![repo.store().root_commit_id().clone()],
+            "first",
+        );
+        write_commit(&mut tx, vec![first.id().clone(), wc.clone()], "merge");
+        pollster::block_on(tx.commit("merge the working copy into another branch")).unwrap();
+
+        let snapshot = test_backend().open(dir.path()).unwrap();
+        let active = snapshot
+            .workstreams
+            .iter()
+            .find(|stream| stream.is_active)
+            .expect("the working copy has a workstream");
+        assert_eq!(active.node_ids.as_slice(), std::slice::from_ref(&snapshot.working_copy));
+        let mut grouped: Vec<_> = snapshot
+            .workstreams
+            .iter()
+            .flat_map(|s| &s.node_ids)
+            .collect();
+        grouped.sort();
+        let mut mutable: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|n| n.kind != NodeKind::Immutable)
+            .map(|n| &n.id)
+            .collect();
+        mutable.sort();
+        assert_eq!(grouped, mutable, "each side of the merge belongs to one workstream");
+    }
+
+    #[test]
+    fn capped_history_keeps_the_working_copy_and_visible_mutability() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = test_settings();
+        let (workspace, repo) =
+            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+        let wc = repo
+            .view()
+            .get_wc_commit_id(workspace.workspace_name())
+            .unwrap()
+            .clone();
+        let mut parent = wc.clone();
+        let mut tx = repo.start_transaction();
+        // Exactly one All History page, including root and the original
+        // working copy. Leave the working copy at the bottom of the stack.
+        for n in 2..MAX_VIEW_NODES {
+            parent = write_commit(&mut tx, vec![parent], &format!("change {n}"))
+                .id()
+                .clone();
+        }
+        let repo = pollster::block_on(tx.commit("grow history above the working copy")).unwrap();
+        let backend = test_backend();
+        let working = display_id_of(repo.as_ref(), &wc).unwrap();
+        let capped = backend.open(dir.path()).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.working_copy, working);
+        assert!(capped
+            .nodes
+            .iter()
+            .any(|node| node.id == working && node.kind == NodeKind::WorkingCopy));
+        assert!(capped
+            .workstreams
+            .iter()
+            .any(|stream| stream.is_active && stream.node_ids.contains(&working)));
+
+        let all = backend.open_with(dir.path(), &SnapshotView::All).unwrap();
+        assert_eq!(all.nodes.len(), MAX_VIEW_NODES);
+        assert!(!all.truncated, "the last commit exactly fits");
+        assert!(all
+            .nodes
+            .iter()
+            .filter(|n| n.description.starts_with("change "))
+            .all(|n| n.kind == NodeKind::Mutable));
+
+        // A new copy of an old local change crosses the view limit. Its
+        // other copy is outside the workstream window, but still ours.
+        let original = node_by_description(&all, "change 2");
+        let original = resolve_change_commit(&repo, &original.id).unwrap();
+        let mut tx = repo.start_transaction();
+        let copy = tx
+            .repo_mut()
+            .new_commit(vec![parent], original.tree())
+            .set_change_id(original.change_id().clone())
+            .set_description("one more");
+        pollster::block_on(copy.write()).unwrap();
+        pollster::block_on(tx.commit("exceed the view limit")).unwrap();
+        let over = backend.open_with(dir.path(), &SnapshotView::All).unwrap();
+        assert!(over.truncated);
+        assert!(node_by_description(&over, "one more").diverged_here());
     }
 
     #[test]
@@ -12373,6 +12508,58 @@ mod tests {
         assert!(outcome.summary.starts_with("Abandoned"), "{}", outcome.summary);
         let all = backend.open_with(root, &SnapshotView::All).unwrap();
         assert!(!all.nodes.iter().any(|n| n.id == lower));
+    }
+
+    #[test]
+    fn landing_leaves_remote_descendants_beyond_the_graph_limit_on_their_original_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, repo) =
+            pollster::block_on(Workspace::init_simple(&test_settings(), dir.path())).unwrap();
+        let root = repo.store().root_commit_id().clone();
+        let mut tx = repo.start_transaction();
+        let lower = write_commit(&mut tx, vec![root.clone()], "lower");
+        let upper = write_commit(&mut tx, vec![lower.id().clone()], "upper");
+        let trunk = write_commit(&mut tx, vec![root], "squash of lower");
+        tx.repo_mut()
+            .set_local_bookmark_target(RefName::new("upper"), RefTarget::normal(upper.id().clone()));
+        tx.repo_mut()
+            .set_local_bookmark_target(RefName::new("main"), RefTarget::normal(trunk.id().clone()));
+        let mut tip = upper.id().clone();
+        for n in 0..=MAX_MUTABLE_NODES {
+            tip = write_commit(&mut tx, vec![tip], &format!("teammate {n}"))
+                .id()
+                .clone();
+        }
+        let remote = RemoteName::new("origin");
+        let theirs = RefName::new("theirs").to_remote_symbol(remote);
+        for (symbol, target, state) in [
+            (RefName::new("main").to_remote_symbol(remote), trunk.id(), RemoteRefState::Tracked),
+            (theirs, &tip, RemoteRefState::New),
+        ] {
+            tx.repo_mut().set_remote_bookmark(
+                symbol,
+                jj_lib::op_store::RemoteRef {
+                    target: RefTarget::normal(target.clone()),
+                    state,
+                },
+            );
+        }
+        pollster::block_on(tx.commit("fetch a long branch based on upper")).unwrap();
+
+        let backend = test_backend();
+        backend
+            .rebase_onto_trunk(dir.path(), "origin", "main", &upper.id().hex(), &[lower.id().hex()])
+            .unwrap();
+        let (workspace, repo) = backend.load_repo_at_head(dir.path()).unwrap();
+        let view = repo.view();
+        assert_eq!(view.get_remote_bookmark(theirs).target.as_normal(), Some(&tip));
+        let moved_id = view.get_local_bookmark(RefName::new("upper")).as_normal().unwrap();
+        let moved = repo.store().get_commit(moved_id).unwrap();
+        assert_eq!(moved.parent_ids(), std::slice::from_ref(trunk.id()));
+        // No rewritten copy of any of the remote-only commits should be visible here.
+        let copies = resolve_revset_text(&workspace, repo.as_ref(), r#"description(substring:"teammate")"#)
+            .unwrap();
+        assert!(copies.evaluate(repo.as_ref()).unwrap().is_empty().unwrap());
     }
 
     /// Their commit moves only when something of the user's sits on it:

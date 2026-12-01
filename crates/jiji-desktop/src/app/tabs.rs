@@ -458,8 +458,10 @@ impl AppModel {
     /// launcher) open like picks from the dialog, one tab each.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
-            let target = crate::host::repo_root_for(&path).unwrap_or(path);
-            self.open_repo_at(target.to_string_lossy().into_owned(), cx);
+            // Several files from one checkout should share the first open
+            // even while its snapshot is still being built.
+            let root = crate::host::resolve_open_path(&path.to_string_lossy());
+            self.open_repo_at(root, cx);
         }
     }
 }
@@ -589,6 +591,44 @@ mod tests {
             assert_eq!((shown(model), headed(model)), (vec![None], vec![None]));
             assert!(model.tab().ui.error.is_some());
             assert!(!std::path::Path::new(&plain).join(".jj").exists());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_a_file_in_a_nested_git_repo_offers_setup_in_that_repo(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-nested-checkout");
+        let model = install(&dir, cx);
+        cx.add_window(crate::shell::Shell::new);
+        let outer = jj_repo(&dir, "outer");
+        let inner = git_repo(std::path::Path::new(&outer), "inner");
+        let file = PathBuf::from(&inner).join("notes.txt");
+        std::fs::write(&file, "hello").unwrap();
+        model.update(cx, |model, cx| model.open_paths(vec![file], cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Set up jj");
+        cx.run_until_parked();
+        model.read_with(cx, |model, _| assert_eq!(shown(model), [Some(inner)]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_a_missing_folder_inside_a_repo_reports_the_missing_folder(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-missing-folder");
+        let model = install(&dir, cx);
+        let outer = jj_repo(&dir, "outer");
+        let gone = PathBuf::from(outer).join("gone");
+        model.update(cx, |model, cx| model.open_paths(vec![gone.clone()], cx));
+        cx.run_until_parked();
+        model.read_with(cx, |model, _| {
+            assert_eq!(shown(model), [None]);
+            assert!(model
+                .ui()
+                .error
+                .as_deref()
+                .unwrap()
+                .contains(gone.to_str().unwrap()));
         });
         let _ = std::fs::remove_dir_all(dir);
     }
