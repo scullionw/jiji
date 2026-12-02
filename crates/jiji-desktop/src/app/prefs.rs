@@ -143,6 +143,10 @@ pub struct CliUi {
     /// Keeps the welcome card up after a successful install to confirm
     /// where the command landed.
     pub just_installed: bool,
+    /// An install from the palette found another `jiji`: the status line
+    /// says so until dismissed. The palette closes as it runs, so nothing
+    /// else would; the welcome card, when it is on screen, says it itself.
+    pub notice: bool,
 }
 
 impl CliUi {
@@ -152,6 +156,7 @@ impl CliUi {
             dismissed: store.flag("cli.offer-dismissed"),
             installing: false,
             just_installed: false,
+            notice: false,
         }
     }
 }
@@ -393,8 +398,13 @@ impl AppModel {
     }
 
     /// Install (or refresh) the launcher. Declining the admin prompt is a
-    /// decision, not a failure.
-    pub fn install_cli(&mut self, cx: &mut Context<Self>) -> Task<HostResult<()>> {
+    /// decision, not a failure. `from_palette`: the status line says where
+    /// another `jiji` is, unless the welcome card is on screen to say it.
+    pub fn install_cli(
+        &mut self,
+        from_palette: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<HostResult<()>> {
         self.cli.installing = true;
         cx.notify();
         let installed = cx.background_spawn(async move { crate::host::cli::install_cli() });
@@ -403,6 +413,8 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| {
                 this.cli.installing = false;
                 if let Ok(status) = &result {
+                    let card = this.snapshot().is_none() && !this.cli.dismissed;
+                    this.cli.notice = from_palette && !card && status.other.is_some();
                     this.cli.status = Some(status.clone());
                     this.cli.just_installed = true;
                 }
@@ -423,6 +435,7 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| {
                 this.cli.status = Some(status);
                 this.cli.just_installed = false;
+                this.cli.notice = false;
                 cx.notify();
             });
             Ok(())
@@ -432,6 +445,11 @@ impl AppModel {
     pub fn dismiss_cli_offer(&mut self, cx: &mut Context<Self>) {
         self.cli.dismissed = true;
         self.store.set_pref("cli.offer-dismissed", &true);
+        cx.notify();
+    }
+
+    pub fn dismiss_cli_notice(&mut self, cx: &mut Context<Self>) {
+        self.cli.notice = false;
         cx.notify();
     }
 

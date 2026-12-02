@@ -8,6 +8,7 @@
 //! macOS open-documents event.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::{CommandError, HostResult};
 
@@ -21,6 +22,9 @@ const CURRENT_LAUNCHER_MARKER: &str = "jiji-cli-launcher-v2";
 /// than none, so there is no ~/bin fallback.
 const INSTALL_DIRS: &[&str] = &["/usr/local/bin", "/opt/homebrew/bin"];
 
+/// How long another `jiji` has to answer `--version`.
+const VERSION_LIMIT: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CliStatus {
     pub installed: bool,
@@ -30,6 +34,19 @@ pub struct CliStatus {
     /// A foreign `jiji` occupying a launcher location; installing would
     /// clobber it, so the UI explains instead of offering.
     pub conflict: Option<String>,
+    /// Another `jiji` on this machine that is not this build, looked for
+    /// once the launcher is installed. Which of the two a terminal runs
+    /// is up to the shell's PATH, which the app does not see.
+    pub other: Option<OtherJiji>,
+}
+
+/// A `jiji` that is not the launcher: a `cargo install`, say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OtherJiji {
+    pub path: String,
+    /// What it answered to `--version`; `None` when it did not answer in
+    /// time, or not the way `jiji` does.
+    pub version: Option<String>,
 }
 
 /// Forward every argument without interpretation. With no arguments the
@@ -58,8 +75,11 @@ fn unsupported() -> CommandError {
 /// "not installed") is what keeps every install affordance off screen
 /// there.
 pub fn cli_status() -> HostResult<CliStatus> {
+    if let Some(status) = mock_status(false) {
+        return Ok(status);
+    }
     if cfg!(target_os = "macos") {
-        Ok(scan_install_dirs())
+        Ok(with_other(scan_install_dirs()))
     } else {
         Err(unsupported())
     }
@@ -78,7 +98,7 @@ fn scan_install_dirs() -> CliStatus {
                 installed: true,
                 upgrade_available: !body.contains(CURRENT_LAUNCHER_MARKER),
                 path,
-                conflict: None,
+                ..CliStatus::default()
             }
         } else {
             CliStatus {
@@ -90,7 +110,103 @@ fn scan_install_dirs() -> CliStatus {
     CliStatus::default()
 }
 
+/// An installed launcher, with any other `jiji` on this machine.
+fn with_other(mut status: CliStatus) -> CliStatus {
+    if status.installed {
+        let launcher = status.path.as_deref().map(Path::new);
+        status.other = find_other(&other_dirs(), launcher, VERSION_LIMIT);
+    }
+    status
+}
+
+/// Where another `jiji` would be: Cargo's bin, where `cargo install` puts
+/// it, the usual bins in the home folder, then this process's own PATH —
+/// for an app started from Finder that is launchd's, not the shell's.
+fn other_dirs() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(cargo) = std::env::var_os("CARGO_HOME") {
+        candidates.push(PathBuf::from(cargo).join("bin"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        candidates.extend([".cargo/bin", ".local/bin", "bin"].map(|dir| home.join(dir)));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path));
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in candidates {
+        if dir.is_absolute() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// The first `jiji` in `dirs` that is not this build: not the launcher
+/// (it holds the marker, or it is the launcher's own file under another
+/// name), and not one that answers with this build's version. One that
+/// does not answer within `limit` counts.
+fn find_other(dirs: &[PathBuf], launcher: Option<&Path>, limit: Duration) -> Option<OtherJiji> {
+    let launcher = launcher.and_then(|path| path.canonicalize().ok());
+    dirs.iter()
+        .map(|dir| dir.join("jiji"))
+        .filter(|candidate| super::integrations::is_executable(candidate))
+        .filter(|candidate| launcher.is_none() || candidate.canonicalize().ok() != launcher)
+        .filter(|candidate| !holds_marker(candidate))
+        .map(|candidate| OtherJiji {
+            version: read_version(&candidate, limit),
+            path: candidate.to_string_lossy().into_owned(),
+        })
+        .find(|other| other.version.as_deref() != Some(super::update::CURRENT_VERSION))
+}
+
+/// Whether the file is one of our launchers: a few lines of shell, so its
+/// start says.
+fn holds_marker(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(1024).read_to_end(&mut head))
+        .is_ok_and(|_| String::from_utf8_lossy(&head).contains(LAUNCHER_MARKER))
+}
+
+/// What the file answers to `--version`, the one thing it is ever run
+/// with, if it answers within `limit` the way `jiji` does ("jiji 0.4.0").
+fn read_version(path: &Path, limit: Duration) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    // Read on a thread, so the limit holds even when the output never
+    // ends: something it started can keep it open after it is killed.
+    let (sender, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.take(1024).read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+    let text = answer.recv_timeout(limit).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = text?;
+    let mut words = text.lines().next()?.split_whitespace();
+    (words.next() == Some("jiji"))
+        .then(|| words.next())
+        .flatten()
+        .map(str::to_owned)
+}
+
 pub fn install_cli() -> HostResult<CliStatus> {
+    if let Some(status) = mock_status(true) {
+        return Ok(status);
+    }
     if !cfg!(target_os = "macos") {
         return Err(unsupported());
     }
@@ -118,14 +234,17 @@ pub fn install_cli() -> HostResult<CliStatus> {
     };
     for target in &targets {
         if write_executable(target, &script).is_ok() {
-            return Ok(scan_install_dirs());
+            return Ok(with_other(scan_install_dirs()));
         }
     }
     escalated_install(&script)?;
-    Ok(scan_install_dirs())
+    Ok(with_other(scan_install_dirs()))
 }
 
 pub fn uninstall_cli() -> HostResult<CliStatus> {
+    if let Some(status) = mock_status(false) {
+        return Ok(status);
+    }
     if !cfg!(target_os = "macos") {
         return Err(unsupported());
     }
@@ -147,6 +266,26 @@ pub fn uninstall_cli() -> HostResult<CliStatus> {
             format!("Could not remove {path}: {err}"),
         )),
     }
+}
+
+/// `JIJI_MOCK_CLI=1`, in a `headless` build: no launcher at first, and an
+/// install or removal that writes nothing (installed, the launcher reads
+/// as /usr/local/bin/jiji), so a scripted run can draw what follows an
+/// install without touching the machine's. Another `jiji` is looked for
+/// as usual, so the run's own PATH and HOME decide what is found.
+#[cfg(all(feature = "headless", not(test)))]
+fn mock_status(installed: bool) -> Option<CliStatus> {
+    std::env::var_os("JIJI_MOCK_CLI")?;
+    Some(with_other(CliStatus {
+        installed,
+        path: installed.then(|| "/usr/local/bin/jiji".to_owned()),
+        ..CliStatus::default()
+    }))
+}
+
+#[cfg(not(all(feature = "headless", not(test))))]
+fn mock_status(_installed: bool) -> Option<CliStatus> {
+    None
 }
 
 fn write_executable(target: &Path, script: &str) -> std::io::Result<()> {
@@ -256,6 +395,98 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(result.stdout).unwrap(), "open\n.\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An empty folder of the test's own.
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jiji-other-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn other(path: &Path, version: Option<&str>) -> Option<OtherJiji> {
+        Some(OtherJiji {
+            path: path.to_string_lossy().into_owned(),
+            version: version.map(str::to_owned),
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_jiji_is_found_with_its_version() {
+        let dir = scratch("found");
+        let (empty, cargo) = (dir.join("empty"), dir.join("cargo"));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&cargo).unwrap();
+        executable(&cargo.join("jiji"), "#!/bin/sh\necho 'jiji 0.4.0'\n");
+        assert_eq!(
+            find_other(&[empty, cargo.clone()], None, VERSION_LIMIT),
+            other(&cargo.join("jiji"), Some("0.4.0"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launcher_is_not_another_jiji_nor_is_a_link_to_it() {
+        let dir = scratch("launcher");
+        let (bin, home) = (dir.join("bin"), dir.join("home"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let script = launcher_script(Path::new(
+            "/nonexistent/Jiji.app/Contents/MacOS/jiji-desktop",
+        ));
+        let launcher = bin.join("jiji");
+        executable(&launcher, &script);
+        // A copy elsewhere holds the marker too.
+        executable(&home.join("jiji"), &script);
+        let dirs = [home.clone(), bin.clone()];
+        assert_eq!(find_other(&dirs, Some(&launcher), VERSION_LIMIT), None);
+        std::fs::remove_file(home.join("jiji")).unwrap();
+        std::os::unix::fs::symlink(&launcher, home.join("jiji")).unwrap();
+        assert_eq!(find_other(&dirs, Some(&launcher), VERSION_LIMIT), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_jiji_or_one_that_cannot_run_or_this_very_build_gives_nothing() {
+        let dir = scratch("nothing");
+        let dirs = std::slice::from_ref(&dir);
+        assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
+        std::fs::write(dir.join("jiji"), "#!/bin/sh\necho 'jiji 0.4.0'\n").unwrap();
+        assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
+        let version = crate::host::update::CURRENT_VERSION;
+        executable(
+            &dir.join("jiji"),
+            &format!("#!/bin/sh\necho 'jiji {version}'\n"),
+        );
+        assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_jiji_that_hangs_is_found_without_a_version_inside_the_limit() {
+        let dir = scratch("hangs");
+        // Its own child keeps the output open after it is killed.
+        executable(&dir.join("jiji"), "#!/bin/sh\nsleep 5\necho 'jiji 0.4.0'\n");
+        let limit = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let found = find_other(std::slice::from_ref(&dir), None, limit);
+        assert!(started.elapsed() < limit + Duration::from_secs(1));
+        assert_eq!(found, other(&dir.join("jiji"), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

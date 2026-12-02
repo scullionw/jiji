@@ -12,6 +12,7 @@ use jiji_core::snapshot::SyncState;
 use super::Shell;
 use crate::app::{tab_titles, Section, ThemeMode, UPSTREAM_INTERVALS};
 use crate::host::license::{PERSONAL_CHECKOUT_URL, PERSONAL_PRICE, SOLO_CHECKOUT_URL, SOLO_PRICE};
+use crate::logic::palette::cli_notice;
 use crate::theme::{
     theme, theme_defs, Scheme, RADIUS_M, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS, TITLEBAR_H,
 };
@@ -911,6 +912,7 @@ impl Shell {
         if let Some(cli) = cli {
             machine = machine.child(menu_label("Command line", cx));
             if cli.installed {
+                let notice = cli_notice(&cli);
                 let path = cli.path.unwrap_or_default();
                 machine = machine.child(
                     h_flex()
@@ -932,6 +934,9 @@ impl Shell {
                             }),
                         )),
                 );
+                if let Some(notice) = notice {
+                    machine = machine.child(note(notice));
+                }
             } else if let Some(conflict) = cli.conflict {
                 machine = machine.child(note(format!("Another jiji occupies {conflict}.")));
             } else {
@@ -947,7 +952,7 @@ impl Shell {
                         )
                         .disabled(installing)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let task = this.app.update(cx, |m, cx| m.install_cli(cx));
+                            let task = this.app.update(cx, |m, cx| m.install_cli(false, cx));
                             this.run_cli(task, cx);
                         })),
                     ),

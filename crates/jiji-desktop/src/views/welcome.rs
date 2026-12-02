@@ -7,14 +7,15 @@ use gpui::{
 };
 
 use crate::app::{app, AppModel};
+use crate::logic::palette::cli_notice;
 use crate::theme::{
     theme, Theme, RADIUS_L, RADIUS_M, RADIUS_S, STATUSBAR_H, TEXT_L, TEXT_M, TEXT_S, TEXT_XL,
     TEXT_XS, TITLEBAR_H,
 };
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    btn, h_flex, icon, kbd, ring, scrollbar, tooltip, truncated, v_flex, IconName, NodeExt as _,
-    Tabbable as _, Tabular as _,
+    btn, h_flex, icon, kbd, ring, scrollbar, tooltip, truncated, v_flex, wrapped, IconName,
+    NodeExt as _, Tabbable as _, Tabular as _,
 };
 
 pub struct WelcomeView {
@@ -196,9 +197,10 @@ impl Render for WelcomeView {
         let recents = model.recent_repos.clone();
         let cli = &model.cli;
         // The one-time offer to install the terminal launcher. A foreign
-        // `jiji` on PATH means they already have a CLI by that name — no
-        // offer. After an install from this card, `just_installed` keeps
-        // it up as the confirmation of where the command landed.
+        // `jiji` where the launcher would go means installing would
+        // clobber it — no offer. After an install from this card,
+        // `just_installed` keeps it up as the confirmation of where the
+        // command landed.
         let cli_offer = cli.status.clone().filter(|status| {
             !cli.dismissed && status.conflict.is_none() && (!status.installed || cli.just_installed)
         });
@@ -445,26 +447,37 @@ impl Render for WelcomeView {
                     .children(children)
             };
             if status.installed {
-                card = card.child(badge(IconName::Check, t.ok)).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(title(
-                            h_flex()
-                                .gap(px(3.))
-                                .child("The")
-                                .child(code("jiji"))
-                                .child("command is ready")
-                                .into_any_element(),
-                        ))
-                        .child(body(vec![
-                            format!("Installed at {} — run", status.path.unwrap_or_default())
-                                .into_any_element(),
-                            code("jiji").into_any_element(),
-                            "inside any repository to open it here.".into_any_element(),
-                        ])),
-                );
+                // With another `jiji` about, the one a terminal runs may be
+                // that one: the command is installed, not surely ready.
+                let notice = cli_notice(&status);
+                let path = status.path.unwrap_or_default();
+                let (glyph, color, state) = match notice {
+                    Some(_) => (IconName::CircleAlert, t.warn, "command is installed"),
+                    None => (IconName::Check, t.ok, "command is ready"),
+                };
+                let text = v_flex().flex_1().min_w_0().gap(px(2.)).child(title(
+                    h_flex()
+                        .gap(px(3.))
+                        .child("The")
+                        .child(code("jiji"))
+                        .child(state)
+                        .into_any_element(),
+                ));
+                card = card.child(badge(glyph, color)).child(match notice {
+                    Some(notice) => text.child(
+                        div()
+                            .id("cli-notice")
+                            .debug_selector(|| "cli-notice".into())
+                            .text_size(px(TEXT_S))
+                            .text_color(t.text2)
+                            .child(wrapped(format!("Installed at {path}. {notice}"))),
+                    ),
+                    None => text.child(body(vec![
+                        format!("Installed at {path} — run").into_any_element(),
+                        code("jiji").into_any_element(),
+                        "inside any repository to open it here.".into_any_element(),
+                    ])),
+                });
             } else {
                 let dismiss_app = self.app.clone();
                 let install_app = self.app.clone();
@@ -505,7 +518,7 @@ impl Render for WelcomeView {
                                 .disabled(installing)
                                 .on_click(move |_, _, cx| {
                                     install_app.update(cx, |m, cx| {
-                                        let task = m.install_cli(cx);
+                                        let task = m.install_cli(false, cx);
                                         m.report(None, task, cx);
                                     })
                                 }),

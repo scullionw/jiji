@@ -25,6 +25,16 @@ This entry point runs the same CLI embedded in the app binary. Reinstall it
 after moving the app to a different path. App updates at the same path keep
 the CLI current. The standalone Cargo installation updates independently.
 
+Both can be installed at once. The shell runs the one whose folder comes
+first on `PATH`; `which -a jiji` lists them in that order. The Cargo one does
+not update with the app, so an old one there keeps running ahead of a newer
+app. With its launcher installed, the app looks for another `jiji` (in
+Cargo's `bin`, `~/.local/bin`, `~/bin` and its own `PATH`) and asks it for
+`--version`, nothing else. If one answers with another version, or does not
+answer, the app says where it is: once after installing the launcher, and
+under "Command line" in Settings. It cannot tell which of the two your shell
+runs first: an app opened from Finder does not have your shell's `PATH`.
+
 `jiji`, `jiji .`, and `jiji open PATH` open the desktop app on macOS. All other
 commands run headlessly. A command name takes precedence over a same-named
 directory; use `jiji open ./stacks` to open such a directory.

@@ -19,6 +19,9 @@
   works as `jj workspace add` does, a Git worktree included in a colocated
   repository, and opens the new workspace in a tab. In the graph, another
   workspace's working copy carries its name, as `review@`.
+- After installing the launcher, Jiji shows the path and version of any
+  other `jiji` it finds that may run instead. Check the order with
+  `which -a jiji`. The other installation stays where it is.
 
 ## 0.8.0 - 2026-12-10
 

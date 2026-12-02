@@ -68,6 +68,10 @@ command-line tools**), or build it without the desktop app:
 cargo install --path crates/jiji-cli --locked
 ```
 
+You can have both. The one whose folder comes first on your `PATH` runs,
+and `which -a jiji` lists them in that order. The Cargo one does not update
+with the app.
+
 ```bash
 jiji .                   # Open this repository in the app
 jiji stacks              # Published stacks; --all includes local work

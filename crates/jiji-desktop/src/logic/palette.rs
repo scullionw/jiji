@@ -11,6 +11,7 @@ use super::graph::RowDensity;
 use super::inspect::{action_availability, resolve_compare_from, summary_of, CompareMode};
 use super::merge::{can_merge, first_parent};
 use crate::app::{DiffLayout, Section, ThemeMode, UiIntent, WorkbenchMode, SECTIONS};
+use crate::host::cli::CliStatus;
 use crate::logic::text::short_id;
 use crate::store::RecentRepo;
 use crate::theme::Scheme;
@@ -136,6 +137,20 @@ pub struct CliState<'a> {
     pub upgrade_available: bool,
     pub path: Option<&'a str>,
     pub conflict: bool,
+}
+
+/// What is said about another `jiji` beside the installed launcher: where
+/// it is, which version, and that whichever comes first on the shell's
+/// PATH is the one that runs. The app does not see that PATH (one started
+/// from Finder has launchd's), so which one does is said with an "if".
+pub fn cli_notice(status: &CliStatus) -> Option<String> {
+    let other = status.other.as_ref()?;
+    let version = other.version.as_deref().unwrap_or("version unknown");
+    Some(format!(
+        "Another jiji ({version}) is at {}. If its folder comes first on your PATH, that one \
+         runs: which -a jiji shows the order.",
+        other.path
+    ))
 }
 
 pub struct OpenTab {
@@ -849,7 +864,8 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     // The terminal launcher. The install row mirrors the welcome card's
     // offer (and stays visible there even after a "not now"); once a repo
     // is open it goes query-only, like removal always is. A foreign `jiji`
-    // on PATH suppresses both — installing would clobber it.
+    // where the launcher would go suppresses both — installing would
+    // clobber it.
     if let Some(cli) = &ctx.cli {
         if (!cli.installed || cli.upgrade_available) && !cli.conflict {
             items.push(
@@ -1762,6 +1778,34 @@ mod tests {
             .find(|item| item.id == "cli.install")
             .unwrap();
         assert_eq!(row.title, "Update jiji command-line tools");
+    }
+
+    #[test]
+    fn another_jiji_beside_the_launcher_is_named_with_its_version() {
+        use crate::host::cli::OtherJiji;
+        let installed = CliStatus {
+            installed: true,
+            path: Some("/usr/local/bin/jiji".into()),
+            ..CliStatus::default()
+        };
+        assert_eq!(cli_notice(&installed), None);
+        let other = |version: Option<&str>| CliStatus {
+            other: Some(OtherJiji {
+                path: "/Users/kim/.cargo/bin/jiji".into(),
+                version: version.map(str::to_owned),
+            }),
+            ..installed.clone()
+        };
+        assert_eq!(
+            cli_notice(&other(Some("0.4.0"))).as_deref(),
+            Some(
+                "Another jiji (0.4.0) is at /Users/kim/.cargo/bin/jiji. If its folder comes \
+                 first on your PATH, that one runs: which -a jiji shows the order."
+            )
+        );
+        assert!(cli_notice(&other(None))
+            .unwrap()
+            .starts_with("Another jiji (version unknown) is at /Users/kim/.cargo/bin/jiji."));
     }
 
     #[test]

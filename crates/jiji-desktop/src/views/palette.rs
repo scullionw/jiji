@@ -228,7 +228,7 @@ impl Palette {
                 }
                 PaletteAction::InstallCli => {
                     let path = model.repo_path();
-                    let task = model.install_cli(cx);
+                    let task = model.install_cli(true, cx);
                     model.report(path, task, cx);
                 }
                 PaletteAction::UninstallCli => {

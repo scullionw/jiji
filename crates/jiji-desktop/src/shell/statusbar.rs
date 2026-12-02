@@ -8,6 +8,7 @@ use super::Shell;
 use crate::app::Section;
 use crate::logic::autoland::{self, ChipTone};
 use crate::logic::inspect::Tone;
+use crate::logic::palette::cli_notice;
 use crate::logic::text::{abbreviate_hashes, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, STATUSBAR_H, TEXT_XS};
 use crate::ui::{dot, h_flex, icon, tooltip, IconName, NodeExt as _, Tabbable as _, Tabular as _};
@@ -160,6 +161,36 @@ impl Shell {
                 line = line.child(undo);
             }
             bar = bar.child(line);
+        } else if let Some(notice) = model
+            .cli
+            .status
+            .as_ref()
+            .filter(|_| model.cli.notice)
+            .and_then(|status| Some((status.path.clone()?, cli_notice(status)?)))
+            .map(|(path, notice)| format!("Installed at {path}. {notice}"))
+        {
+            // The palette installed the launcher and closed; another
+            // `jiji` may be the one a terminal runs. Said once, until
+            // dismissed; the whole of it reads on hover.
+            let app = self.app.clone();
+            bar = bar
+                .child(dot(t.warn, 6.))
+                .child(
+                    div()
+                        .id("cli-notice")
+                        .debug_selector(|| "cli-notice".into())
+                        .status(notice.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text2)
+                        .tooltip(tooltip(notice.clone()))
+                        .child(notice),
+                )
+                .child(
+                    dismiss("cli-notice-dismiss", "Dismiss")
+                        .tooltip(tooltip("Dismiss"))
+                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.dismiss_cli_notice(cx))),
+                );
         } else if model.crashed {
             // The panic that ended the last session is in the log; the tabs
             // it had open are back.
