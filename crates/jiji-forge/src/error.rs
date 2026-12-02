@@ -9,6 +9,12 @@ pub enum ForgeError {
     NoToken,
     #[error("GitHub rejected the token: {0}")]
     AuthFailed(String),
+    /// A 403 that is neither a rate limit nor a refused endpoint: missing
+    /// scopes, SSO enforcement or an organization's policy. It gives
+    /// GitHub's reason rather than blame the token, and keeps a rejected
+    /// token's code, so whatever reads codes is unchanged.
+    #[error("GitHub refused the request: {0}")]
+    Forbidden(String),
     #[error("GitHub rate limit exceeded: {0}")]
     RateLimited(String),
     #[error("Not found on GitHub: {0}")]
@@ -21,6 +27,11 @@ pub enum ForgeError {
     /// setting goes on without the link.
     #[error("GitHub request failed: {0}")]
     NoStacks(String),
+    /// GitHub answered an asynchronous merge with "failed": it merged
+    /// nothing, and `reason` is its own message. Kept apart so a landing
+    /// can say what that means for a stack.
+    #[error("GitHub request failed: GitHub did not merge #{number}: {reason}")]
+    MergeFailed { number: u64, reason: String },
     #[error("Could not reach GitHub: {0}")]
     Network(String),
     #[error("Could not access the system keychain: {0}")]
@@ -38,10 +49,12 @@ impl ForgeError {
     pub fn code(&self) -> &'static str {
         match self {
             ForgeError::NoToken => "no_token",
-            ForgeError::AuthFailed(_) => "auth_failed",
+            ForgeError::AuthFailed(_) | ForgeError::Forbidden(_) => "auth_failed",
             ForgeError::RateLimited(_) => "rate_limited",
             ForgeError::NotFound(_) => "not_found",
-            ForgeError::Api(_) | ForgeError::NoStacks(_) => "api_failed",
+            ForgeError::Api(_) | ForgeError::NoStacks(_) | ForgeError::MergeFailed { .. } => {
+                "api_failed"
+            }
             ForgeError::Network(_) => "network_failed",
             ForgeError::Keychain(_) => "keychain_failed",
             ForgeError::Plan(_) => "plan_failed",

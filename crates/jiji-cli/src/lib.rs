@@ -262,6 +262,8 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             let mut text = String::new();
             if let Some(outcome) = &outcome {
                 text.push_str(&output::land_outcome(outcome));
+            } else {
+                text.push_str(&output::land_waiting(&plan));
             }
             let exit = outcome
                 .as_ref()

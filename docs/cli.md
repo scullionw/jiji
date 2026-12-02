@@ -936,7 +936,9 @@ stops after dissolving the stack, the failed step says so: the PRs are a
 plain chain until a publish with `--stack` goes through. GitHub does not let
 a PR that is queued to merge leave its stack; a dissolve that leaves one
 behind stops the publish there.
-`stacks` and `status` show "GitHub stack N".
+`stacks` and `status` show "GitHub stack N". When only part of the chain is
+linked ("GitHub stack N (4 of 5 PRs linked)"), `status` marks each PR that is
+not in it.
 
 Landing a GitHub stack differs in what GitHub allows:
 
@@ -988,8 +990,10 @@ Landing a GitHub stack differs in what GitHub allows:
   keeps the landed branch while that PR is based on it, and says to
   dissolve the stack: `publish --no-stack` points the PR at trunk, and the
   next `land` merges it.
-- There is no auto-merge on stacked PRs. A PR still waiting on checks or a
-  review is reported as waiting (exit 3 for `land`); `watch` sits through it.
+- Jiji merges a GitHub stack itself and does not hand it to auto-merge. A
+  PR still waiting on checks or a review is reported as waiting: `land`
+  exits 3 and says to land again when it settles, and `watch` waits and
+  merges it.
 - `--bypass` merges the bottom PR alone. GitHub allows a bypass there only.
 - On a trunk protected by a merge queue, the PRs are added to the queue
   through the same endpoint and GitHub lands them from there. An answer of

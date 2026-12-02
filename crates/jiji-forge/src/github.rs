@@ -920,8 +920,8 @@ fn classify_http_failure(status: StatusCode, body: &str) -> ForgeError {
         // merge stacked pull requests. That is not about the token.
         403 if message.contains("not supported") => ForgeError::Api(message),
         // Missing scopes, SSO enforcement, or org policy — an access
-        // problem, not a missing resource.
-        403 => ForgeError::AuthFailed(message),
+        // problem, not a missing resource, and not always the token.
+        403 => ForgeError::Forbidden(message),
         404 => ForgeError::NotFound(message),
         _ => ForgeError::Api(format!("HTTP {}: {message}", status.as_u16())),
     }
@@ -1095,10 +1095,10 @@ fn async_merge_outcome(answer: &Value, number: u64) -> Result<Option<AsyncMerge>
             }),
         Some("enqueued") => Ok(Some(AsyncMerge::Enqueued)),
         Some("pending") => Ok(None),
-        Some("failed") => Err(ForgeError::Api(format!(
-            "GitHub did not merge #{number}: {}",
-            message()
-        ))),
+        Some("failed") => Err(ForgeError::MergeFailed {
+            number,
+            reason: message(),
+        }),
         other => Err(ForgeError::Api(format!(
             "unexpected merge status {other:?} for #{number}"
         ))),
@@ -1115,7 +1115,10 @@ mod tests {
         let unauthorized =
             classify_http_failure(StatusCode::UNAUTHORIZED, r#"{"message":"Bad credentials"}"#);
         assert_eq!(unauthorized.code(), "auth_failed");
-        assert!(unauthorized.to_string().contains("Bad credentials"));
+        assert_eq!(
+            unauthorized.to_string(),
+            "GitHub rejected the token: Bad credentials"
+        );
 
         let limited = classify_http_failure(
             StatusCode::FORBIDDEN,
@@ -1123,11 +1126,17 @@ mod tests {
         );
         assert_eq!(limited.code(), "rate_limited");
 
+        // Any other 403 is GitHub refusing the request, for the reason it
+        // gives. The code stays the one a rejected token has.
         let forbidden = classify_http_failure(
             StatusCode::FORBIDDEN,
             r#"{"message":"Resource not accessible by personal access token"}"#,
         );
         assert_eq!(forbidden.code(), "auth_failed");
+        assert_eq!(
+            forbidden.to_string(),
+            "GitHub refused the request: Resource not accessible by personal access token"
+        );
 
         // The plain merge endpoint, asked to merge a stacked pull request.
         // Nothing is wrong with the token, and the text must not say so.
@@ -1150,6 +1159,21 @@ mod tests {
             classify_http_failure(StatusCode::BAD_GATEWAY, "oops").code(),
             "api_failed"
         );
+    }
+
+    #[test]
+    fn a_failed_merge_answer_keeps_githubs_reason() {
+        let answer = json!({
+            "status": "failed",
+            "details": { "message": "Repository rule violations found" },
+        });
+        match async_merge_outcome(&answer, 7) {
+            Err(ForgeError::MergeFailed { number, reason }) => {
+                assert_eq!(number, 7);
+                assert_eq!(reason, "Repository rule violations found");
+            }
+            other => panic!("expected a failed merge, got {other:?}"),
+        }
     }
 
     #[test]

@@ -405,6 +405,112 @@ fn status_and_stacks_name_someone_elses_pull_requests_on_the_stack() {
     assert!(!plain.contains("someone else"), "{plain}");
 }
 
+/// On a chain that is only partly a GitHub stack, `status` marks the pull
+/// requests outside it. An all-plain chain and a fully linked one read as
+/// before.
+#[test]
+fn status_marks_the_pull_requests_outside_a_partly_linked_github_stack() {
+    let f = fixture();
+    // The fixture's chain, #753 to #757, with those from `from` up linked
+    // as GitHub stack 90.
+    let detail = |from: u64| {
+        let mut report = f.prs.report.clone();
+        for pr in report.prs.iter_mut().filter(|pr| pr.number >= from) {
+            pr.stack = Some(StackSeat {
+                number: 90,
+                position: (pr.number - from + 1) as u32,
+                size: (757 - from + 1) as u32,
+                base: "develop".into(),
+            });
+        }
+        let stacks = discover_stacks(&f.snapshot, Some(&RepoPrState::new(report, "org")));
+        output::stack_detail(&select_stack(&stacks, Some("ws/tu3-emission")).unwrap())
+    };
+
+    // #753 is a plain pull request under the four GitHub has as a stack.
+    let mixed = detail(754);
+    assert!(
+        mixed.contains(" · GitHub stack 90 (4 of 5 PRs linked)\n"),
+        "{mixed}"
+    );
+    assert!(
+        mixed.contains("     ws/tu1 · 1 change · not in GitHub stack 90\n"),
+        "{mixed}"
+    );
+    assert_eq!(mixed.matches("not in GitHub stack").count(), 1, "{mixed}");
+
+    // Over two GitHub stacks, the header names the lower one, and the
+    // rows in the other say which they are in.
+    let mut report = f.prs.report.clone();
+    report.prs[0].stack = Some(StackSeat {
+        number: 95,
+        position: 1,
+        size: 1,
+        base: "develop".into(),
+    });
+    for pr in report.prs.iter_mut().skip(1) {
+        pr.stack = Some(StackSeat {
+            number: 90,
+            position: (pr.number - 753) as u32,
+            size: 4,
+            base: "develop".into(),
+        });
+    }
+    let stacks = discover_stacks(&f.snapshot, Some(&RepoPrState::new(report, "org")));
+    let split = output::stack_detail(&select_stack(&stacks, Some("ws/tu3-emission")).unwrap());
+    assert!(
+        split.contains(" · GitHub stack 95 (1 of 5 PRs linked)\n"),
+        "{split}"
+    );
+    assert!(
+        split.contains("     ws/tu2 · 1 change · in GitHub stack 90\n"),
+        "{split}"
+    );
+    assert!(!split.contains("not in GitHub stack"), "{split}");
+
+    // All plain, or all five linked: no row is marked, and a linked
+    // chain differs only by its header.
+    let plain = detail(758);
+    assert!(!plain.contains("GitHub stack"), "{plain}");
+    let linked = detail(753);
+    assert_eq!(linked.replacen(" · GitHub stack 90\n", "\n", 1), plain);
+}
+
+/// A `land` that only waits says to land again, or to let `watch` wait.
+/// One with something to fix, or with nothing in its way, does not. The
+/// plan itself says what Jiji does, which is true for `watch` too.
+#[test]
+fn land_says_to_land_again_only_when_it_only_waits() {
+    let blocker = |message: &str, wait: bool| LandBlocker {
+        message: message.into(),
+        wait,
+        fetch: false,
+    };
+    let mut plan = LandPlan {
+        head_bookmark: "upper".into(),
+        remote: "origin".into(),
+        base_branch: "main".into(),
+        options: LandOptions::default(),
+        segments: vec![],
+        actions: vec![],
+        blockers: vec![blocker(
+            "#7's checks are still running \u{2014} Jiji merges a GitHub stack itself when it \
+             settles",
+            true,
+        )],
+        warnings: vec![],
+    };
+    assert_eq!(
+        output::land_waiting(&plan),
+        "  Land again when this settles, or use `jiji watch` to wait and land.\n"
+    );
+    plan.blockers
+        .push(blocker("changes were requested on #8", false));
+    assert_eq!(output::land_waiting(&plan), "");
+    plan.blockers.clear();
+    assert_eq!(output::land_waiting(&plan), "");
+}
+
 /// The steps a plan takes for someone else's pull request are told by
 /// number and author, and a ship tells what it does to each pull request.
 #[test]

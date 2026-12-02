@@ -1976,6 +1976,22 @@ mod tests {
             })
             .count();
         assert!(quiet_waits >= 13, "{quiet_waits}");
+        // Each look says what the job does about it, and none tells
+        // anyone to land again: that is this job's work.
+        let told: Vec<&String> = log
+            .iter()
+            .filter_map(|s| match &s.phase {
+                AutoLandPhase::Waiting { reasons, .. } => Some(reasons),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(told.iter().all(|r| !r.contains("land again")), "{told:?}");
+        assert!(
+            told.iter()
+                .any(|r| r.contains("Jiji merges a GitHub stack itself")),
+            "{told:?}"
+        );
     }
 
     #[test]

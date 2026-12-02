@@ -55,8 +55,9 @@
 //! every pull request that is ready from the bottom up in one go, and
 //! GitHub rebases and pushes what is left. The reconcile is the same one:
 //! its rebase and push find nothing to do when GitHub got there first.
-//! GitHub offers no auto-merge on stacked pull requests, so waits are
-//! reported as waits and [`crate::autoland`] is what sits through them.
+//! Jiji merges a stack like that itself and never hands it to GitHub's
+//! auto-merge, so waits are reported as waits and [`crate::autoland`] is
+//! what sits through them.
 //!
 //! Deliberately deferred: merge-queue supervision (enqueue is
 //! fire-and-report), and stack-comment fossilization during land (the
@@ -1817,8 +1818,8 @@ pub fn plan_land(
         // auto-merge once the reconcile has rebased and retargeted it —
         // GitHub then lands it as its fresh checks pass. Asked against
         // fresh land state so a repo without auto-merge, a queue-protected
-        // trunk, a draft, or a pull request in a GitHub stack (which has
-        // no auto-merge) skips the hand-off; a failed lookup just means no
+        // trunk, a draft, or a pull request in a GitHub stack (which Jiji
+        // merges itself) skips the hand-off; a failed lookup just means no
         // chain, never a failed plan.
         let chain_method = match (&candidate, options.bypass) {
             (Some((_, pr, None)), false) => forge
@@ -2224,11 +2225,12 @@ pub fn plan_land(
                         &mut blockers,
                     ));
                 }
+                // `land` and `watch` both show this: `watch` sits through
+                // the wait, and `land` itself says to land again.
                 Readiness::WaitingOnAutomatable(waits) if land.stack.is_some() => {
                     blockers.extend(waits.iter().map(|wait| {
                         LandBlocker::transient(format!(
-                            "{wait} — GitHub has no auto-merge for stacked pull \
-                             requests, so land again when it settles"
+                            "{wait} — Jiji merges a GitHub stack itself when it settles"
                         ))
                     }));
                 }
@@ -2261,7 +2263,7 @@ pub fn plan_land(
                         blockers.extend(waits.iter().map(|wait| {
                             LandBlocker::transient(format!(
                                 "{wait} — this repository has auto-merge disabled, \
-                                 so land again when it settles"
+                                 so Jiji merges it itself when it settles"
                             ))
                         }));
                     }
@@ -2801,7 +2803,7 @@ fn reconcile_actions(
     // lands it as its rebased checks pass. Last on purpose: a refused
     // hand-off must not skip the cleanup above. Skipped for drafts; the
     // run that lands them promotes them deliberately. Skipped in a GitHub
-    // stack, which has no auto-merge.
+    // stack, which Jiji merges itself.
     if let (Some(method), Some(next), false) = (chain_method, next, next_stacked) {
         let pr = next.pr.as_ref().expect("next was selected for having a PR");
         // Not for a draft, and not for a segment that carries a conflict
@@ -3397,6 +3399,17 @@ fn run_land_step(
                                     ));
                                 }
                             }
+                            // GitHub declined the request, and with it every
+                            // pull request below the one asked for.
+                            if let ForgeError::MergeFailed { reason, .. } = &err {
+                                if !with.is_empty() {
+                                    return Err(format!(
+                                        "GitHub did not merge {together}. Nothing was merged: \
+                                         a GitHub stack merges all or none. GitHub's reason: \
+                                         {reason}"
+                                    ));
+                                }
+                            }
                             Err(err.to_string())
                         }
                     }
@@ -3533,7 +3546,7 @@ fn run_land_step(
             }
             if land.stack.is_some() {
                 return Ok(format!(
-                    "#{number} is in a GitHub stack, which has no auto-merge — run \
+                    "#{number} is in a GitHub stack now, which Jiji merges itself — run \
                      Land again when its checks pass"
                 ));
             }
@@ -4532,8 +4545,12 @@ mod tests {
                 method.rest_name(),
                 if bypass { ":bypass" } else { "" }
             ));
+            // As GitHub declines a stacked merge: "failed", with its reason.
             if self.merge_fails {
-                return Err(ForgeError::Api("GitHub did not merge: refused".into()));
+                return Err(ForgeError::MergeFailed {
+                    number,
+                    reason: "Required status check \"test\" is expected.".into(),
+                });
             }
             if self.answers_enqueued {
                 return Ok(AsyncMerge::Enqueued);
@@ -5924,6 +5941,12 @@ mod tests {
                 .any(|b| b.message.contains("checks are still running") && b.wait),
             "{:?}",
             plan.blockers
+        );
+        // It says what Jiji does, which is true for a job too.
+        assert_eq!(
+            plan.blockers[0].message,
+            "#1's checks are still running \u{2014} this repository has auto-merge disabled, \
+             so Jiji merges it itself when it settles"
         );
     }
 
@@ -7804,7 +7827,7 @@ mod tests {
                     change_ids: vec!["a2".into(), "a1".into()],
                     commits: vec!["ca2".into(), "ca1".into()],
                 },
-                // And no auto-merge coda: stacked pull requests have none.
+                // And no auto-merge coda: Jiji merges a stack itself.
             ]
         );
         assert_eq!(plan.segments[0].status, LandSegmentStatus::Landing);
@@ -7919,13 +7942,44 @@ mod tests {
         assert!(plan.actions.is_empty(), "{:?}", plan.actions);
         assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
         assert!(plan.blockers[0].wait);
-        assert!(
-            plan.blockers[0]
-                .message
-                .contains("GitHub has no auto-merge for stacked pull requests"),
-            "{}",
-            plan.blockers[0].message
+        // What Jiji does about it. Nothing here tells anyone to land
+        // again: `watch` sits through it, and `land` says so itself.
+        assert_eq!(
+            plan.blockers[0].message,
+            "#1's checks are still running \u{2014} Jiji merges a GitHub stack itself when \
+             it settles"
         );
+    }
+
+    #[test]
+    fn a_declined_stacked_merge_names_every_pull_request_and_says_nothing_merged() {
+        // GitHub answers the merge of #7, with #1 below it, with "failed".
+        // It merges a stack all or none, so neither merged.
+        let snap = stacked_snapshot();
+        let mut forge = stacked_forge();
+        forge.merge_fails = true;
+        let plan = plan_land(
+            &snap,
+            &stacked_prs(),
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        let vcs = StubVcs::new(post_fetch_snapshot());
+        let outcome = execute_land(&plan, &vcs, &forge).unwrap();
+        assert!(outcome.failed);
+        assert_eq!(
+            outcome.steps[0].detail.as_deref(),
+            Some(
+                "GitHub did not merge #1 and #7. Nothing was merged: a GitHub stack merges \
+                 all or none. GitHub's reason: Required status check \"test\" is expected."
+            )
+        );
+        // Nothing after the merge ran.
+        assert!(vcs.calls.borrow().is_empty(), "{:?}", vcs.calls.borrow());
     }
 
     #[test]
@@ -8304,8 +8358,8 @@ mod tests {
         assert_eq!(
             last.detail.as_deref(),
             Some(
-                "#7 is in a GitHub stack, which has no auto-merge \u{2014} run Land again when \
-                 its checks pass"
+                "#7 is in a GitHub stack now, which Jiji merges itself \u{2014} run Land again \
+                 when its checks pass"
             )
         );
     }

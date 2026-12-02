@@ -22,6 +22,11 @@
 - After installing the launcher, Jiji shows the path and version of any
   other `jiji` it finds that may run instead. Check the order with
   `which -a jiji`. The other installation stays where it is.
+- While GitHub checks run, `jiji watch` explains when it will merge the
+  pull request. `jiji land` tells you when to retry. `jiji status` marks
+  pull requests outside a partly linked GitHub stack.
+- When GitHub refuses a request or a stacked merge, Jiji shows its reason.
+  For a declined merge it lists the pull requests that stayed open.
 
 ## 0.8.0 - 2026-12-10
 

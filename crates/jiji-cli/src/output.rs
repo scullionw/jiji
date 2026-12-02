@@ -156,19 +156,32 @@ pub fn stack_detail(stack: &PublishStack) -> String {
             .unwrap_or_default(),
         clean(&stack.base)
     );
+    // A chain only partly linked marks the pull requests outside the
+    // GitHub stack its header names.
+    let partly = stack
+        .github_stack
+        .filter(|linked| linked.linked < stack.pr_count);
     for (index, segment) in stack.segments.iter().enumerate() {
         let title = segment
             .pr
             .as_ref()
             .map(pr_row)
             .unwrap_or_else(|| format!("{}  [unpublished]\n", clean(&segment.title)));
+        let outside = match (partly, segment.pr.as_ref().map(|pr| &pr.stack)) {
+            (Some(linked), Some(None)) => format!(" · not in GitHub stack {}", linked.number),
+            (Some(linked), Some(Some(seat))) if seat.number != linked.number => {
+                format!(" · in GitHub stack {}", seat.number)
+            }
+            _ => String::new(),
+        };
         text.push_str(&format!(
-            "  │\n  {}. {}     {} · {} change{}\n",
+            "  │\n  {}. {}     {} · {} change{}{}\n",
             index + 1,
             title,
             clean(segment.bookmark.as_deref().unwrap_or("new branch")),
             segment.changes.len(),
-            if segment.changes.len() == 1 { "" } else { "s" }
+            if segment.changes.len() == 1 { "" } else { "s" },
+            outside
         ));
         if let Some(pr) = &segment.pr {
             text.push_str(&format!("     {}\n", clean(&pr.url)));
@@ -281,6 +294,16 @@ pub fn land_plan(plan: &LandPlan) -> String {
         plan.blockers.iter().map(|b| b.message.clone()),
         &plan.warnings,
     )
+}
+
+/// What `land` adds to a plan that only waits: the waits clear by
+/// themselves, and the next `land` or a `watch` takes it from there.
+/// (`watch --dry-run` shows the same plan, and says none of this.)
+pub fn land_waiting(plan: &LandPlan) -> String {
+    if plan.blockers.is_empty() || plan.blockers.iter().any(|b| !b.wait) {
+        return String::new();
+    }
+    "  Land again when this settles, or use `jiji watch` to wait and land.\n".to_owned()
 }
 pub fn submit_plan(plan: &SubmitPlan) -> String {
     plan_text(
