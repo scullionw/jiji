@@ -8093,6 +8093,344 @@ mod tests {
         );
     }
 
+    /// #1 (auth) is a plain pull request on main. #7 (profile) sits on it
+    /// here, and on GitHub it is the whole of stack 90 (1 of 1), based on
+    /// main.
+    fn mixed_prs() -> RepoPrState {
+        pr_state(
+            vec![
+                open_pr(1, "auth", "main"),
+                PrSummary {
+                    stack: seat(1, 1),
+                    head_commit: "cb1feedface".into(),
+                    ..open_pr(7, "profile", "main")
+                },
+            ],
+            false,
+        )
+    }
+
+    fn mixed_forge() -> StubLandForge {
+        let mut forge = StubLandForge::default();
+        forge.states.insert(1, ready_state());
+        forge.states.insert(
+            7,
+            PrLandState {
+                stack: seat(1, 1),
+                base_branch: "main".into(),
+                head_commit: "cb1feedface".into(),
+                ..ready_state()
+            },
+        );
+        forge
+    }
+
+    #[test]
+    fn a_plain_pull_request_under_a_github_stack_merges_plainly_and_arms_nothing() {
+        // #1 merges alone, through the plain endpoint. #7 above it is in
+        // a GitHub stack based on main: nothing is retargeted, nothing
+        // waits for GitHub to restack it, and it is not handed to
+        // auto-merge.
+        let snap = stacked_snapshot();
+        let forge = mixed_forge();
+        let plan = plan_land(
+            &snap,
+            &mixed_prs(),
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert!(matches!(
+            &plan.actions[0],
+            LandAction::MergePr { number: 1, with, stack: None, .. } if with.is_empty()
+        ));
+        assert!(
+            !plan.actions.iter().any(|a| matches!(
+                a,
+                LandAction::EnableAutoMerge { .. }
+                    | LandAction::RetargetPr { .. }
+                    | LandAction::AwaitRestack { .. }
+            )),
+            "{:?}",
+            plan.actions
+        );
+        forge.calls.borrow_mut().clear();
+        let vcs = StubVcs::new(post_fetch_snapshot());
+        let outcome = execute_land(&plan, &vcs, &forge).unwrap();
+        assert!(!outcome.failed, "{:?}", outcome.steps);
+        let calls = forge.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("merge"))
+                .collect::<Vec<_>>(),
+            ["merge:1:squash"]
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("auto_merge")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn reconciling_a_merge_under_a_github_stack_arms_no_auto_merge() {
+        // #1 merged on github.com; #7 above it is in a GitHub stack, its
+        // checks running. The reconcile rebases and pushes #7 and hands
+        // it to nothing.
+        let snap = stacked_snapshot();
+        let mut forge = StubLandForge::default();
+        forge.merged.insert("auth".into(), merged_pr(1, "auth"));
+        forge.states.insert(
+            7,
+            PrLandState {
+                stack: seat(1, 1),
+                base_branch: "main".into(),
+                head_commit: "cb1feedface".into(),
+                checks: ChecksRollup::Pending,
+                ..ready_state()
+            },
+        );
+        let prs = pr_state(
+            vec![PrSummary {
+                stack: seat(1, 1),
+                head_commit: "cb1feedface".into(),
+                ..open_pr(7, "profile", "main")
+            }],
+            false,
+        );
+        let plan = plan_land(
+            &snap,
+            &prs,
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(!plan.actions.is_empty());
+        assert!(
+            !plan.actions.iter().any(|a| matches!(
+                a,
+                LandAction::EnableAutoMerge { .. } | LandAction::RetargetPr { .. }
+            )),
+            "{:?}",
+            plan.actions
+        );
+        let vcs = StubVcs::new(post_fetch_snapshot());
+        let outcome = execute_land(&plan, &vcs, &forge).unwrap();
+        assert!(!outcome.failed, "{:?}", outcome.steps);
+        assert!(!forge
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("auto_merge")));
+
+        // The same when the list of pull requests was read before #7 was
+        // linked: the fresh look at #7 finds the stack.
+        let listed_before = pr_state(
+            vec![PrSummary {
+                head_commit: "cb1feedface".into(),
+                ..open_pr(7, "profile", "main")
+            }],
+            false,
+        );
+        let plan = plan_land(
+            &snap,
+            &listed_before,
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(
+            !plan
+                .actions
+                .iter()
+                .any(|a| matches!(a, LandAction::EnableAutoMerge { .. })),
+            "{:?}",
+            plan.actions
+        );
+    }
+
+    #[test]
+    fn a_pull_request_linked_into_a_github_stack_after_the_plan_is_not_armed() {
+        // Planned while #7 was a plain pull request: the hand-off is
+        // planned.
+        let mut forge = StubLandForge::default();
+        forge.states.insert(1, ready_state());
+        forge.states.insert(
+            7,
+            PrLandState {
+                base_branch: "auth".into(),
+                ..ready_state()
+            },
+        );
+        let plan = ready_plan(&forge);
+        assert!(plan
+            .actions
+            .iter()
+            .any(|a| matches!(a, LandAction::EnableAutoMerge { .. })));
+        // Run once #7 is linked into a GitHub stack, as its bottom: based
+        // on trunk, its checks running again, blocked meanwhile.
+        let mut later = StubLandForge::default();
+        later.states.insert(1, ready_state());
+        later.states.insert(
+            7,
+            PrLandState {
+                base_branch: "main".into(),
+                stack: seat(1, 1),
+                checks: ChecksRollup::Pending,
+                merge_state: MergeStateStatus::Blocked,
+                ..ready_state()
+            },
+        );
+        let vcs = StubVcs::new(post_fetch_snapshot());
+        let outcome = execute_land(&plan, &vcs, &later).unwrap();
+        assert!(!outcome.failed, "{:?}", outcome.steps);
+        assert!(!later
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("auto_merge")));
+        let last = outcome.steps.last().unwrap();
+        assert!(matches!(last.action, LandAction::EnableAutoMerge { .. }));
+        assert_eq!(
+            last.detail.as_deref(),
+            Some(
+                "#7 is in a GitHub stack, which has no auto-merge \u{2014} run Land again when \
+                 its checks pass"
+            )
+        );
+    }
+
+    #[test]
+    fn a_working_copy_above_a_github_stack_ends_on_trunk_once_the_stack_lands() {
+        // @ is a change of its own on "profile", in no pull request. The
+        // whole stack lands in one request.
+        let snap = snapshot(
+            vec![
+                node("w", "settings: draft", NodeKind::WorkingCopy, &["b1"], &[]),
+                node(
+                    "b1",
+                    "profile: avatars",
+                    NodeKind::Mutable,
+                    &["a2"],
+                    &["profile"],
+                ),
+                node(
+                    "a2",
+                    "auth: sessions",
+                    NodeKind::Mutable,
+                    &["a1"],
+                    &["auth"],
+                ),
+                node("a1", "auth: login flow", NodeKind::Mutable, &["m"], &[]),
+                node("m", "release", NodeKind::Immutable, &[], &["main"]),
+            ],
+            vec![
+                bookmark("main", "m", SyncState::Synced, true),
+                bookmark("auth", "a2", SyncState::Synced, false),
+                bookmark("profile", "b1", SyncState::Synced, false),
+            ],
+        );
+        let forge = stacked_forge();
+        let plan = plan_land(
+            &snap,
+            &stacked_prs(),
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert!(
+            plan.actions.contains(&LandAction::RebaseOntoTrunk {
+                root_change: "w".into(),
+                moves: 1,
+                off: vec!["cb1".into()],
+            }),
+            "{:?}",
+            plan.actions
+        );
+        // After the fetch: GitHub squashed #1, then #7, onto main.
+        let post = snapshot(
+            vec![
+                node("w", "settings: draft", NodeKind::WorkingCopy, &["b1"], &[]),
+                node(
+                    "b1",
+                    "profile: avatars",
+                    NodeKind::Mutable,
+                    &["a2"],
+                    &["profile"],
+                ),
+                node(
+                    "a2",
+                    "auth: sessions",
+                    NodeKind::Mutable,
+                    &["a1"],
+                    &["auth"],
+                ),
+                node("a1", "auth: login flow", NodeKind::Mutable, &["m"], &[]),
+                node(
+                    "s7",
+                    "profile (squash)",
+                    NodeKind::Immutable,
+                    &["s1"],
+                    &["main"],
+                ),
+                node("s1", "auth (squash)", NodeKind::Immutable, &["m"], &[]),
+                node("m", "release", NodeKind::Immutable, &[], &[]),
+            ],
+            vec![
+                bookmark("main", "s7", SyncState::Synced, true),
+                bookmark("auth", "a2", SyncState::Synced, false),
+                bookmark("profile", "b1", SyncState::Synced, false),
+            ],
+        );
+        let vcs = StubVcs::new(post);
+        let outcome = execute_land(&plan, &vcs, &forge).unwrap();
+        assert!(!outcome.failed, "{:?}", outcome.steps);
+        // Moved off the top of the stack before anything is abandoned.
+        assert_eq!(
+            vcs.calls.borrow().as_slice(),
+            [
+                "fetch:origin",
+                "rebase:w",
+                "delete:auth",
+                "push:auth:origin",
+                "delete:profile",
+                "push:profile:origin",
+                "abandon:cb1",
+                "abandon:ca2,ca1"
+            ]
+        );
+        assert_eq!(vcs.rebased_off.borrow().as_slice(), ["w@origin off cb1"]);
+        // @ is the same change, on the new trunk, and the stack is gone
+        // from under it.
+        let after = vcs.snapshot().unwrap();
+        assert_eq!(after.working_copy, "w");
+        let ids: Vec<&str> = after.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["w", "s7", "s1", "m"]);
+        assert_eq!(
+            after.nodes[0].parents,
+            ["s7"],
+            "on trunk, not on what was below the stack"
+        );
+        assert_eq!(
+            after.nodes[0].commit_id, "cw",
+            "and not rewritten by the abandon"
+        );
+    }
+
     // ---- Round 2: what the first reviews found ----
 
     #[test]

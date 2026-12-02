@@ -1877,6 +1877,108 @@ mod tests {
     }
 
     #[test]
+    fn lands_a_plain_pr_then_waits_out_the_github_stack_above_it() {
+        // #1 is a plain pull request; #7 above it is the whole of GitHub
+        // stack 90. Round 1 merges #1. #7's checks then run for thirteen
+        // looks, more than the ten failed rounds a job allows: each look
+        // is a quiet wait, with no auto-merge, until #7 lands through the
+        // stacked endpoint.
+        let seat = || {
+            Some(crate::pr::StackSeat {
+                number: 90,
+                position: 1,
+                size: 1,
+                base: "main".into(),
+            })
+        };
+        let mut land_states = HashMap::new();
+        land_states.insert(1, ready_state());
+        land_states.insert(
+            7,
+            PrLandState {
+                stack: seat(),
+                ..ready_state()
+            },
+        );
+        let sim = Sim::new(World {
+            snapshot: two_stack(),
+            prs: vec![
+                open_pr(1, "auth", "main"),
+                PrSummary {
+                    stack: seat(),
+                    ..open_pr(7, "profile", "main")
+                },
+            ],
+            land_states,
+            merged: HashMap::new(),
+            prs_fail: false,
+            merge_fails: false,
+            landings: HashMap::new(),
+            after_fetch: None,
+            fetch_fails: 0,
+        });
+        // Round 1 rebased and pushed #7: its required check runs again,
+        // and GitHub reports it blocked meanwhile.
+        sim.at_poll(1, move |world| {
+            world.snapshot = after_first_land();
+            world.prs = vec![PrSummary {
+                stack: seat(),
+                checks: ChecksRollup::Pending,
+                ..open_pr(7, "profile", "main")
+            }];
+            world.land_states.insert(
+                7,
+                PrLandState {
+                    stack: seat(),
+                    checks: ChecksRollup::Pending,
+                    merge_state: crate::land::MergeStateStatus::Blocked,
+                    ..ready_state()
+                },
+            );
+        });
+        // Thirteen looks later, more than the budget of ten, it passes.
+        sim.at_poll(14, move |world| {
+            world.land_states.insert(
+                7,
+                PrLandState {
+                    stack: seat(),
+                    ..ready_state()
+                },
+            );
+        });
+        let (state, log) = run(&sim, "profile", &test_config(), &StopSignal::new());
+        assert_eq!(state.phase, AutoLandPhase::Done, "{:?}", state.phase);
+        assert_eq!(state.rounds, 2);
+        assert_eq!(
+            state.merged.iter().map(|m| m.number).collect::<Vec<_>>(),
+            vec![1, 7]
+        );
+        let calls = sim.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.starts_with("merge"))
+                .collect::<Vec<_>>(),
+            ["merge:1:squash", "merge_stacked:7:squash"]
+        );
+        assert!(
+            !calls.iter().any(|c| c.starts_with("auto_merge")),
+            "{calls:?}"
+        );
+        let quiet_waits = log
+            .iter()
+            .filter(|s| {
+                matches!(
+                    &s.phase,
+                    AutoLandPhase::Waiting { attention: false, reasons }
+                        if reasons.iter().any(|r| r.contains("checks are still running"))
+                )
+            })
+            .count();
+        assert!(quiet_waits >= 13, "{quiet_waits}");
+    }
+
+    #[test]
     fn parks_after_the_error_budget() {
         let sim = Sim::new(World {
             snapshot: single_stack(),

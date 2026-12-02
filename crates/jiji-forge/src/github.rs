@@ -1129,6 +1129,19 @@ mod tests {
         );
         assert_eq!(forbidden.code(), "auth_failed");
 
+        // The plain merge endpoint, asked to merge a stacked pull request.
+        // Nothing is wrong with the token, and the text must not say so.
+        let refused = "Merging stacked PRs via this endpoint is not supported. Use the \
+                       asynchronous merge endpoint instead.";
+        let unsupported = classify_http_failure(
+            StatusCode::FORBIDDEN,
+            &json!({ "message": refused }).to_string(),
+        );
+        assert_eq!(unsupported.code(), "api_failed");
+        let shown = unsupported.to_string();
+        assert!(shown.contains(refused), "{shown}");
+        assert!(!shown.to_lowercase().contains("token"), "{shown}");
+
         assert_eq!(
             classify_http_failure(StatusCode::NOT_FOUND, r#"{"message":"Not Found"}"#).code(),
             "not_found"
