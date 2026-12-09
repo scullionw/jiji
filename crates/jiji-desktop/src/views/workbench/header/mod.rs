@@ -847,8 +847,15 @@ impl WorkbenchView {
                 Some((moving.into_iter().collect(), one(picked())))
             }
             Tray::Merge => {
-                let mut parents: Vec<String> = chosen(header.dest.as_deref(), &header.parents)
-                    .into_iter()
+                // The first parent too, where it is not the selected row:
+                // a working copy that stands for its parent.
+                let mut parents: Vec<String> = header
+                    .merge
+                    .first
+                    .iter()
+                    .filter(|first| **first != node.id)
+                    .map(String::as_str)
+                    .chain(chosen(header.dest.as_deref(), &header.parents))
                     .map(str::to_owned)
                     .collect();
                 parents.extend(header.dest_hover.clone().filter(|id| !parents.contains(id)));

@@ -9,7 +9,7 @@ use jiji_forge::AutoLandStatus;
 use super::autoland::{is_interrupted, resume_blocker};
 use super::graph::RowDensity;
 use super::inspect::{action_availability, resolve_compare_from, summary_of, CompareMode};
-use super::merge::can_merge;
+use super::merge::{can_merge, first_parent};
 use crate::app::{DiffLayout, Section, ThemeMode, UiIntent, WorkbenchMode, SECTIONS};
 use crate::logic::text::short_id;
 use crate::store::RecentRepo;
@@ -257,7 +257,12 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     IconName::GitMerge,
                     intent(UiIntent::Merge),
                 )
-                .hint(format!("on {at}"))
+                // The first parent, as the tray takes it.
+                .hint({
+                    let first = first_parent(snapshot, selected);
+                    let id4 = short_id(&first.id, 4);
+                    format!("on {id4} \u{201c}{}\u{201d}", title_of(first))
+                })
                 .keywords("merge parents jj new update branch trunk"),
             );
         }
@@ -1390,6 +1395,18 @@ mod tests {
         let items = listed(&context(Some(&snapshot), Some(&stale)), "");
         assert!(!has(&items, "change.merge"));
         assert!(has(&items, "change.new"));
+
+        // An empty working copy stands for its parent, and the item says
+        // which change the merge starts on.
+        let mut snapshot = snapshot;
+        snapshot.working_copy = "wxyz".into();
+        snapshot.working_copy_stands_for = Some("mnop".into());
+        let ctx = context(Some(&snapshot), Some(&snapshot.nodes[0]));
+        let merge = palette_results(&ctx, "")
+            .into_iter()
+            .find(|item| item.id == "change.merge")
+            .unwrap();
+        assert_eq!(merge.hint.as_deref(), Some("on mnop \u{201c}change mnop\u{201d}"));
     }
 
     #[test]

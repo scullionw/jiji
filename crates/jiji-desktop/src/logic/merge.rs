@@ -30,6 +30,44 @@ pub fn can_merge(node: &GraphNode) -> bool {
 /// copy jj would abandon on leaving it (as a parent it would put a
 /// nameless empty commit into the branch), and rows that stand for a
 /// rewritten commit.
+/// The first parent of a merge started on the selected change: that
+/// change, with one exception. A working copy that is empty and
+/// undescribed is abandoned by jj on leaving it; as a parent it would put
+/// a nameless empty commit into the branch, the branch's bookmark (on its
+/// parent) would not be on offer, and the push would be refused. The
+/// snapshot says which change such a working copy stands for, by jj's own
+/// rule and against the whole repository, and the merge starts there.
+pub fn first_parent<'a>(snapshot: &'a RepoSnapshot, selected: &'a GraphNode) -> &'a GraphNode {
+    snapshot
+        .working_copy_stands_for
+        .as_deref()
+        .filter(|_| selected.id == snapshot.working_copy)
+        .and_then(|parent| find_node(snapshot, parent))
+        .unwrap_or(selected)
+}
+
+/// What the tray's title says of a first parent that is not the selected
+/// change but the one it stood for, as the repository now is: the working
+/// copy may have taken edits since, or another change may be the working
+/// copy. Nothing where the selected change is not a child of the first
+/// parent, which is every tray that took the selected change itself.
+pub fn stood_in_note(
+    snapshot: &RepoSnapshot,
+    first: &GraphNode,
+    selected: &GraphNode,
+) -> Option<&'static str> {
+    if !selected.parents.contains(&first.id) {
+        return None;
+    }
+    Some(if selected.id != snapshot.working_copy {
+        "the parent of the selected change"
+    } else if snapshot.working_copy_stands_for.as_deref() == Some(first.id.as_str()) {
+        "the parent of your empty working copy"
+    } else {
+        "the parent of your working copy"
+    })
+}
+
 pub fn merge_candidates<'a>(snapshot: &'a RepoSnapshot, first: &str) -> Vec<&'a GraphNode> {
     let disposable = snapshot
         .working_copy_stands_for
@@ -278,9 +316,16 @@ pub fn related_parents(
 /// The line for work in progress that the merge leaves behind: a working
 /// copy that is neither disposable nor one of the parents stays in its
 /// own change, and its edits leave the files on disk.
+///
+/// The snapshot names a disposable working copy only where it has one
+/// parent to stand for. An empty, undescribed one it does not name (on
+/// the root, or a merge itself) may be abandoned all the same, and holds
+/// no edits either way: nothing is said of it.
 pub fn left_behind(snapshot: &RepoSnapshot, parents: &[&str]) -> Option<String> {
     let working_copy = find_node(snapshot, &snapshot.working_copy)?;
+    let holds_nothing = working_copy.is_empty && working_copy.description.trim().is_empty();
     let stays = snapshot.working_copy_stands_for.is_none()
+        && !holds_nothing
         && !parents.contains(&working_copy.id.as_str());
     stays.then(|| {
         format!(
@@ -754,6 +799,57 @@ mod tests {
         // It is disposable: jj abandons it, there is nothing to leave.
         snapshot.working_copy_stands_for = Some("tip".into());
         assert_eq!(line(&snapshot, &["tip", "trunk"]), None);
+        // Empty and undescribed where the snapshot names no change it
+        // stands for (it sits on the root, or is a merge): it holds no
+        // edits, and jj may abandon it. Nothing is said.
+        snapshot.working_copy_stands_for = None;
+        snapshot.nodes[0].is_empty = true;
+        snapshot.nodes[0].description = String::new();
+        assert_eq!(line(&snapshot, &["tip", "trunk"]), None);
+        // Described, it is a change that stays.
+        snapshot.nodes[0].description = "wip".into();
+        assert!(line(&snapshot, &["tip", "trunk"]).is_some());
+    }
+
+    #[test]
+    fn a_disposable_working_copy_stands_for_its_parent_as_the_first_parent() {
+        let mut snapshot = repo();
+        let first = |snapshot: &RepoSnapshot, selected: &str| {
+            first_parent(snapshot, at(snapshot, selected)).id.clone()
+        };
+        // Work in progress is a change like any other.
+        assert_eq!(first(&snapshot, "wc"), "wc");
+        assert_eq!(first(&snapshot, "tip"), "tip");
+        assert_eq!(
+            stood_in_note(&snapshot, at(&snapshot, "tip"), at(&snapshot, "wc")),
+            Some("the parent of your working copy")
+        );
+
+        // Empty and undescribed, by jj's rule: the merge starts from the
+        // change it stands for, and only when it is the one selected.
+        snapshot.working_copy_stands_for = Some("tip".into());
+        assert_eq!(first(&snapshot, "wc"), "tip");
+        assert_eq!(first(&snapshot, "mid"), "mid");
+        assert_eq!(
+            stood_in_note(&snapshot, at(&snapshot, "tip"), at(&snapshot, "wc")),
+            Some("the parent of your empty working copy")
+        );
+        // A parent the view does not draw cannot head the tray.
+        snapshot.working_copy_stands_for = Some("elsewhere".into());
+        assert_eq!(first(&snapshot, "wc"), "wc");
+
+        // The working copy moved on while the tray was open: the selected
+        // change is what the note can still speak of, while it is a child.
+        snapshot.working_copy_stands_for = None;
+        snapshot.working_copy = "side".into();
+        assert_eq!(
+            stood_in_note(&snapshot, at(&snapshot, "tip"), at(&snapshot, "wc")),
+            Some("the parent of the selected change")
+        );
+        assert_eq!(
+            stood_in_note(&snapshot, at(&snapshot, "trunk"), at(&snapshot, "wc")),
+            None
+        );
     }
 
     #[test]

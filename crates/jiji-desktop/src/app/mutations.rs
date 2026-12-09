@@ -18,7 +18,8 @@ impl AppModel {
     /// new working copy after `new`, the parent after abandon or squash —
     /// without this the selection would dangle on a removed node). Errors
     /// come back to the caller so the initiating surface can show them
-    /// inline (its editor or confirm panel stays open).
+    /// inline (its editor or confirm panel stays open), over the snapshot
+    /// the host refreshed when the mutation was refused.
     pub fn mutate(
         &mut self,
         cx: &mut Context<Self>,
@@ -34,12 +35,28 @@ impl AppModel {
         };
         let ran = self.bg(cx, {
             let path = path.clone();
-            move |host| host.mutate(&path, action)
+            move |host| host.mutate_and_show(&path, action)
         });
         cx.spawn(async move |this, cx| {
-            let outcome = ran.await?;
-            let _ = this.update(cx, |this, cx| this.after_mutation(&path, &outcome, cx));
-            Ok(outcome)
+            let (result, snapshot) = ran.await;
+            let _ = this.update(cx, |this, cx| {
+                // The refreshed snapshot also arrives as a host event;
+                // putting it on the tab here, ahead of everything that
+                // shows the outcome, makes the flow self-contained and
+                // deterministic. After a refusal that matters twice: a
+                // snapshot arriving later would clear the error the
+                // caller is about to put in the status line. The
+                // session's own is taken where there is one: a watcher
+                // may have published a later snapshot since.
+                let latest = this.host.snapshot_for(&path).or(snapshot);
+                if let Some(snapshot) = latest {
+                    this.apply_snapshot(snapshot, cx);
+                }
+                if let Ok(outcome) = &result {
+                    this.after_mutation(&path, outcome, cx);
+                }
+            });
+            result
         })
     }
 
@@ -49,11 +66,6 @@ impl AppModel {
         outcome: &MutationOutcome,
         cx: &mut Context<Self>,
     ) {
-        // The refreshed snapshot also arrives as a host event; pulling it
-        // here makes the flow self-contained and deterministic.
-        if let Some(snapshot) = self.host.snapshot_for(path) {
-            self.apply_snapshot(snapshot, cx);
-        }
         let Some(tab) = self.tab_for_path(path) else {
             return;
         };

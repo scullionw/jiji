@@ -15,8 +15,8 @@ use super::panel::LIST_MAX_H;
 use super::{title_or_none, Tray};
 use crate::logic::inspect::find_node;
 use crate::logic::merge::{
-    consequences, default_description, movable_bookmarks, moves_by_default, parent_name,
-    parents_line, related_parents, trunk_to_merge,
+    consequences, default_description, first_parent, movable_bookmarks, moves_by_default,
+    parent_name, parents_line, related_parents, stood_in_note, trunk_to_merge,
 };
 use crate::logic::picker::{chosen, row_labels};
 use crate::logic::text::short_id;
@@ -31,7 +31,8 @@ const TRAY_BESIDES_LIST: f32 = 500.;
 
 pub(in crate::views::workbench) struct MergeState {
     /// The merge's first parent. Settled when the tray opens, and the
-    /// same for as long as it is open, whatever a refresh brings.
+    /// same for as long as it is open, whatever a refresh brings. It is
+    /// the selected change, or the one an empty working copy stood for.
     pub(super) first: Option<String>,
     /// The user moved the current row or marked one: the row the tray
     /// opened on no longer follows trunk.
@@ -76,6 +77,9 @@ pub(super) struct MergeModel {
     pub(super) lines: Vec<(String, bool)>,
     /// There is another parent, and none that brings nothing.
     pub(super) ready: bool,
+    /// What the title says of a first parent that is not the selected
+    /// change.
+    pub(super) note: Option<&'static str>,
 }
 
 impl WorkbenchView {
@@ -83,8 +87,14 @@ impl WorkbenchView {
     /// the selected change is the first parent from here on, and trunk is
     /// the current row when that change is behind it, so that the usual
     /// merge is the tray opened and Return.
+    ///
+    /// One selected change is not taken at its word: an empty working
+    /// copy that jj abandons on leaving it stands for its parent (see
+    /// `first_parent`).
     pub(super) fn open_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self.header.node.clone();
+        let first = self
+            .header_node()
+            .map(|selected| first_parent(&self.snapshot, selected).id.clone());
         let trunk = first
             .as_deref()
             .and_then(|first| trunk_to_merge(&self.snapshot, first));
@@ -219,7 +229,11 @@ impl WorkbenchView {
         let description = self.header.merge.description.read(cx);
         let described = !description.text().trim().is_empty();
         let blocked = related_parents(snapshot, first, &others, &movable).blocked;
+        let note = self
+            .header_node()
+            .and_then(|selected| stood_in_note(snapshot, first, selected));
         Some(MergeModel {
+            note,
             parents: parents_line(snapshot, first, &others),
             lines: consequences(snapshot, first, &others, &moving, &movable, described),
             ready: !others.is_empty() && !blocked,
@@ -251,6 +265,14 @@ impl WorkbenchView {
             .map(|(name, _)| name)
             .collect();
         let description = self.header.merge.description.read(cx).text().to_owned();
+        // The working copy as this tray last saw it: what it says, and
+        // what it took the first parent from, was read off that commit.
+        // If a file saved since has made it another, the backend makes no
+        // merge and says so; its sync has kept the save, the refusal
+        // comes back with a fresh snapshot, and Create can be pressed
+        // again on what the tray then shows.
+        let working_copy = find_node(&self.snapshot, &self.snapshot.working_copy)
+            .map(|working_copy| working_copy.commit_id.clone());
         let task = self.app.update(cx, |model, cx| {
             model.mutate(cx, move |backend, path| {
                 backend.new_merge_change(
@@ -259,7 +281,7 @@ impl WorkbenchView {
                         parents: &parents,
                         description: &description,
                         move_bookmarks: &bookmarks,
-                        working_copy: None,
+                        working_copy: working_copy.as_deref(),
                     },
                 )
             })
@@ -282,20 +304,24 @@ impl WorkbenchView {
             boxes,
             lines,
             ready,
+            note,
         } = self.merge_model(cx)?;
         let others: Vec<&GraphNode> = others
             .iter()
             .filter_map(|id| find_node(snapshot, id))
             .collect();
 
-        // The first parent, by its id, then the names it goes by and its
-        // title.
+        // The first parent, by its id; then, where it is not the selected
+        // change, whose parent it is (first, so that a narrow pane cuts
+        // the title short and not this); then the names it goes by and
+        // its title.
         let names: Vec<String> = row_labels(snapshot, first)
             .into_iter()
             .map(|label| label.text)
             .collect();
-        let mut context = names.join(" ");
-        if !context.is_empty() {
+        let mut context = note.map(|note| format!("{note} · ")).unwrap_or_default();
+        context.push_str(&names.join(" "));
+        if !names.is_empty() {
             context.push(' ');
         }
         context.push_str(&format!(
@@ -1080,6 +1106,233 @@ mod tests {
             assert_eq!(view.header.tray, Tray::Merge);
             assert!(!view.header.acting);
         });
+        // The refusal came with a fresh snapshot: the tray now shows the
+        // repository it was refused in, where the bookmark is elsewhere
+        // and has no box here. Pressed again, Create makes the merge.
+        assert!(tray(&view, cx).boxes.is_empty());
+        assert_eq!(done(&model, cx), None);
+        crate::testing::press(window.into(), "enter", cx);
+        assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Start a new change on `on` and select it: an empty, undescribed
+    /// working copy, as `jj new` leaves one. Answers its id.
+    fn fresh_working_copy(
+        model: &Entity<AppModel>,
+        on: &'static str,
+        cx: &mut TestAppContext,
+    ) -> String {
+        model.update(cx, |model, cx| {
+            model.mutate_quiet(cx, move |backend, path| backend.new_change(path, on))
+        });
+        cx.run_until_parked();
+        let (working_copy, selected) = model.read_with(cx, |model, _| {
+            let snapshot = model.snapshot().unwrap();
+            assert_eq!(snapshot.working_copy_stands_for.as_deref(), Some(on));
+            (snapshot.working_copy.clone(), model.ui().selected_node.clone())
+        });
+        assert_eq!(selected.as_deref(), Some(working_copy.as_str()));
+        working_copy
+    }
+
+    #[gpui::test]
+    fn an_empty_working_copy_stands_for_its_parent_which_stays_the_first_parent(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, model, window) = planted_behind("merge-stand-in", TIP, cx);
+        let view = workbench(window, cx);
+        let working_copy = fresh_working_copy(&model, TIP, cx);
+        send(&model, UiIntent::Merge, cx);
+
+        // The tray starts from the parent: the branch's tip, whose
+        // bookmark is on offer, with trunk picked as for the tip itself.
+        let first =
+            |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.header.merge.first.clone());
+        assert_eq!(first(cx).as_deref(), Some(TIP));
+        assert_eq!(current(&view, cx).as_deref(), Some(TRUNK));
+        let opened = tray(&view, cx);
+        assert_eq!(opened.note, Some("the parent of your empty working copy"));
+        assert_eq!(opened.parents, "1 diff-virtualization · 2 main@origin");
+        assert_eq!(opened.boxes, [("diff-virtualization".to_owned(), true)]);
+        // The working copy is not a parent to pick, and is not told that
+        // it stays behind: jj abandons it.
+        let rows = view.read_with(cx, |view, cx| view.visible_dests(cx));
+        assert!(!rows.contains(&working_copy));
+        assert!(!rows.contains(&TIP.to_owned()));
+        assert!(lines(&view, cx)
+            .iter()
+            .all(|line| !line.starts_with("Your working copy")));
+        // The graph marks the first parent too: it is not the selected row.
+        let preview = view.read_with(cx, |view, _| view.rewrite_preview().unwrap());
+        assert_eq!(preview.1, [TIP, TRUNK]);
+
+        // A file is saved, and the watcher's refresh brings the news: the
+        // working copy is work in progress now.
+        let mut edited = snapshot(&model, cx);
+        edited.working_copy_stands_for = None;
+        let node = edited
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == working_copy)
+            .unwrap();
+        node.is_empty = false;
+        node.commit_id = "feedc0de".into();
+        model.update(cx, |model, cx| {
+            model.apply_snapshot(std::sync::Arc::new(edited), cx)
+        });
+        cx.run_until_parked();
+        // The first parent is what it was, and the line about work left
+        // behind appears.
+        assert_eq!(first(cx).as_deref(), Some(TIP));
+        assert_eq!(picks(&view, cx).2, Tray::Merge);
+        assert_eq!(tray(&view, cx).parents, "1 diff-virtualization · 2 main@origin");
+        assert_eq!(tray(&view, cx).note, Some("the parent of your working copy"));
+        let said = lines(&view, cx);
+        let short = &working_copy[..4];
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with(&format!("Your working copy **{short}** stays"))),
+            "{said:?}"
+        );
+        // With edits it is a change like any other, and can be picked.
+        let rows = view.read_with(cx, |view, cx| view.visible_dests(cx));
+        assert!(rows.contains(&working_copy));
+        let _ = std::fs::remove_dir_all(dir);
+
+        // A working copy with edits is taken at its word: selected, it is
+        // the first parent itself.
+        let (dir, model, window) = planted_behind("merge-no-stand-in", "ktpqsmxw", cx);
+        let view = workbench(window, cx);
+        send(&model, UiIntent::Merge, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.header.merge.first.as_deref(), Some("ktpqsmxw"))
+        });
+        assert_eq!(tray(&view, cx).note, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_create_refused_because_the_working_copy_changed_leaves_the_tray_on_a_fresh_snapshot(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, model, window) = planted_behind("merge-wc-changed", TIP, cx);
+        let view = workbench(window, cx);
+        send(&model, UiIntent::Merge, cx);
+        let stale = snapshot(&model, cx);
+        // The working copy moves, in a terminal, and nothing has told
+        // the tray: it still shows the one with edits on the tip.
+        let moved = model.read_with(cx, |model, _| {
+            let path = std::path::PathBuf::from(&stale.repo_path);
+            let outcome = model.host.backend().new_change(&path, "mvkortsq").unwrap();
+            outcome.target_change.unwrap()
+        });
+        assert_eq!(snapshot(&model, cx).working_copy, stale.working_copy);
+
+        crate::testing::press(window.into(), "enter", cx);
+        // No merge: the refusal is in the tray, which is still open, on
+        // the first parent it had.
+        view.read_with(cx, |view, _| {
+            let error = view.header.error.as_deref().expect("the refusal is shown");
+            assert!(error.contains("the working copy has changed"), "{error}");
+            assert!(error.ends_with("no merge was made"), "{error}");
+            assert_eq!(view.header.tray, Tray::Merge);
+            assert_eq!(view.header.merge.first.as_deref(), Some(TIP));
+        });
+        assert_eq!(done(&model, cx), None);
+        // And it is on a fresh snapshot: the working copy is the new one.
+        let fresh = snapshot(&model, cx);
+        assert_eq!(fresh.working_copy, moved);
+        assert!(!fresh.nodes.iter().any(|node| node.parent_count > 1));
+
+        // Create again, on what the tray now shows, makes the merge.
+        crate::testing::press(window.into(), "enter", cx);
+        assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same on a real repository, where the working copy changes the
+    /// way it does in life: a file is saved between the tray's last look
+    /// and Create.
+    #[gpui::test]
+    fn a_file_saved_before_create_is_kept_and_the_merge_is_made_on_a_second_look(
+        cx: &mut TestAppContext,
+    ) {
+        use jiji_core::RepoBackend as _;
+        use std::path::Path;
+
+        let dir = crate::testing::scratch("merge-saved-file");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let root = Path::new(&repo);
+        let backend = jiji_core::JjBackend::default();
+        // base ── tip (feature) ── @ (empty), and `side` beside the tip.
+        let change = |on: Option<&str>, file: &str, title: &str| {
+            if let Some(on) = on {
+                backend.new_change(root, on).unwrap();
+            }
+            std::fs::write(root.join(file), title).unwrap();
+            let id = backend.refresh(root).unwrap().working_copy;
+            backend.describe(root, &id, title).unwrap();
+            id
+        };
+        let base = change(None, "base.txt", "base");
+        let side = change(Some(&base), "side.txt", "side");
+        let tip = change(Some(&base), "tip.txt", "tip");
+        backend.create_bookmark(root, "feature", &tip).unwrap();
+        backend.new_change(root, &tip).unwrap();
+        let shown = backend.refresh(root).unwrap();
+        let working_copy = shown.working_copy.clone();
+        assert_eq!(shown.working_copy_stands_for.as_deref(), Some(tip.as_str()));
+
+        let model = crate::testing::install(&dir, cx);
+        // Planted, so no watcher refreshes behind the test's back.
+        model.update(cx, |model, cx| model.plant_repo(shown, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        send(&model, UiIntent::Merge, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.header.merge.first.as_deref(), Some(tip.as_str()))
+        });
+        // No trunk here: the other parent is picked by hand.
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        click_row(&side, false, &mut vcx);
+        assert_eq!(tray(&view, &mut vcx).others, [side.as_str()]);
+        assert!(lines(&view, &mut vcx)
+            .iter()
+            .all(|line| !line.starts_with("Your working copy")));
+
+        // The save, then Create before any refresh.
+        std::fs::write(root.join("saved.txt"), "saved in the meantime
+").unwrap();
+        crate::testing::press(window.into(), "enter", &mut vcx);
+        view.read_with(&vcx, |view, _| {
+            let error = view.header.error.as_deref().expect("the refusal is shown");
+            assert!(error.contains("the working copy has changed"), "{error}");
+            assert_eq!(view.header.tray, Tray::Merge);
+            assert_eq!(view.header.merge.first.as_deref(), Some(tip.as_str()));
+        });
+        // The tray is on the snapshot the refusal left: the save is in
+        // the working copy's change, which is work in progress now, and
+        // the tray says what happens to it.
+        let fresh = snapshot(&model, &mut vcx);
+        assert_eq!(fresh.working_copy, working_copy);
+        assert!(!find_node(&fresh, &working_copy).unwrap().is_empty);
+        assert_eq!(fresh.working_copy_stands_for, None);
+        assert!(!fresh.nodes.iter().any(|node| node.parent_count > 1));
+        assert!(lines(&view, &mut vcx)
+            .iter()
+            .any(|line| line.starts_with("Your working copy")));
+        assert_eq!(tray(&view, &mut vcx).others, [side.as_str()]);
+
+        // Pressed again, Create makes the merge of the same parents, and
+        // the saved file is where it was saved: in its own change.
+        crate::testing::press(window.into(), "enter", &mut vcx);
+        let (_, parents) = made(&model, &mut vcx);
+        assert_eq!(parents, [tip.clone(), side]);
+        let kept = backend.change_detail(root, &working_copy).unwrap();
+        let files: Vec<&str> = kept.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(files, ["saved.txt"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
