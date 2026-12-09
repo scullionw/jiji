@@ -75,7 +75,7 @@ use crate::pr::{
     parse_graphql_seat, ChecksRollup, PrState, PrSummary, RepoPrState, ReviewDecision, StackSeat,
 };
 use crate::remote::ForgeRepo;
-use crate::submit::{stack_segments, SubmitStepStatus};
+use crate::submit::{remote_holding_unmerged, stack_segments, SubmitStepStatus};
 
 /// How a PR merges into its base. GitHub's three; when several are allowed
 /// the plan prefers squash (jjpr's default and the stacked-PR convention),
@@ -1868,13 +1868,25 @@ pub fn plan_land(
             // forth here as well. But the merge is how trunk came into
             // the branch, on top of commits the pull request holds: there
             // is nothing to close or abandon. It reaches the branch by a
-            // push of the bookmark itself.
+            // push of the bookmark itself, once that push would drop
+            // nothing the remote's branch holds.
+            let how = match remote_holding_unmerged(snapshot, raw.bookmark) {
+                Some(remote) => format!(
+                    "{remote} has commits \u{201c}{0}\u{201d} lacks, which a push would drop \
+                     from #{1}'s branch: merge {remote} in, push \u{201c}{0}\u{201d} from \
+                     Bookmarks, then land",
+                    raw.bookmark, pr.number
+                ),
+                None => format!(
+                    "Push \u{201c}{0}\u{201d} from Bookmarks (jj git push -b {0}) to put the \
+                     merge on #{1}'s branch, then land",
+                    raw.bookmark, pr.number
+                ),
+            };
             blockers.push(LandBlocker::needs_user(format!(
-                "\u{201c}{0}\u{201d} and its GitHub branch differ, and Publish does not push \
-                 the merge under it, which changes nothing itself. Push \u{201c}{0}\u{201d} \
-                 from Bookmarks (jj git push -b {0}) to put the merge on #{1}'s branch, then \
-                 land",
-                raw.bookmark, pr.number
+                "\u{201c}{}\u{201d} and its GitHub branch differ, and Publish does not push \
+                 the merge under it, which changes nothing itself. {how}",
+                raw.bookmark
             )));
         } else if !bookmark_synced(snapshot, raw.bookmark) && all_empty {
             // Publish does not push a segment whose changes are all
@@ -6901,6 +6913,22 @@ mod tests {
         // The user has to act, as before, and nothing is planned, as before.
         assert!(!plan.blockers[0].wait && !plan.blockers[0].fetch);
         assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+
+        // The remote's branch holds a teammate's commit the bookmark
+        // lacks: a push would drop it, so it is to come in first.
+        let mut beside = snap.clone();
+        beside.bookmarks[1].sync = SyncState::Diverged;
+        beside.bookmarks[1].remote_has_unmerged = true;
+        let plan = plan_of(&beside);
+        let said: Vec<&str> = plan.blockers.iter().map(|b| b.message.as_str()).collect();
+        assert_eq!(
+            said,
+            ["\u{201c}feature-x\u{201d} and its GitHub branch differ, and Publish does not \
+              push the merge under it, which changes nothing itself. feature-x@origin has \
+              commits \u{201c}feature-x\u{201d} lacks, which a push would drop from #7's \
+              branch: merge feature-x@origin in, push \u{201c}feature-x\u{201d} from \
+              Bookmarks, then land"]
+        );
 
         // An empty change that is no merge is told as it always was.
         let mut emptied = snap.clone();

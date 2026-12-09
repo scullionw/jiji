@@ -686,6 +686,19 @@ fn planned_segments<'a>(
     }
 }
 
+/// The remote position of the local bookmark `name` (`name@origin`), when
+/// the remote's branch holds commits the bookmark lacks: a push of the
+/// bookmark would drop them from the branch, so nothing here tells the
+/// user to push it before they are merged in.
+pub(crate) fn remote_holding_unmerged(snapshot: &RepoSnapshot, name: &str) -> Option<String> {
+    snapshot
+        .bookmarks
+        .iter()
+        .find(|b| b.is_local && b.name == name && b.remote_has_unmerged)
+        .and_then(|b| b.remote.as_ref())
+        .map(|remote| format!("{name}@{remote}"))
+}
+
 /// Build the submission plan for the stack under `head`: walk the
 /// snapshot graph from the head down first parents to the immutable
 /// base, segment the mutable chain at local non-trunk bookmarks, and
@@ -801,18 +814,28 @@ pub fn plan_submit(
             // change with nothing left in it: it is how trunk came into
             // the branch. It is skipped like the rest (the rule is the
             // same), and told as what it is, with the way it does reach
-            // the branch.
+            // the branch: a push of the bookmark, once that push would
+            // drop nothing the remote's branch holds.
             let merge = seg.nodes.iter().any(|n| n.parent_count > 1);
+            let unmerged = remote_holding_unmerged(snapshot, name);
             warnings.push(match (merge, seg.create_at.is_some()) {
                 (true, true) => "the merge on top changes nothing itself, and Publish makes \
                                  no bookmark, push or PR for it; to put it on a branch, move \
                                  that branch's bookmark onto it and push it from Bookmarks"
                     .to_owned(),
-                (true, false) => format!(
-                    "the merge under \u{201c}{name}\u{201d} changes nothing itself, and \
-                     Publish does not push it; push \u{201c}{name}\u{201d} from Bookmarks \
-                     (jj git push -b {name}) to put it on the branch"
-                ),
+                (true, false) => match unmerged {
+                    Some(remote) => format!(
+                        "the merge under \u{201c}{name}\u{201d} changes nothing itself, and \
+                         Publish does not push it; {remote} has commits \u{201c}{name}\u{201d} \
+                         lacks, which a push would drop from the branch, so merge {remote} in \
+                         before pushing \u{201c}{name}\u{201d} from Bookmarks"
+                    ),
+                    None => format!(
+                        "the merge under \u{201c}{name}\u{201d} changes nothing itself, and \
+                         Publish does not push it; push \u{201c}{name}\u{201d} from Bookmarks \
+                         (jj git push -b {name}) to put it on the branch"
+                    ),
+                },
                 (false, true) => format!(
                     "every change under \u{201c}{name}\u{201d} is empty; skipping its \
                      bookmark, push, and PR"
@@ -3271,6 +3294,19 @@ mod tests {
         assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
         assert_eq!(plan.segments.len(), 1);
         assert_eq!(plan.segments[0].change_ids, ["mg"]);
+
+        // The remote's branch holds a teammate's commit the bookmark
+        // lacks: a push would drop it, so no push is advised.
+        let mut beside = snap.clone();
+        beside.bookmarks[1].sync = SyncState::Diverged;
+        beside.bookmarks[1].remote_has_unmerged = true;
+        assert_eq!(
+            plan_of(&beside, &by_bookmark("feature-x")).warnings,
+            ["the merge under \u{201c}feature-x\u{201d} changes nothing itself, and Publish \
+              does not push it; feature-x@origin has commits \u{201c}feature-x\u{201d} lacks, \
+              which a push would drop from the branch, so merge feature-x@origin in before \
+              pushing \u{201c}feature-x\u{201d} from Bookmarks"]
+        );
 
         // The merge with no bookmark on it, on a branch that kept its
         // own: the bookmark Publish would have made for the merge is not
