@@ -946,6 +946,8 @@ mod tests {
             is_divergent: false,
             held: false,
             old_copies_held: false,
+            remote_bookmarks: vec![],
+            parent_count: parents.len() as u32,
         }
     }
 
@@ -962,6 +964,7 @@ mod tests {
             target_description: String::new(),
             target_author: String::new(),
             target_timestamp: String::new(),
+            remote_has_unmerged: false,
         }
     }
 
@@ -983,6 +986,8 @@ mod tests {
             operations: vec![],
             resolve_tool: None,
             taken_over: Vec::new(),
+            trunk_target: None,
+            working_copy_stands_for: None,
         }
     }
 

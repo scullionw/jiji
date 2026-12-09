@@ -73,6 +73,24 @@ pub struct RepoSnapshot {
     /// its remote. Empty for most repositories.
     #[serde(default)]
     pub taken_over: Vec<TakenOver>,
+    /// The node of jj's `trunk()`, the commit the repository's
+    /// configuration calls trunk. Not always the target of the bookmark
+    /// marked `is_trunk`: that mark goes to the local bookmark of trunk's
+    /// name, and a local `main` that fell behind `main@origin` keeps it
+    /// while `trunk()` is the remote's commit. `None` when the repository
+    /// has no trunk bookmark (`trunk_bookmark` is empty).
+    #[serde(default)]
+    pub trunk_target: Option<String>,
+    /// The working copy's parent, when the working copy is a change jj
+    /// would abandon on leaving it: empty and undescribed, with no child
+    /// and no local bookmark, local tag or other workspace on it. Such a
+    /// working copy is a place to start from and not work of its own, so
+    /// an action that builds on the selected change builds on this one
+    /// instead. Answered against the whole repository, by jj's own rule:
+    /// a view may not draw the child that keeps a working copy alive.
+    /// `None` too when the working copy is a merge or sits on the root.
+    #[serde(default)]
+    pub working_copy_stands_for: Option<String>,
 }
 
 /// A branch someone else made that was taken over here: it is a bookmark
@@ -208,6 +226,20 @@ pub struct GraphNode {
     /// commit (Land does that with the stack) or is deleted.
     #[serde(default)]
     pub old_copies_held: bool,
+    /// Every remote bookmark on this commit, qualified (`main@origin`),
+    /// tracked or not, in name order; a name several remotes have lists
+    /// `origin` first, `upstream` next, then the others by name. jj's own
+    /// `git` remote (the colocated repository's branches) is left out, as
+    /// everywhere. `bookmarks` keeps its meaning: local names, plus
+    /// trunk's bare name on trunk's commit.
+    #[serde(default)]
+    pub remote_bookmarks: Vec<String>,
+    /// How many parents the commit has. `parents` lists only the ones the
+    /// snapshot draws, so the two differ where history is elided: more
+    /// than one here is a merge whatever `parents` holds, and the first of
+    /// `parents` is the first parent only when the counts agree.
+    #[serde(default)]
+    pub parent_count: u32,
 }
 
 impl GraphNode {
@@ -261,6 +293,15 @@ pub struct BookmarkState {
     pub target_author: String,
     /// RFC 3339 timestamp of the target commit; empty when unavailable.
     pub target_timestamp: String,
+    /// Local entries with a tracked remote: the remote's branch holds a
+    /// commit that is not in this bookmark's history and has not been
+    /// rewritten here. A fetched commit of someone else's that the
+    /// bookmark sits behind or beside is one; pushing the bookmark would
+    /// drop it from the branch. The earlier version of a commit amended
+    /// here is not: that is what a push is meant to replace. Read from the
+    /// repository, since such a commit is often not drawn.
+    #[serde(default)]
+    pub remote_has_unmerged: bool,
 }
 
 /// One configured git remote, as `git remote -v` would list it.

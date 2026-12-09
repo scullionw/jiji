@@ -115,6 +115,7 @@ mod tests {
             target_description: format!("work on {name}"),
             target_author: "Ada".into(),
             target_timestamp: stamp.into(),
+            remote_has_unmerged: false,
         }
     }
 

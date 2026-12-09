@@ -302,6 +302,8 @@ mod tests {
             is_divergent: false,
             held: false,
             old_copies_held: false,
+            remote_bookmarks: vec![],
+            parent_count: parents.len() as u32,
         }
     }
 

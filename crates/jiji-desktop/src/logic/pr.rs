@@ -243,6 +243,7 @@ mod tests {
             target_description: String::new(),
             target_author: String::new(),
             target_timestamp: String::new(),
+            remote_has_unmerged: false,
         }
     }
 

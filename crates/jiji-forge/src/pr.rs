@@ -506,6 +506,7 @@ mod tests {
                     target_description: String::new(),
                     target_author: String::new(),
                     target_timestamp: String::new(),
+                    remote_has_unmerged: false,
                 })
                 .collect(),
             git_remotes: vec![],
@@ -513,6 +514,8 @@ mod tests {
             operations: vec![],
             resolve_tool: None,
             taken_over: Vec::new(),
+            trunk_target: None,
+            working_copy_stands_for: None,
         }
     }
 

@@ -37,7 +37,16 @@ fn node(
         is_divergent: false,
         held: false,
         old_copies_held: false,
+        remote_bookmarks: Vec::new(),
+        parent_count: fabricated_parent_count(parents.len()),
     }
+}
+
+/// How many parents a fabricated commit has, given how many the graph
+/// draws for it: all of them, except that the trunk base draws none of
+/// the history under it and still has its one parent.
+fn fabricated_parent_count(drawn: usize) -> u32 {
+    drawn.max(1) as u32
 }
 
 /// One visible commit of a divergent change: keyed by its commit id (like
@@ -1172,6 +1181,8 @@ pub fn apply_mutation(
                     is_divergent: false,
                     held: false,
                     old_copies_held: false,
+                    remote_bookmarks: Vec::new(),
+                    parent_count: 1,
                 };
                 if node.kind == NodeKind::WorkingCopy {
                     node.kind = NodeKind::Mutable;
@@ -1577,6 +1588,8 @@ pub fn apply_mutation(
                         is_divergent: false,
                         held: false,
                         old_copies_held: false,
+                        remote_bookmarks: Vec::new(),
+                        parent_count: 1,
                     },
                 );
                 snapshot.workstreams.push(WorkstreamSummary {
@@ -1752,6 +1765,8 @@ pub fn apply_mutation(
                     is_divergent: false,
                     held: false,
                     old_copies_held: false,
+                    remote_bookmarks: Vec::new(),
+                    parent_count: 1,
                 },
             );
             let entry = local_bookmark_entry(snapshot, bookmark, &new_id);
@@ -1880,6 +1895,8 @@ pub fn apply_mutation(
                 is_divergent: false,
                 held: false,
                 old_copies_held: false,
+                remote_bookmarks: Vec::new(),
+                parent_count: original.parent_count,
             };
             let commit = original.commit_id.clone();
             snapshot.nodes.insert(position, copy);
@@ -1926,6 +1943,8 @@ pub fn apply_mutation(
                     is_divergent: false,
                     held: false,
                     old_copies_held: false,
+                    remote_bookmarks: Vec::new(),
+                    parent_count: 1,
                 },
             );
             // The back-out heads the workstream the working copy headed.
@@ -2102,6 +2121,7 @@ fn local_bookmark_entry(snapshot: &RepoSnapshot, name: &str, target: &str) -> Bo
         target_description: node.map(|n| n.description.clone()).unwrap_or_default(),
         target_author: node.map(|n| n.author.clone()).unwrap_or_default(),
         target_timestamp: node.map(|n| n.timestamp.clone()).unwrap_or_default(),
+        remote_has_unmerged: false,
     }
 }
 
@@ -2167,6 +2187,8 @@ fn spawn_working_copy(snapshot: &mut RepoSnapshot, parent: &str, index: usize) -
             is_divergent: false,
             held: false,
             old_copies_held: false,
+            remote_bookmarks: Vec::new(),
+            parent_count: 1,
         },
     );
     set_working_copy(snapshot, &new_id);
@@ -2410,6 +2432,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "release: cut 0.41 changelog".into(),
             target_author: "maintainers".into(),
             target_timestamp: "2026-06-09T16:40:00Z".into(),
+            remote_has_unmerged: false,
         },
         BookmarkState {
             name: "diff-virtualization".into(),
@@ -2423,6 +2446,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "feat: virtualize multi-file diff rendering".into(),
             target_author: "lauf".into(),
             target_timestamp: "2026-06-10T11:47:00Z".into(),
+            remote_has_unmerged: false,
         },
         BookmarkState {
             name: "conflict-inbox".into(),
@@ -2436,6 +2460,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "feat: conflict inbox empty states".into(),
             target_author: "lauf".into(),
             target_timestamp: "2026-06-08T17:30:00Z".into(),
+            remote_has_unmerged: false,
         },
         // Mid-stack bookmark under diff-virtualization, so the publish
         // flow has a two-segment stack to plan (push, PR-per-segment,
@@ -2452,6 +2477,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "feat: sticky file headers in the diff surface".into(),
             target_author: "lauf".into(),
             target_timestamp: "2026-06-09T19:12:00Z".into(),
+            remote_has_unmerged: false,
         },
         // Conflicted: points at the first candidate, like the real
         // backend's state for a bookmark whose ref resolved to multiple
@@ -2468,6 +2494,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "fix: debounce watcher restarts".into(),
             target_author: "lauf".into(),
             target_timestamp: "2026-06-09T18:26:00Z".into(),
+            remote_has_unmerged: false,
         },
         // A local bookmark whose work already landed — it sits on trunk
         // itself, so the bookmarks manager offers it as cleanup.
@@ -2483,6 +2510,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "release: cut 0.41 changelog".into(),
             target_author: "maintainers".into(),
             target_timestamp: "2026-06-09T16:40:00Z".into(),
+            remote_has_unmerged: false,
         },
         // Remote branches with no local bookmark — what a fetch leaves
         // behind for work jj never tracked: two teammates mid-flight and
@@ -2501,6 +2529,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "feat: icon set for the palette rows".into(),
             target_author: "alice".into(),
             target_timestamp: "2026-06-10T07:52:00Z".into(),
+            remote_has_unmerged: false,
         },
         BookmarkState {
             name: "bob/watcher-bench".into(),
@@ -2514,6 +2543,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "perf: benchmark harness for watcher restarts".into(),
             target_author: "bob".into(),
             target_timestamp: "2026-05-28T13:10:00Z".into(),
+            remote_has_unmerged: false,
         },
         BookmarkState {
             name: "graph-spike".into(),
@@ -2527,6 +2557,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             target_description: "release: cut 0.41 changelog".into(),
             target_author: "maintainers".into(),
             target_timestamp: "2026-06-09T16:40:00Z".into(),
+            remote_has_unmerged: false,
         },
     ];
 
@@ -2657,7 +2688,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
         },
     ];
 
-    RepoSnapshot {
+    let mut snapshot = RepoSnapshot {
         repo_path: repo_path.display().to_string(),
         repo_name,
         backend: "mock".into(),
@@ -2700,7 +2731,66 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
         // Resolve affordance renders.
         resolve_tool: Some("smerge".into()),
         taken_over: Vec::new(),
+        // The fabricated remote's `main` is where the local one is.
+        trunk_target: Some("uvkmrtpz".into()),
+        working_copy_stands_for: None,
+    };
+    settle_derived_facts(&mut snapshot);
+    snapshot
+}
+
+/// Brings up to date what the real backend reads off the repository for
+/// every snapshot and the fabricated one has to work out from itself:
+/// each node's remote bookmarks and parent count, and what the working
+/// copy stands for. Run on the fixture and again after remembered
+/// mutations are replayed over it, since those rewire parents, move the
+/// working copy and push bookmarks without keeping any of this.
+///
+/// A remote bookmark is placed where the bookmark list says it is: on the
+/// target of a remote-only entry, and on the target of a local one that is
+/// in sync. One that is ahead or behind is on a commit the fabricated
+/// graph does not draw.
+pub fn settle_derived_facts(snapshot: &mut RepoSnapshot) {
+    let mut remote_refs: Vec<(&str, &str, &str)> = snapshot
+        .bookmarks
+        .iter()
+        .filter(|b| !b.is_local || b.sync == SyncState::Synced)
+        .filter_map(|b| Some((b.name.as_str(), b.remote.as_deref()?, b.target.as_str())))
+        .collect();
+    remote_refs.sort_by_key(|&(name, remote, _)| (name, crate::jj::remote_rank(remote), remote));
+    for node in &mut snapshot.nodes {
+        node.remote_bookmarks = remote_refs
+            .iter()
+            .filter(|(_, _, target)| *target == node.id)
+            .map(|(name, remote, _)| format!("{name}@{remote}"))
+            .collect();
+        node.parent_count = fabricated_parent_count(node.parents.len());
     }
+
+    // jj's rule for a working copy it abandons on leaving, over the
+    // fabricated graph: empty and undescribed, no child, and no local
+    // bookmark, tag or other workspace on it.
+    let wc = snapshot.working_copy.as_str();
+    let has_child = snapshot.nodes.iter().any(|n| n.parents.iter().any(|p| p == wc));
+    let has_bookmark = snapshot.bookmarks.iter().any(|b| b.is_local && b.target == wc)
+        || snapshot
+            .conflicts
+            .iter()
+            .any(|c| c.kind == ConflictKind::Bookmark && c.targets.iter().any(|t| t == wc));
+    let other_workspace = snapshot
+        .workspaces
+        .iter()
+        .any(|w| !w.is_current && w.working_copy_node.as_deref() == Some(wc));
+    snapshot.working_copy_stands_for = snapshot
+        .nodes
+        .iter()
+        .find(|n| n.id == wc)
+        .filter(|n| n.is_empty && n.description.is_empty() && n.tags.is_empty())
+        .filter(|_| !has_child && !has_bookmark && !other_workspace)
+        .and_then(|n| match n.parents.as_slice() {
+            [parent] => Some(parent.clone()),
+            _ => None,
+        });
 }
 
 /// The inbox items matching the fabricated graph: the rebase-conflicted

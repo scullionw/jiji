@@ -956,6 +956,7 @@ impl MockBackend {
         for (index, mutation) in mutations.iter().enumerate() {
             crate::mock::apply_mutation(&mut snapshot, mutation, index, active[index]);
         }
+        crate::mock::settle_derived_facts(&mut snapshot);
         Ok(snapshot)
     }
 
@@ -1825,6 +1826,80 @@ mod tests {
         }
         let err = MockBackend::default().change_detail(dir.path(), "zzzzzzzz").unwrap_err();
         assert!(matches!(err, BackendError::ChangeMissing(_)));
+    }
+
+    /// What the real backend reads off the repository for every snapshot,
+    /// the fabricated one works out from its own graph and bookmark list,
+    /// again after each remembered mutation: where trunk is, the remote
+    /// bookmarks on a commit, how many parents it has, and whether the
+    /// working copy is one jj would abandon on leaving it.
+    #[test]
+    fn mock_snapshot_derives_what_the_real_one_reads_off_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let backend = MockBackend::default();
+        let before = backend.open(dir.path()).unwrap();
+        let node = |snapshot: &RepoSnapshot, id: &str| {
+            snapshot.nodes.iter().find(|n| n.id == id).unwrap().clone()
+        };
+
+        // Trunk is where the bookmark list puts the remote's main, and the
+        // remote bookmarks on it are the entries that are there: the two
+        // in sync and the remote-only leftover, in name order.
+        assert_eq!(before.trunk_target.as_deref(), Some("uvkmrtpz"));
+        let trunk = node(&before, "uvkmrtpz");
+        assert_eq!(
+            trunk.remote_bookmarks,
+            ["graph-spike@origin", "main@origin", "swatch-hover-fix@origin"]
+        );
+        // A bookmark ahead of its remote: the remote's is on a commit the
+        // fabricated graph does not draw.
+        assert!(node(&before, "qvlxnsry").remote_bookmarks.is_empty());
+        // Every fabricated commit has the parents it draws, and the trunk
+        // base, which draws none, still has its one.
+        for n in &before.nodes {
+            assert_eq!(n.parent_count as usize, n.parents.len().max(1), "{}", n.id);
+        }
+        // The fixture's working copy has edits: it is work, not a place
+        // to start from.
+        assert_eq!(before.working_copy_stands_for, None);
+        // The fixture says all of this by itself, with no backend over it.
+        assert_eq!(crate::mock::mock_snapshot(dir.path()), before);
+
+        // A push puts the remote's bookmark on the pushed commit.
+        backend
+            .push_bookmarks(dir.path(), &["diff-virtualization".into()], None)
+            .unwrap();
+        let pushed = backend.open(dir.path()).unwrap();
+        assert_eq!(
+            node(&pushed, "lwnouzpy").remote_bookmarks,
+            ["diff-virtualization@origin"]
+        );
+
+        // A new empty change stands for the change it was started on,
+        // until something rests on it or names it.
+        let started = backend.new_change(dir.path(), "lwnouzpy").unwrap();
+        let wc = started.target_change.unwrap();
+        let fresh = backend.open(dir.path()).unwrap();
+        assert_eq!(fresh.working_copy, wc);
+        assert_eq!(fresh.working_copy_stands_for.as_deref(), Some("lwnouzpy"));
+        let stands_for = || backend.open(dir.path()).unwrap().working_copy_stands_for;
+        backend.create_bookmark(dir.path(), "wip", &wc).unwrap();
+        assert_eq!(stands_for(), None);
+        backend.delete_bookmark(dir.path(), "wip").unwrap();
+        assert_eq!(stands_for().as_deref(), Some("lwnouzpy"));
+        backend.describe(dir.path(), &wc, "wip: described").unwrap();
+        assert_eq!(stands_for(), None);
+        backend.describe(dir.path(), &wc, "").unwrap();
+        assert_eq!(stands_for().as_deref(), Some("lwnouzpy"));
+        // A back-out lands as a child of the working copy.
+        backend.revert_change(dir.path(), "mvkortsq").unwrap();
+        assert_eq!(stands_for(), None);
+
+        // A rebase leaves a change with the one parent it was moved onto.
+        backend.rebase_change(dir.path(), "toznkvpq", "lwnouzpy").unwrap();
+        let rebased = backend.open(dir.path()).unwrap();
+        assert_eq!(node(&rebased, "toznkvpq").parent_count, 1);
     }
 
     /// The fabricated repository takes a teammate's branch over as the

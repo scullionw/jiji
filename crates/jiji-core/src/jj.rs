@@ -44,7 +44,7 @@ use jj_lib::object_id::{HexPrefix, ObjectId, PrefixResolution};
 use jj_lib::op_store::{OpStoreError, OperationId, RefTarget, RemoteRefState, ViewId};
 use jj_lib::op_walk;
 use jj_lib::operation::Operation;
-use jj_lib::ref_name::{RefName, RemoteName, RemoteRefSymbol};
+use jj_lib::ref_name::{RefName, RemoteName, RemoteRefSymbol, WorkspaceName};
 use jj_lib::refs::{classify_ref_push_action, LocalAndRemoteRef, RefPushAction};
 use jj_lib::repo::{ReadonlyRepo, Repo};
 use jj_lib::repo_path::{RepoPath, RepoPathBuf};
@@ -3487,6 +3487,8 @@ fn build_snapshot(
         }
     }
 
+    let commit_remote_bookmarks = remote_bookmarks_by_commit(view);
+
     // Node kinds stay honest under every lens: commits outside the mutable
     // set (landed work, teammates' branches) render — and gate actions — as
     // the immutable context they are, while a mutable commit a lens only
@@ -3513,6 +3515,7 @@ fn build_snapshot(
                 &divergent,
                 &elided_links,
                 &commit_tags,
+                &commit_remote_bookmarks,
             )
         })
         .collect();
@@ -3572,6 +3575,17 @@ fn build_snapshot(
         })
         .collect();
 
+    // Both are drawn whatever the view: trunk's target is always a base,
+    // and so is the parent of the pinned working copy.
+    let trunk_target = trunk
+        .as_ref()
+        .and_then(|trunk| change_ids.get(&trunk.target).cloned());
+    let working_copy_stands_for = drawn_commits
+        .iter()
+        .find(|commit| Some(commit.id()) == wc_commit_id.as_ref())
+        .and_then(|wc| disposable_working_copy_parent(repo_ref, workspace.workspace_name(), wc))
+        .and_then(|parent| change_ids.get(&parent).cloned());
+
     let repo_path = workspace.workspace_root().display().to_string();
     let repo_name = workspace
         .workspace_root()
@@ -3599,7 +3613,66 @@ fn build_snapshot(
         operations,
         resolve_tool: crate::merge_tool::available_tool_name(workspace.settings()),
         taken_over: taken::taken_over_in_view(workspace, view),
+        trunk_target,
+        working_copy_stands_for,
     })
+}
+
+/// The one parent a disposable working copy stands for
+/// (`RepoSnapshot::working_copy_stands_for`), or `None` when leaving the
+/// working copy would keep it. The test is jj's own, which jj-lib keeps
+/// private (`MutableRepo::maybe_abandon_wc_commit`, 0.45): the commit is
+/// discardable (empty, with no description), nothing else refers to it
+/// (another workspace, a local bookmark, a local tag), and it is a head,
+/// so no child rests on it, drawn or not. A merge has no one parent to
+/// stand for, and standing for the root would start work on nothing.
+fn disposable_working_copy_parent(
+    repo: &dyn Repo,
+    workspace_name: &WorkspaceName,
+    wc: &Commit,
+) -> Option<CommitId> {
+    let view = repo.view();
+    let [parent] = wc.parent_ids() else {
+        return None;
+    };
+    if parent == repo.store().root_commit_id()
+        || !wc.description().is_empty()
+        || !view.heads().contains(wc.id())
+    {
+        return None;
+    }
+    let referenced = view
+        .wc_commit_ids()
+        .iter()
+        .filter(|&(name, _)| name != workspace_name)
+        .map(|(_, id)| id)
+        .chain(view.local_bookmarks().flat_map(|(_, target)| target.added_ids()))
+        .chain(view.local_tags().flat_map(|(_, target)| target.added_ids()))
+        .any(|id| id == wc.id());
+    (!referenced && commit_is_empty(repo, wc)).then(|| parent.clone())
+}
+
+/// Remote bookmarks by the commit they are on, each as `name@remote`, in
+/// the order `GraphNode::remote_bookmarks` promises. jj's `git` remote is
+/// left out. A conflicted remote bookmark is listed on every commit it
+/// may be on, as a conflicted tag is.
+fn remote_bookmarks_by_commit(view: &View) -> HashMap<CommitId, Vec<String>> {
+    let mut refs: Vec<_> = view
+        .all_remote_bookmarks()
+        .filter(|(symbol, _)| symbol.remote != REMOTE_NAME_FOR_LOCAL_GIT_REPO)
+        .map(|(symbol, reference)| (symbol.name.as_str(), symbol.remote.as_str(), reference))
+        .collect();
+    refs.sort_by_key(|&(name, remote, _)| (name, remote_rank(remote), remote));
+    let mut by_commit: HashMap<CommitId, Vec<String>> = HashMap::new();
+    for (name, remote, reference) in refs {
+        for id in reference.target.added_ids() {
+            by_commit
+                .entry(id.clone())
+                .or_default()
+                .push(format!("{name}@{remote}"));
+        }
+    }
+    by_commit
 }
 
 /// The repo's configured git remotes, read from the git backend's config —
@@ -6368,7 +6441,9 @@ fn entry_into(repo: &dyn Repo, commit: &CommitId, tip: &Commit) -> Result<Commit
     Ok(at)
 }
 
-fn remote_rank(name: &str) -> usize {
+/// Where a remote comes among several: `origin`, then `upstream`, then
+/// the rest. The fabricated snapshot orders by it too.
+pub(crate) fn remote_rank(name: &str) -> usize {
     match name {
         "origin" => 0,
         "upstream" => 1,
@@ -6482,6 +6557,7 @@ fn graph_node(
     divergent: &HashSet<CommitId>,
     elided_links: &HashMap<CommitId, Vec<String>>,
     commit_tags: &HashMap<CommitId, Vec<String>>,
+    commit_remote_bookmarks: &HashMap<CommitId, Vec<String>>,
 ) -> GraphNode {
     let mut bookmarks: Vec<String> = view
         .local_bookmarks_for_commit(commit.id())
@@ -6525,6 +6601,11 @@ fn graph_node(
         is_divergent: divergent.contains(commit.id()),
         held,
         old_copies_held,
+        remote_bookmarks: commit_remote_bookmarks
+            .get(commit.id())
+            .cloned()
+            .unwrap_or_default(),
+        parent_count: commit.parent_ids().len() as u32,
     }
 }
 
@@ -6838,6 +6919,7 @@ fn build_bookmarks(
                 target_description,
                 target_author,
                 target_timestamp,
+                remote_has_unmerged: false,
             });
         }
         if local_target.is_absent() {
@@ -6876,11 +6958,15 @@ fn build_bookmarks(
             })
             .min_by_key(|(remote, _)| (remote_rank(remote.as_str()), remote.as_str().to_owned()));
 
-        let (remote, sync) = match tracked_remote {
-            None => (None, SyncState::LocalOnly),
+        let (remote, sync, remote_has_unmerged) = match tracked_remote {
+            None => (None, SyncState::LocalOnly, false),
             Some((remote, remote_ref)) => {
                 let sync = classify_sync(repo, local_id, remote_ref.target.added_ids().next());
-                (Some(remote.as_str().to_owned()), sync)
+                // Only a bookmark behind or beside its remote can lack a
+                // commit of the remote's; the others skip the walk.
+                let unmerged = matches!(sync, SyncState::Behind | SyncState::Diverged)
+                    && remote_has_unmerged(repo, local_target, &remote_ref.target)?;
+                (Some(remote.as_str().to_owned()), sync, unmerged)
             }
         };
 
@@ -6899,6 +6985,7 @@ fn build_bookmarks(
             target_description,
             target_author,
             target_timestamp,
+            remote_has_unmerged,
         });
     }
 
@@ -6921,11 +7008,33 @@ fn build_bookmarks(
                 target_description,
                 target_author,
                 target_timestamp,
+                remote_has_unmerged: false,
             });
         }
     }
 
     Ok(bookmarks)
+}
+
+/// Whether the remote's branch holds a commit the local bookmark lacks
+/// (`BookmarkState::remote_has_unmerged`): one in the remote target's
+/// history, outside the local target's, that is still visible. A commit
+/// rewritten or abandoned here is hidden, and the remote keeping its old
+/// version is what every push of rewritten work replaces; a commit someone
+/// else pushed and a fetch brought is visible until it is in the
+/// bookmark's history or thrown away.
+fn remote_has_unmerged(
+    repo: &dyn Repo,
+    local: &RefTarget,
+    remote: &RefTarget,
+) -> Result<bool, BackendError> {
+    let local_ids: Vec<CommitId> = local.added_ids().cloned().collect();
+    let remote_ids: Vec<CommitId> = remote.added_ids().cloned().collect();
+    let only_on_remote: Arc<ResolvedRevsetExpression> = RevsetExpression::commits(local_ids)
+        .range(&RevsetExpression::commits(remote_ids))
+        .intersection(&RevsetExpression::visible_heads().ancestors());
+    let revset = only_on_remote.evaluate(repo).map_err(snapshot_err)?;
+    Ok(!revset.is_empty().map_err(snapshot_err)?)
 }
 
 fn classify_sync(repo: &dyn Repo, local_id: &CommitId, remote_id: Option<&CommitId>) -> SyncState {
@@ -7549,6 +7658,212 @@ mod tests {
             .find(|n| n.id == snapshot.working_copy)
             .expect("working copy node present");
         assert!(wc_node.tags.is_empty());
+    }
+
+    /// ```text
+    /// root ── first ── wip (working copy) ──┐
+    ///    │        └── other ────────────── joined
+    ///    │        └─────────┐
+    ///    └── side ──────── merged (main)
+    /// ```
+    /// The snapshot draws the parents of the work it draws and not the
+    /// parents of the bases under it: trunk's merge is drawn with one of
+    /// its two parents, and `parent_count` still says it is a merge.
+    #[test]
+    fn parent_count_counts_the_parents_the_snapshot_does_not_draw() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = test_settings();
+        let (_workspace, repo) =
+            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+        let root_commit_id = repo.store().root_commit_id().clone();
+        let mut tx = repo.start_transaction();
+        let first = write_commit(&mut tx, vec![root_commit_id.clone()], "first");
+        let side = write_commit(&mut tx, vec![root_commit_id], "side");
+        let merged = write_commit(
+            &mut tx,
+            vec![first.id().clone(), side.id().clone()],
+            "merge side",
+        );
+        let trunk = RefTarget::normal(merged.id().clone());
+        tx.repo_mut().set_local_bookmark_target(RefName::new("main"), trunk);
+        let wip = write_commit(&mut tx, vec![first.id().clone()], "wip");
+        pollster::block_on(tx.repo_mut().edit(WorkspaceName::DEFAULT.to_owned(), &wip)).unwrap();
+        let other = write_commit(&mut tx, vec![first.id().clone()], "other");
+        write_commit(&mut tx, vec![wip.id().clone(), other.id().clone()], "joined");
+        pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
+        pollster::block_on(tx.commit("set up merges")).unwrap();
+
+        let snapshot = test_backend().open(dir.path()).unwrap();
+        let first = node_by_description(&snapshot, "first");
+        let wip = node_by_description(&snapshot, "wip");
+        let other = node_by_description(&snapshot, "other");
+
+        // Trunk's merge: the second parent is not in the snapshot at all.
+        let merged = node_by_description(&snapshot, "merge side");
+        assert!(!snapshot.nodes.iter().any(|n| n.description == "side"));
+        assert_eq!(merged.parents, vec![first.id.clone()]);
+        assert_eq!(merged.parent_count, 2);
+
+        // A merge in the work that is drawn has both, and the counts agree.
+        let joined = node_by_description(&snapshot, "joined");
+        assert_eq!(joined.parents, vec![wip.id.clone(), other.id.clone()]);
+        assert_eq!(joined.parent_count, 2);
+
+        // An ordinary change has one parent, drawn (`wip` on `first`) or
+        // not (`first` on the root).
+        assert_eq!(wip.parents, vec![first.id.clone()]);
+        assert_eq!(wip.parent_count, 1);
+        assert!(first.parents.is_empty());
+        assert_eq!(first.parent_count, 1);
+    }
+
+    /// jj abandons the working copy it leaves when that is empty and
+    /// undescribed, a head, and nothing else refers to it. The snapshot
+    /// says so by naming the parent such a working copy stands for, and
+    /// says nothing as soon as one of those stops being true.
+    #[test]
+    fn a_disposable_working_copy_stands_for_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        let root = dir.path();
+        let backend = test_backend();
+        let stands_for = |view: &SnapshotView| {
+            backend.open_with(root, view).unwrap().working_copy_stands_for
+        };
+        let default = SnapshotView::default();
+
+        // root ── trunk(main) ── feature(feature-a) ── wc (empty, undescribed)
+        let before = backend.open(root).unwrap();
+        let wc = before.working_copy.clone();
+        let feature = node_by_description(&before, "feat: first change").id.clone();
+        let side = node_by_description(&before, "wip: side experiment").id.clone();
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // A local bookmark on it: jj keeps a commit a bookmark names.
+        backend.create_bookmark(root, "wip", &wc).unwrap();
+        assert_eq!(stands_for(&default), None);
+        backend.delete_bookmark(root, "wip").unwrap();
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // A local tag on it.
+        let tag = |target: RefTarget| {
+            let (_write, _workspace, repo) = backend.load_repo_for_write(root).unwrap();
+            let mut tx = repo.start_transaction();
+            tx.repo_mut().set_local_tag_target(RefName::new("v0"), target);
+            pollster::block_on(tx.commit("tag the working copy")).unwrap();
+        };
+        let wc_commit = {
+            let (_workspace, repo) = backend.load_repo_at_head(root).unwrap();
+            resolve_change_commit(&repo, &wc).unwrap()
+        };
+        tag(RefTarget::normal(wc_commit.id().clone()));
+        assert_eq!(stands_for(&default), None);
+        tag(RefTarget::absent());
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // Another workspace whose working copy is the same commit.
+        let second_workspace = |present: bool| {
+            let (_write, _workspace, repo) = backend.load_repo_for_write(root).unwrap();
+            let name = WorkspaceName::new("second");
+            let mut tx = repo.start_transaction();
+            if present {
+                tx.repo_mut()
+                    .set_wc_commit(name.to_owned(), wc_commit.id().clone())
+                    .unwrap();
+            } else {
+                pollster::block_on(tx.repo_mut().remove_workspace(name)).unwrap();
+            }
+            pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
+            pollster::block_on(tx.commit("a second workspace")).unwrap();
+        };
+        second_workspace(true);
+        assert_eq!(stands_for(&default), None);
+        second_workspace(false);
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // A child, which a view may well not draw. The Trunk lens shows
+        // trunk's history and pins the working copy: nothing in what it
+        // draws rests on the working copy, and jj would still keep it.
+        let child = {
+            let (_write, _workspace, repo) = backend.load_repo_for_write(root).unwrap();
+            let below = resolve_change_commit(&repo, &wc).unwrap();
+            let mut tx = repo.start_transaction();
+            let child = write_commit(&mut tx, vec![below.id().clone()], "child of @");
+            pollster::block_on(tx.commit("build on the working copy")).unwrap();
+            child.id().hex()
+        };
+        let trunk_view = backend.open_with(root, &SnapshotView::Trunk).unwrap();
+        assert!(trunk_view.nodes.iter().any(|n| n.id == wc), "the working copy is pinned");
+        assert!(
+            !trunk_view.nodes.iter().any(|n| n.parents.contains(&wc)),
+            "the view hides the child"
+        );
+        assert_eq!(trunk_view.working_copy_stands_for, None);
+        assert_eq!(stands_for(&default), None);
+        backend.abandon_change(root, &child[..12]).unwrap();
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // A description makes it a change of its own.
+        backend.describe(root, &wc, "wip: described").unwrap();
+        assert_eq!(stands_for(&default), None);
+        backend.describe(root, &wc, "").unwrap();
+        assert_eq!(stands_for(&default), Some(feature.clone()));
+
+        // An undescribed empty merge is disposable too, and stands for
+        // neither of its parents.
+        {
+            let (_write, _workspace, repo) = backend.load_repo_for_write(root).unwrap();
+            let one = resolve_change_commit(&repo, &feature).unwrap();
+            let two = resolve_change_commit(&repo, &side).unwrap();
+            let mut tx = repo.start_transaction();
+            let merge = write_commit(&mut tx, vec![one.id().clone(), two.id().clone()], "");
+            pollster::block_on(tx.repo_mut().edit(WorkspaceName::DEFAULT.to_owned(), &merge))
+                .unwrap();
+            pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
+            pollster::block_on(tx.commit("an empty merge as the working copy")).unwrap();
+        }
+        let merged = backend.open(root).unwrap();
+        let wc_node = merged.nodes.iter().find(|n| n.id == merged.working_copy).unwrap();
+        assert!(wc_node.is_empty && wc_node.description.is_empty());
+        assert_eq!(wc_node.parent_count, 2);
+        assert_eq!(merged.working_copy_stands_for, None);
+    }
+
+    /// A working copy with edits is work, and one on the root has no
+    /// change under it to stand for.
+    #[test]
+    fn a_working_copy_with_edits_or_on_the_root_stands_for_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = test_settings();
+        let (_workspace, _repo) =
+            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+
+        // A new repository: the working copy is empty and undescribed, on
+        // the root commit.
+        let fresh = backend.open(root).unwrap();
+        let wc_node = fresh.nodes.iter().find(|n| n.id == fresh.working_copy).unwrap();
+        assert!(wc_node.is_empty && wc_node.description.is_empty());
+        assert_eq!(wc_node.parent_count, 1);
+        assert_eq!(fresh.working_copy_stands_for, None);
+        // No bookmark names a trunk here, so there is no trunk target.
+        assert_eq!(fresh.trunk_bookmark, "");
+        assert_eq!(fresh.trunk_target, None);
+
+        // One described change up, an empty working copy stands for it.
+        std::fs::write(root.join("notes.txt"), "one\n").unwrap();
+        let base = backend.refresh(root).unwrap().working_copy;
+        backend.describe(root, &base, "base").unwrap();
+        backend.new_change(root, &base).unwrap();
+        assert_eq!(backend.open(root).unwrap().working_copy_stands_for, Some(base));
+
+        // A file saved into it, and the next refresh, end that.
+        std::fs::write(root.join("notes.txt"), "two\n").unwrap();
+        let edited = backend.refresh(root).unwrap();
+        let wc_node = edited.nodes.iter().find(|n| n.id == edited.working_copy).unwrap();
+        assert!(!wc_node.is_empty);
+        assert_eq!(edited.working_copy_stands_for, None);
     }
 
     #[test]
@@ -15616,6 +15931,192 @@ mod tests {
         // The working copy's undescribed draft has no bookmark; nothing
         // else invented entries.
         assert_eq!(snapshot.bookmarks.len(), 3);
+    }
+
+    /// A local `main` that fell behind `main@origin` keeps the trunk mark
+    /// in the bookmark list, on the old commit, while jj's `trunk()` is
+    /// the remote's. `trunk_target` names the latter, and each commit
+    /// lists the remote bookmarks on it, so the two can be told apart and
+    /// a branch that exists only on a remote has a name on its commit.
+    #[test]
+    fn the_snapshot_tells_a_stale_local_trunk_from_the_remotes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let upstream = tempfile::tempdir().unwrap();
+        let fork = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let first = build_colocated_repo(root, &backend);
+        write_repo_config(
+            root,
+            "user.name = \"Test User\"\nuser.email = \"test@example.com\"\n\
+             [revset-aliases]\n'trunk()' = 'main@origin'\n",
+        );
+        add_bare_origin(root, bare.path());
+        add_bare_remote(root, upstream.path(), "upstream");
+        add_bare_remote(root, fork.path(), "fork");
+        for remote in ["origin", "upstream", "fork"] {
+            backend
+                .push_bookmarks(root, &["main".into()], Some(remote))
+                .unwrap();
+        }
+        // A branch someone pushed that is no bookmark here.
+        let first_commit = {
+            let snapshot = backend.open(root).unwrap();
+            snapshot.nodes.iter().find(|n| n.id == first).unwrap().commit_id.clone()
+        };
+        let full_first = git(root, &["rev-parse", &first_commit]);
+        git(
+            root,
+            &["push", "--quiet", "origin", &format!("{full_first}:refs/heads/alice-topic")],
+        );
+
+        // In step: one commit is trunk under both names. Its remote
+        // bookmarks are every remote's, tracked or not, by name, and for
+        // one name `origin` first, `upstream` next, then the others; the
+        // colocated repository's own `main@git` is not one of them.
+        let snapshot = backend.refresh(root).unwrap();
+        assert_eq!(snapshot.trunk_target.as_deref(), Some(first.as_str()));
+        let trunk = snapshot.nodes.iter().find(|n| n.id == first).unwrap();
+        assert_eq!(trunk.bookmarks, ["main"]);
+        assert_eq!(
+            trunk.remote_bookmarks,
+            ["alice-topic@origin", "main@origin", "main@upstream", "main@fork"]
+        );
+        let wc = snapshot.nodes.iter().find(|n| n.id == snapshot.working_copy).unwrap();
+        assert!(wc.remote_bookmarks.is_empty());
+
+        // The remote's main moves on and a fetch brings it; the local
+        // main is then moved back to where it was.
+        let remote_first = bare_branch(bare.path(), "main").unwrap();
+        let landed = bare_commit(bare.path(), "main", &remote_first, "landed on the remote");
+        backend.git_fetch(root, Some(&["origin".to_owned()])).unwrap();
+        backend.move_bookmark(root, "main", &first).unwrap();
+
+        let snapshot = backend.open(root).unwrap();
+        let marked = snapshot.bookmarks.iter().find(|b| b.is_trunk).unwrap();
+        assert!(marked.is_local, "the local main is the bookmark marked as trunk");
+        assert_eq!(marked.target, first, "and it sits on the old commit");
+        let ahead = node_by_description(&snapshot, "landed on the remote");
+        assert!(landed.starts_with(&ahead.commit_id));
+        assert_eq!(
+            snapshot.trunk_target.as_deref(),
+            Some(ahead.id.as_str()),
+            "trunk() is the remote's commit"
+        );
+        // Trunk's commit carries trunk's bare name, as before, and the
+        // remote bookmark that is really on it.
+        assert_eq!(ahead.bookmarks, ["main"]);
+        assert_eq!(ahead.remote_bookmarks, ["main@origin"]);
+        let behind = snapshot.nodes.iter().find(|n| n.id == first).unwrap();
+        assert_eq!(behind.bookmarks, ["main"]);
+        assert_eq!(
+            behind.remote_bookmarks,
+            ["alice-topic@origin", "main@upstream", "main@fork"]
+        );
+        for node in &snapshot.nodes {
+            assert!(
+                node.remote_bookmarks.iter().all(|name| !name.ends_with("@git")),
+                "{:?}",
+                node.remote_bookmarks
+            );
+        }
+    }
+
+    /// The feature branch `feature`, published, with one commit of the
+    /// user's on it. Answers that change's id.
+    fn published_feature(root: &Path, bare: &Path, backend: &JjBackend) -> String {
+        let first = build_colocated_repo(root, backend);
+        add_bare_origin(root, bare);
+        let files = [("feature.txt", "f\n")];
+        let (feature, _) = record_change(root, backend, &first, "feature", &files);
+        backend.create_bookmark(root, "feature", &feature).unwrap();
+        let names = ["main".to_owned(), "feature".to_owned()];
+        backend.push_bookmarks(root, &names, None).unwrap();
+        feature
+    }
+
+    fn bookmark_named(root: &Path, backend: &JjBackend, name: &str) -> BookmarkState {
+        let snapshot = backend.open(root).unwrap();
+        snapshot.bookmarks.into_iter().find(|b| b.name == name && b.is_local).unwrap()
+    }
+
+    /// A teammate's commit on the shared branch that a fetch brought and
+    /// the local bookmark does not have under it: pushing the bookmark
+    /// would drop it from the branch, and the snapshot says so whether
+    /// the bookmark sits behind that commit or beside it, and whether or
+    /// not the view draws the commit.
+    #[test]
+    fn a_bookmark_says_when_its_remote_holds_a_fetched_commit_it_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let feature = published_feature(root, bare.path(), &backend);
+        let state = || {
+            let bookmark = bookmark_named(root, &backend, "feature");
+            (bookmark.sync, bookmark.remote_has_unmerged)
+        };
+        assert_eq!(state(), (SyncState::Synced, false));
+
+        // Their commit arrives, and the tracked bookmark follows it:
+        // nothing is missing.
+        let published = bare_branch(bare.path(), "feature").unwrap();
+        let theirs = bare_commit(bare.path(), "feature", &published, "theirs");
+        backend.git_fetch(root, None).unwrap();
+        assert_eq!(state(), (SyncState::Synced, false));
+
+        // Moved back here, the bookmark is behind a commit it lacks.
+        backend.move_bookmark(root, "feature", &feature).unwrap();
+        assert_eq!(state(), (SyncState::Behind, true));
+        // A lens that shows only the user's own commits does not draw
+        // theirs, and the bookmark says the same.
+        let mine_only = backend.open_with(root, &SnapshotView::Mine).unwrap();
+        assert!(!mine_only.nodes.iter().any(|n| n.description == "theirs"));
+        let bookmark = mine_only.bookmarks.iter().find(|b| b.name == "feature").unwrap();
+        assert!(bookmark.remote_has_unmerged);
+
+        // On a commit of the user's own beside theirs, it lacks it still.
+        let (mine, _) = record_change(root, &backend, &feature, "mine", &[("mine.txt", "m\n")]);
+        backend.move_bookmark(root, "feature", &mine).unwrap();
+        assert_eq!(state(), (SyncState::Diverged, true));
+
+        // Rebased onto theirs, the bookmark has it in its history.
+        let theirs_id = {
+            let (_workspace, repo) = backend.load_repo_at_head(root).unwrap();
+            let commit = resolve_change_commit(&repo, &theirs[..12]).unwrap();
+            node_id(repo.as_ref(), &commit)
+        };
+        backend.rebase_change(root, &mine, &theirs_id).unwrap();
+        assert_eq!(state(), (SyncState::Ahead, false));
+    }
+
+    /// Amending a pushed commit leaves the remote on the version it was
+    /// pushed as, which the bookmark's history does not hold. That is not
+    /// a commit a push would lose: it is the one the push replaces.
+    #[test]
+    fn a_pushed_commit_amended_here_is_not_something_the_remote_holds_unmerged() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let feature = published_feature(root, bare.path(), &backend);
+
+        backend.describe(root, &feature, "feature, amended").unwrap();
+        let bookmark = bookmark_named(root, &backend, "feature");
+        assert_eq!(bookmark.sync, SyncState::Diverged, "the remote is on the old version");
+        assert!(!bookmark.remote_has_unmerged);
+
+        // The same with their commit on top when it was amended: the
+        // whole of what the remote has was rewritten here.
+        backend.push_bookmarks(root, &["feature".into()], None).unwrap();
+        let published = bare_branch(bare.path(), "feature").unwrap();
+        bare_commit(bare.path(), "feature", &published, "theirs");
+        backend.git_fetch(root, None).unwrap();
+        backend.describe(root, &feature, "feature, amended twice").unwrap();
+        let bookmark = bookmark_named(root, &backend, "feature");
+        assert_eq!(bookmark.sync, SyncState::Diverged);
+        assert!(!bookmark.remote_has_unmerged);
     }
 
     #[test]
