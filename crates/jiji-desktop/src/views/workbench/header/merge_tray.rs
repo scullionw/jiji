@@ -16,7 +16,7 @@ use super::{title_or_none, Tray};
 use crate::logic::inspect::find_node;
 use crate::logic::merge::{
     consequences, default_description, first_parent, movable_bookmarks, moves_by_default,
-    parent_name, parents_line, refusal, related_parents, stood_in_note, trunk_to_merge,
+    parent_name, parents_line, refusal, stood_in_note, trunk_to_merge,
 };
 use crate::logic::picker::{chosen, row_labels};
 use crate::logic::text::short_id;
@@ -75,7 +75,7 @@ pub(super) struct MergeModel {
     pub(super) boxes: Vec<(String, bool)>,
     /// What the merge does; `true` marks a line in the warning tone.
     pub(super) lines: Vec<(String, bool)>,
-    /// There is another parent, and none that brings nothing.
+    /// There is another parent.
     pub(super) ready: bool,
     /// What the title says of a first parent that is not the selected
     /// change.
@@ -228,7 +228,6 @@ impl WorkbenchView {
             .collect();
         let description = self.header.merge.description.read(cx);
         let described = !description.text().trim().is_empty();
-        let blocked = related_parents(snapshot, first, &others, &movable).blocked;
         let note = self
             .header_node()
             .and_then(|selected| stood_in_note(snapshot, first, selected));
@@ -236,7 +235,7 @@ impl WorkbenchView {
             note,
             parents: parents_line(snapshot, first, &others),
             lines: consequences(snapshot, first, &others, &moving, &movable, described),
-            ready: !others.is_empty() && !blocked,
+            ready: !others.is_empty(),
             boxes: boxes
                 .iter()
                 .map(|(bookmark, checked)| (bookmark.name.clone(), *checked))
@@ -465,10 +464,8 @@ impl WorkbenchView {
 
         let hint = if ready {
             "↵ to create"
-        } else if others.is_empty() {
-            "Pick the other parent — ↑↓ or click; Space or ⌘-click for several"
         } else {
-            "A parent picked here brings nothing — unpick it to create the merge"
+            "Pick the other parent — ↑↓ or click; Space or ⌘-click for several"
         };
         let create = btn(
             "confirm-go",
@@ -928,73 +925,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn related_parents_are_said_and_only_one_that_brings_nothing_stops_the_merge(
+    fn a_parent_already_in_the_first_parents_history_is_merged_as_jj_merges_it(
         cx: &mut TestAppContext,
     ) {
-        // A parent already in the first parent's history: the old trunk,
-        // which the stack was built on.
-        let (dir, model, window) = planted_behind("merge-brings-nothing", TIP, cx);
+        // The old trunk, which the stack was built on.
+        let (dir, model, window) = planted_behind("merge-related", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         crate::testing::press(window.into(), "down", cx);
         assert_eq!(current(&view, cx).as_deref(), Some(OLD_TRUNK));
-        let stale = tray(&view, cx);
-        assert_eq!(
-            stale.lines[0],
-            (
-                "main is already in diff-virtualization's history. There is nothing to \
-                 merge from it."
-                    .to_owned(),
-                true
-            )
-        );
-        assert!(!stale.ready);
-        // Create is off: Return makes nothing, and asks the backend for
-        // nothing it would have to refuse.
-        crate::testing::press(window.into(), "enter", cx);
-        assert_eq!(done(&model, cx), None);
-        assert_eq!(picks(&view, cx).2, Tray::Merge);
-        view.read_with(cx, |view, _| assert_eq!(view.header.error, None));
-        // Unpicked, the merge is on again.
-        crate::testing::press(window.into(), "up", cx);
         assert!(tray(&view, cx).ready);
-        let _ = std::fs::remove_dir_all(dir);
-
-        // The other way round is a merge someone may want: a change that
-        // another parent already holds, merged with it all the same. With
-        // a bookmark to move, the line names what would do instead.
-        let (dir, model, window) = planted_behind("merge-first-held", "nzpwlxvr", cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        retype(window, "virtualize", cx);
-        assert_eq!(current(&view, cx).as_deref(), Some(TIP));
-        let held = tray(&view, cx);
-        assert_eq!(
-            held.lines[0],
-            (
-                "diff-model is already in diff-virtualization's history. Moving diff-model \
-                 to diff-virtualization would bring the same files without a merge."
-                    .to_owned(),
-                false
-            )
-        );
-        assert!(held.ready);
         crate::testing::press(window.into(), "enter", cx);
-        assert_eq!(made(&model, cx).1, ["nzpwlxvr", TIP]);
-        let _ = std::fs::remove_dir_all(dir);
-
-        // With none, starting a change there is the other way.
-        let (dir, model, window) = planted_behind("merge-first-held-bare", "mvkortsq", cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        retype(window, "virtualize", cx);
-        let bare = tray(&view, cx);
-        assert_eq!(
-            bare.lines[0].0,
-            "**mvko** is already in diff-virtualization's history. Starting a change on \
-             diff-virtualization would bring the same files without a merge."
-        );
-        assert!(bare.ready);
+        assert_eq!(made(&model, cx).1, [TIP, OLD_TRUNK]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

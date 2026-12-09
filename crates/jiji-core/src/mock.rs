@@ -313,17 +313,6 @@ pub fn mutation_outcome(
                     ));
                 }
             }
-            for (at, parent) in parents.iter().enumerate().skip(1) {
-                let holder = parents.iter().enumerate().find(|(other, held_by)| {
-                    *other != at && is_mock_ancestor(snapshot, parent, held_by)
-                });
-                if let Some((_, held_by)) = holder {
-                    return refused(format!(
-                        "{parent} is already in {held_by}'s history; there is nothing to \
-                         merge from it"
-                    ));
-                }
-            }
             let mut moved: Vec<String> = Vec::new();
             for name in move_bookmarks {
                 let bookmark = snapshot

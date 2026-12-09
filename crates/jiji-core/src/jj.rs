@@ -4268,11 +4268,9 @@ fn branches_resting_on(repo: &dyn Repo, commits: &[CommitId]) -> Result<Vec<Stri
 }
 
 /// What `new_merge_change` refuses in its parents; `ids` are the names
-/// the caller gave them, for the message. jj takes all of these but the
-/// root: it drops a commit named twice without a word and keeps a parent
-/// that another already holds, which is a merge that brings nothing from
-/// it. The first parent is exempt from the last: merging trunk into a
-/// branch that has no commits of its own is asked for on purpose.
+/// the caller gave them, for the message. jj refuses the root too, and
+/// drops a commit named twice without a word. Parents that are in one
+/// another's history are kept, as jj keeps them.
 fn check_merge_parents(
     repo: &dyn Repo,
     ids: &[String],
@@ -4293,18 +4291,6 @@ fn check_merge_parents(
             return Err(BackendError::MutationFailed(format!(
                 "{} is named twice; a merge takes each parent once",
                 ids[at]
-            )));
-        }
-    }
-    for (at, parent) in parents.iter().enumerate().skip(1) {
-        let holder = parents
-            .iter()
-            .enumerate()
-            .find(|(other, held_by)| *other != at && is_ancestor(repo, parent.id(), held_by.id()));
-        if let Some((other, _)) = holder {
-            return Err(BackendError::MutationFailed(format!(
-                "{} is already in {}'s history; there is nothing to merge from it",
-                ids[at], ids[other]
             )));
         }
     }
@@ -9316,11 +9302,11 @@ mod tests {
         }
     }
 
-    /// A branch with no commits of its own, behind trunk, can still get a
-    /// merge commit: the first parent may be in another parent's history,
-    /// and both are kept, in order.
+    /// Parents that are in one another's history are both kept, in order,
+    /// as `jj new` keeps them. A branch with no commits of its own, behind
+    /// trunk, gets its merge commit that way.
     #[test]
-    fn a_first_parent_that_another_parent_already_holds_is_still_merged() {
+    fn parents_in_one_anothers_history_are_both_kept() {
         let dir = tempfile::tempdir().unwrap();
         let backend = test_backend();
         let root = dir.path();
@@ -9347,6 +9333,13 @@ mod tests {
         assert!(node.is_empty && !node.has_conflict);
         let stale = after.bookmarks.iter().find(|b| b.name == "stale").unwrap();
         assert_eq!(stale.target, merge);
+
+        // The other way round: a parent the first already holds.
+        let parents = [trunk, shared];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        let merge = outcome.target_change.unwrap();
+        let after = backend.open(root).unwrap();
+        assert_eq!(node_with_id(&after, &merge).parents, parents);
     }
 
     /// What would not be a merge, or would move a bookmark from somewhere
@@ -9358,12 +9351,9 @@ mod tests {
         let backend = test_backend();
         let root = dir.path();
         let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
-        let (shared, feature_commit) = {
+        let feature_commit = {
             let snapshot = backend.open_with(root, &SnapshotView::All).unwrap();
-            (
-                node_by_description(&snapshot, "shared").id.clone(),
-                node_with_id(&snapshot, &feature).commit_id.clone(),
-            )
+            node_with_id(&snapshot, &feature).commit_id.clone()
         };
         // A bookmark torn between the branch and trunk, as two fetches
         // can leave one.
@@ -9420,20 +9410,6 @@ mod tests {
         assert_eq!(
             reason(refused(&[&feature, &root_id], &[])),
             "the root commit cannot be a parent of a merge"
-        );
-        // A parent after the first that another parent already holds: the
-        // first parent, or a later one.
-        assert_eq!(
-            reason(refused(&[&feature, &shared], &[])),
-            format!("{shared} is already in {feature}'s history; there is nothing to merge from it")
-        );
-        assert_eq!(
-            reason(refused(&[&feature, &shared, &trunk], &[])),
-            format!("{shared} is already in {feature}'s history; there is nothing to merge from it")
-        );
-        assert_eq!(
-            reason(refused(&[&shared, &feature, &trunk, &shared], &[])),
-            format!("{shared} is named twice; a merge takes each parent once")
         );
         // A change that is not there.
         let missing = refused(&[&feature, "kkkkkkkkkkkk"], &[]);

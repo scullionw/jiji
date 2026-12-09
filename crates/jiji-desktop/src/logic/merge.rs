@@ -105,15 +105,6 @@ pub fn parent_name(snapshot: &RepoSnapshot, node: &GraphNode) -> String {
     }
 }
 
-/// `parent_name` as a line of the tray marks it up: an id is strong, as
-/// ids are in every tray; a bookmark's name is plain.
-fn said(snapshot: &RepoSnapshot, node: &GraphNode) -> String {
-    match row_labels(snapshot, node).into_iter().next() {
-        Some(label) => label.text,
-        None => format!("**{}**", short_id(&node.id, 4)),
-    }
-}
-
 /// The branch a parent is named by in a merge's description, which is
 /// read in the pushed history: trunk's name if it is trunk, else its
 /// first local bookmark, else a remote bookmark's name without the
@@ -250,70 +241,6 @@ pub fn unmerged_warning(
     })
 }
 
-/// What the tray says about parents that are related, and whether that
-/// stops the merge.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Related {
-    /// One line per finding; `true` marks a line that is why Create is
-    /// off.
-    pub lines: Vec<(String, bool)>,
-    /// A chosen parent would bring nothing: the backend would refuse.
-    pub blocked: bool,
-}
-
-/// Parents that are in one another's history, as far as the snapshot
-/// shows it.
-///
-/// A chosen parent that is already in the first parent's history, or in
-/// another chosen parent's, brings nothing (git says "Already up to
-/// date"): the merge is off until it is unpicked. The first parent being
-/// in another's history is allowed, and asked for: a branch with no
-/// commits of its own that should still get a merge commit. The line
-/// then says what would bring the same files without one.
-pub fn related_parents(
-    snapshot: &RepoSnapshot,
-    first: &GraphNode,
-    others: &[&GraphNode],
-    movable: &[&BookmarkState],
-) -> Related {
-    let mut related = Related::default();
-    for other in others {
-        let holder = std::iter::once(first)
-            .chain(others.iter().copied())
-            .filter(|held_by| held_by.id != other.id)
-            .find(|held_by| is_ancestor(snapshot, &other.id, &held_by.id));
-        if let Some(held_by) = holder {
-            related.blocked = true;
-            related.lines.push((
-                format!(
-                    "{} is already in {}'s history. There is nothing to merge from it.",
-                    said(snapshot, other),
-                    said(snapshot, held_by)
-                ),
-                true,
-            ));
-        }
-    }
-    let holds_first = others
-        .iter()
-        .find(|other| is_ancestor(snapshot, &first.id, &other.id));
-    if let Some(other) = holds_first {
-        let (first_name, other_name) = (said(snapshot, first), said(snapshot, other));
-        let instead = match movable.first() {
-            Some(bookmark) => format!("Moving {} to {other_name}", bookmark.name),
-            None => format!("Starting a change on {other_name}"),
-        };
-        related.lines.push((
-            format!(
-                "{first_name} is already in {other_name}'s history. {instead} would bring \
-                 the same files without a merge."
-            ),
-            false,
-        ));
-    }
-    related
-}
-
 /// The line for work in progress that the merge leaves behind: a working
 /// copy that is neither disposable nor one of the parents stays in its
 /// own change, and its edits leave the files on disk.
@@ -384,9 +311,9 @@ pub fn parents_line(snapshot: &RepoSnapshot, first: &GraphNode, others: &[&Graph
         .join(" · ")
 }
 
-/// What the tray says the merge does, under its fields: what stops it or
-/// deserves a second look first, then what always holds, then what this
-/// choice adds. `true` marks a line in the warning tone.
+/// What the tray says the merge does, under its fields: what deserves a
+/// second look first, then what always holds, then what this choice adds.
+/// `true` marks a line in the warning tone.
 pub fn consequences(
     snapshot: &RepoSnapshot,
     first: &GraphNode,
@@ -395,10 +322,11 @@ pub fn consequences(
     movable: &[&BookmarkState],
     described: bool,
 ) -> Vec<(String, bool)> {
-    let mut lines = related_parents(snapshot, first, others, movable).lines;
-    for bookmark in movable {
-        lines.extend(unmerged_warning(snapshot, bookmark, others).map(|line| (line, true)));
-    }
+    let mut lines: Vec<(String, bool)> = movable
+        .iter()
+        .filter_map(|bookmark| unmerged_warning(snapshot, bookmark, others))
+        .map(|line| (line, true))
+        .collect();
     lines.push(("Nothing is rewritten.".into(), false));
     lines.push((
         "A clean merge gets a new empty working copy on top of it. Where both sides changed \
@@ -734,92 +662,6 @@ mod tests {
     }
 
     #[test]
-    fn a_parent_that_brings_nothing_stops_the_merge_and_says_why() {
-        let snapshot = repo();
-        let related = |first: &str, others: &[&str]| {
-            let others: Vec<&GraphNode> = others.iter().map(|id| at(&snapshot, id)).collect();
-            related_parents(
-                &snapshot,
-                at(&snapshot, first),
-                &others,
-                &movable_bookmarks(&snapshot, first),
-            )
-        };
-        // Unrelated parents: nothing to say.
-        assert_eq!(related("tip", &["trunk", "side"]), Related::default());
-
-        // Already in the first parent's history.
-        let stale = related("tip", &["old"]);
-        assert!(stale.blocked);
-        assert_eq!(
-            stale.lines,
-            [(
-                "master is already in feature-x's history. There is nothing to merge from it."
-                    .to_owned(),
-                true
-            )]
-        );
-        // Already in another chosen parent's, though not in the first's.
-        // An unnamed change is said by its id.
-        let twice = related("side", &["tip", "mid"]);
-        assert!(twice.blocked);
-        assert_eq!(
-            twice.lines,
-            [(
-                "**mid** is already in feature-x's history. There is nothing to merge from it."
-                    .to_owned(),
-                true
-            )]
-        );
-        // Each parent that brings nothing has its line.
-        let both = related("tip", &["trunk", "old", "mid"]);
-        assert!(both.blocked);
-        assert_eq!(both.lines.len(), 2);
-        assert!(both.lines.iter().all(|(_, stops)| *stops));
-    }
-
-    #[test]
-    fn a_first_parent_that_another_holds_is_merged_and_told_what_else_would_do() {
-        let mut snapshot = repo();
-        // A branch with no commits of its own, behind trunk.
-        snapshot.bookmarks.push(local("stale-branch", "base"));
-        snapshot.nodes[5].bookmarks = vec!["stale-branch".into()];
-        let related = |snapshot: &RepoSnapshot, first: &str| {
-            related_parents(
-                snapshot,
-                at(snapshot, first),
-                &[at(snapshot, "trunk")],
-                &movable_bookmarks(snapshot, first),
-            )
-        };
-        let with_bookmark = related(&snapshot, "base");
-        assert!(!with_bookmark.blocked);
-        assert_eq!(
-            with_bookmark.lines,
-            [(
-                "stale-branch is already in master@origin's history. Moving stale-branch to \
-                 master@origin would bring the same files without a merge."
-                    .to_owned(),
-                false
-            )]
-        );
-        // No bookmark to move: starting a change there is the other way.
-        snapshot.bookmarks.pop();
-        snapshot.nodes[5].bookmarks.clear();
-        let bare = related(&snapshot, "base");
-        assert!(!bare.blocked);
-        assert_eq!(
-            bare.lines,
-            [(
-                "**base** is already in master@origin's history. Starting a change on \
-                 master@origin would bring the same files without a merge."
-                    .to_owned(),
-                false
-            )]
-        );
-    }
-
-    #[test]
     fn work_in_progress_that_is_not_a_parent_is_told_it_stays_behind() {
         let mut snapshot = repo();
         let line = |snapshot: &RepoSnapshot, parents: &[&str]| left_behind(snapshot, parents);
@@ -973,9 +815,12 @@ mod tests {
         assert!(more[3].starts_with("A file can end up with more than two sides in conflict."));
         assert_eq!(more[4], "An undescribed change cannot be pushed.");
         assert_eq!(more.len(), 5);
-        // What stops the merge leads, in the warning tone.
-        let blocked = consequences(&snapshot, first, &[at(&snapshot, "old")], &[], &movable, true);
-        assert!(blocked[0].1 && blocked[0].0.contains("nothing to merge from it"));
-        assert!(blocked[1..].iter().all(|(_, warn)| !warn));
+        // A warning leads, in the warning tone.
+        let mut unmerged = snapshot.clone();
+        unmerged.bookmarks[0].remote_has_unmerged = true;
+        let movable = movable_bookmarks(&unmerged, "tip");
+        let warned = consequences(&unmerged, first, &two, &[], &movable, true);
+        assert!(warned[0].1 && warned[0].0.contains("would drop them from the branch"));
+        assert!(warned[1..].iter().all(|(_, warn)| !warn));
     }
 }

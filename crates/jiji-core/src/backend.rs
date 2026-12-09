@@ -242,13 +242,11 @@ pub trait RepoBackend: Send + Sync {
     ///
     /// Refuses, with no merge made and no bookmark moved: fewer than two
     /// parents; the same commit twice (jj would quietly drop one); the
-    /// root commit; a parent after the first that is already in another
-    /// parent's history (it would bring nothing; the first parent may be
-    /// in another's, which is how a branch with no commits of its own
-    /// gets a merge commit); a bookmark that is conflicted or is not on
-    /// the first parent; and, when the request carries the working copy's
-    /// commit, a working copy that is another commit by now. What was
-    /// snapshotted from the working copy before a refusal stays recorded.
+    /// root commit; a bookmark that is conflicted or is not on the first
+    /// parent; and, when the request carries the working copy's commit, a
+    /// working copy that is another commit by now. What was snapshotted
+    /// from the working copy before a refusal stays recorded. Parents
+    /// that are in one another's history are kept, as jj keeps them.
     fn new_merge_change(
         &self,
         path: &Path,
@@ -2043,14 +2041,6 @@ mod tests {
         let after = backend.open(dir.path()).unwrap();
         assert_eq!(node(&after, &merge).parents, parents);
         assert_eq!(bookmark(&after, "diff-virtualization").target, merge);
-        // And the old trunk is in the stack's history: nothing to merge.
-        let parents = ["lwnouzpy".to_owned(), "uvkmrtpz".to_owned()];
-        let request = NewMergeRequest {
-            parents: &parents,
-            ..request
-        };
-        assert!(backend.new_merge_change(dir.path(), &request).is_err());
-
         // A push puts the remote's branch where the bookmark is: their
         // commit is off it, as the flag warned.
         backend
@@ -2212,16 +2202,6 @@ mod tests {
         assert_eq!(
             reason(refused(&["lwnouzpy", "toznkvpq", "lwnouzpy"], &[], None)),
             "lwnouzpy is named twice; a merge takes each parent once"
-        );
-        // A parent after the first that another holds: here trunk, which
-        // every stack rests on, and a change lower in the first one's own.
-        assert_eq!(
-            reason(refused(&["lwnouzpy", "uvkmrtpz"], &[], None)),
-            "uvkmrtpz is already in lwnouzpy's history; there is nothing to merge from it"
-        );
-        assert_eq!(
-            reason(refused(&["toznkvpq", "lwnouzpy", "mvkortsq"], &[], None)),
-            "mvkortsq is already in lwnouzpy's history; there is nothing to merge from it"
         );
         let missing = refused(&["lwnouzpy", "zzzzzzzz"], &[], None);
         assert!(matches!(missing, BackendError::ChangeMissing(_)), "got {missing:?}");
