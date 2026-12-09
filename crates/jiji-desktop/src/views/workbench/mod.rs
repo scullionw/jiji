@@ -2142,4 +2142,110 @@ mod tests {
         assert!(!still_in);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// The mock repository behind trunk, with a merge of `first` and
+    /// `other` just made from the tray. The selection is on the merge, as
+    /// after any Create. Answers the merge's id. Only a merge with trunk
+    /// takes the first parent's bookmark with it.
+    fn merged(
+        name: &str,
+        first: &'static str,
+        other: &str,
+        cx: &mut TestAppContext,
+    ) -> (super::header::testing::Planted, String) {
+        use super::header::testing::{planted_behind, retype, send};
+
+        let planted = planted_behind(name, first, cx);
+        let (_, model, window) = &planted;
+        send(model, crate::app::UiIntent::Merge, cx);
+        // The filter's top match is the other parent, and Return creates.
+        retype(*window, other, cx);
+        crate::testing::press((*window).into(), "enter", cx);
+        let merge = model.read_with(cx, |model, _| {
+            let crumb = model.ui().last_mutation.as_ref().expect("a merge was made");
+            crumb.outcome.target_change.clone().unwrap()
+        });
+        (planted, merge)
+    }
+
+    /// A clean merge's own diff is empty, which reads as nothing having
+    /// happened. The pane says what it is, and what the merge brought in
+    /// is one press away: its diff against the first parent.
+    #[gpui::test]
+    fn a_clean_merge_says_so_and_compares_with_its_first_parent(cx: &mut TestAppContext) {
+        let ((dir, model, window), merge) = merged("clean-merge", "lwnouzpy", "toznkvpq", cx);
+        let view = workbench(window, cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let selected = model.read_with(&vcx, |model, _| model.ui().selected_node.clone());
+        assert_eq!(selected.as_deref(), Some(merge.as_str()));
+
+        assert!(vcx.debug_bounds("clean-merge").is_some());
+        // It is tagged for what it is, in the header and on its row, where
+        // the empty change on top of it is tagged empty.
+        assert!(vcx.debug_bounds("fact-merge").is_some());
+        assert!(vcx.debug_bounds("fact-empty").is_none());
+        let row = |tag: &str, id: &str| -> &'static str {
+            Box::leak(format!("row-{tag}-{id}").into_boxed_str())
+        };
+        let working_copy = model.read_with(&vcx, |model, _| {
+            model.snapshot().unwrap().working_copy.clone()
+        });
+        assert!(vcx.debug_bounds(row("merge", &merge)).is_some());
+        assert!(vcx.debug_bounds(row("empty", &merge)).is_none());
+        assert!(vcx.debug_bounds(row("empty", &working_copy)).is_some());
+
+        let compare = vcx
+            .debug_bounds("clean-merge-compare")
+            .expect("the comparison is offered");
+        vcx.simulate_click(compare.center(), gpui::Modifiers::none());
+        view.read_with(&vcx, |view, _| {
+            assert_eq!(view.compare, CompareMode::Change("lwnouzpy".into()));
+        });
+        // What is on screen now is that comparison, not the merge's own
+        // diff: nothing calls it a clean merge.
+        assert!(vcx.debug_bounds("clean-merge").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_merge_with_conflicts_is_not_called_clean(cx: &mut TestAppContext) {
+        // `qvlxnsry` holds a conflict, and so does a merge with it.
+        let ((dir, model, window), merge) = merged("unclean-merge", "lwnouzpy", "qvlxnsry", cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let node = model.read_with(&vcx, |model, _| {
+            let snapshot = model.snapshot().unwrap();
+            crate::logic::inspect::find_node(snapshot, &merge).unwrap().clone()
+        });
+        assert!(node.has_conflict && node.is_empty && node.parent_count == 2);
+        assert!(vcx.debug_bounds("clean-merge").is_none());
+        assert!(vcx.debug_bounds("clean-merge-compare").is_none());
+        // It is a merge all the same, and tagged one.
+        assert!(vcx.debug_bounds("fact-merge").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With a parent out of the view, the first parent drawn may be the
+    /// merge's second: the comparison would show the wrong side, and is
+    /// not offered.
+    #[gpui::test]
+    fn a_clean_merge_with_a_parent_out_of_view_offers_no_comparison(cx: &mut TestAppContext) {
+        use jiji_core::mock::MOCK_TRUNK_AHEAD as TRUNK;
+
+        let ((dir, model, window), merge) = merged("merge-parent-hidden", "lwnouzpy", TRUNK, cx);
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(vcx.debug_bounds("clean-merge-compare").is_some());
+        let mut narrowed = model.read_with(&vcx, |model, _| (**model.snapshot().unwrap()).clone());
+        let node = narrowed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == merge)
+            .unwrap();
+        // Three parents, the first of them not drawn.
+        node.parent_count = 3;
+        model.update(&mut vcx, |model, cx| model.apply_snapshot(Arc::new(narrowed), cx));
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("clean-merge").is_some());
+        assert!(vcx.debug_bounds("clean-merge-compare").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

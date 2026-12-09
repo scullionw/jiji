@@ -244,7 +244,9 @@ One look, stated once so new surfaces keep it. The tokens are in
 - **Empty is a state, not an absence.** `ui::empty_state`: the glyph on a
   hairline tile, a title, one sentence, and the jj command that would
   change it, as you would type it. Good news (`ui::all_clear`) carries a
-  check in the ok tone.
+  check in the ok tone. A clean merge's empty diff says "Clean merge",
+  with one button in the command's place: its diff against the first
+  parent, which is what the merge brought in.
 - **Figures line up.** Counts, ages, times and line numbers use tabular
   figures (`ui::Tabular`) or the mono face, so columns hold still as they
   change. Ids are always mono; a change id's unique prefix carries the

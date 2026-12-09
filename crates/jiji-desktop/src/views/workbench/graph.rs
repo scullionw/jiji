@@ -21,6 +21,7 @@ use crate::logic::graph::{
     ElisionRow, GraphModel, GraphRow, LaneTier, NodeRow, Rail, RowDensity, ELISION_ROW_HEIGHT,
 };
 use crate::logic::inspect::summary_of;
+use crate::logic::merge::untouched_tag;
 use crate::logic::pr::{pr_badge, pr_for_bookmark, PrTone};
 use crate::logic::text::counted;
 use crate::store::SavedView;
@@ -1392,13 +1393,16 @@ impl WorkbenchView {
                 );
             }
         }
-        if node.is_empty && labels.fits(34.) {
+        // "empty", or "merge" for a merge nobody had to touch.
+        if let Some(tag) = untouched_tag(node).filter(|_| labels.fits(34.)) {
+            let selector = format!("row-{tag}-{}", node.id);
             labels.add(
                 div()
                     .flex_shrink_0()
                     .text_size(px(TEXT_XS))
                     .text_color(t.text3)
-                    .child("empty"),
+                    .debug_selector(move || selector)
+                    .child(tag),
             );
         }
         let tags = labels.into_row(("more-refs", key), t);

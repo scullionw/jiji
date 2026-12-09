@@ -337,6 +337,29 @@ pub fn left_behind(snapshot: &RepoSnapshot, parents: &[&str]) -> Option<String> 
     })
 }
 
+/// The word the header and a graph row give a change that changes
+/// nothing. With more than one parent that change is a merge nobody had
+/// to touch, and "empty" would read as if nothing had happened.
+pub fn untouched_tag(node: &GraphNode) -> Option<&'static str> {
+    node.is_empty
+        .then_some(if node.parent_count > 1 { "merge" } else { "empty" })
+}
+
+/// A merge whose parents went together without a conflict. Its own diff
+/// is then empty, which to someone coming from git looks as if nothing
+/// had happened: the diff pane says what it is instead.
+pub fn is_clean_merge(node: &GraphNode) -> bool {
+    node.parent_count > 1 && !node.has_conflict
+}
+
+/// A merge's first parent, where the view can tell which that is: every
+/// parent is drawn, so the first one drawn is the first. Comparing with
+/// it shows what the merge brought in.
+pub fn drawn_first_parent(node: &GraphNode) -> Option<&str> {
+    let all_drawn = node.parents.len() == node.parent_count as usize;
+    (all_drawn && node.parent_count > 1).then(|| node.parents[0].as_str())
+}
+
 /// A refusal as the tray says it. The backend leads every mutation it
 /// refuses with the same words, "Could not apply the change", which name
 /// nothing the user did here; the tray says what was not done, and keeps
@@ -822,6 +845,44 @@ mod tests {
         // Described, it is a change that stays.
         snapshot.nodes[0].description = "wip".into();
         assert!(line(&snapshot, &["tip", "trunk"]).is_some());
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_is_tagged_empty_or_with_several_parents_a_merge() {
+        let mut one = node("a", NodeKind::Mutable, &["p"]);
+        assert_eq!(untouched_tag(&one), None);
+        one.is_empty = true;
+        assert_eq!(untouched_tag(&one), Some("empty"));
+        let mut merge = node("m", NodeKind::Mutable, &["p", "q"]);
+        // A merge that was edited is tagged no more than any other change.
+        assert_eq!(untouched_tag(&merge), None);
+        merge.is_empty = true;
+        assert_eq!(untouched_tag(&merge), Some("merge"));
+        // One of its parents is out of the view: still a merge.
+        merge.parents.pop();
+        assert_eq!(untouched_tag(&merge), Some("merge"));
+    }
+
+    #[test]
+    fn a_clean_merge_has_several_parents_and_no_conflict() {
+        let mut merge = node("m", NodeKind::Mutable, &["p", "q"]);
+        assert!(is_clean_merge(&merge));
+        merge.has_conflict = true;
+        assert!(!is_clean_merge(&merge));
+        assert!(!is_clean_merge(&node("a", NodeKind::Mutable, &["p"])));
+    }
+
+    #[test]
+    fn the_first_parent_is_known_only_when_every_parent_is_drawn() {
+        let mut merge = node("m", NodeKind::Mutable, &["p", "q"]);
+        assert_eq!(drawn_first_parent(&merge), Some("p"));
+        // Three parents, two of them drawn: the first drawn may be the
+        // second.
+        merge.parent_count = 3;
+        assert_eq!(drawn_first_parent(&merge), None);
+        // Not a merge: there is nothing to compare that the diff does not
+        // already show.
+        assert_eq!(drawn_first_parent(&node("a", NodeKind::Mutable, &["p"])), None);
     }
 
     #[test]

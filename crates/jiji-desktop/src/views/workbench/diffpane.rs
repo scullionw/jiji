@@ -9,26 +9,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, Bounds, Context, Entity, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Window,
+    div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Window,
 };
-use jiji_core::snapshot::{ChangeDiff, FileStatus};
+use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode};
 
 use super::{ShownDiff, WorkbenchView};
 use crate::app::{DiffKey, DiffLayout, DiffRead, UiIntent};
 use crate::diff::model::Prepared;
 use crate::diff::view::{DiffEvent, DiffTarget, ResolveOffer};
 use crate::logic::conflicts::{can_resolve, merge_tool_label};
-use crate::logic::inspect::{range_compare_from, resolve_compare_from, CompareMode};
+use crate::logic::inspect::{find_node, range_compare_from, resolve_compare_from, CompareMode};
+use crate::logic::merge::{drawn_first_parent, is_clean_merge, parent_name};
 use crate::logic::text::short_id;
 use crate::logic::tree::{active_row_key, build_tree_rows, visible_tree_rows, TreeFile, TreeRow};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
 use crate::ui::splitter::{moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    bounds_probe, diffstat, empty_state, h_flex, icon, icon_btn, keyboard_on, lead_bar, popover,
-    ring, scrollbar, segmented, tooltip, truncated, v_flex, IconName, InputEvent, NodeExt as _,
-    Segment, Tabbable as _, TextInput,
+    bounds_probe, btn, diffstat, empty_state, h_flex, icon, icon_btn, keyboard_on, lead_bar,
+    popover, ring, scrollbar, segmented, tooltip, truncated, v_flex, IconName, InputEvent,
+    NodeExt as _, Segment, Tabbable as _, TextInput,
 };
 
 pub(super) const TREE_MIN: f32 = 160.;
@@ -1184,6 +1185,40 @@ impl WorkbenchView {
         crate::ui::motion::breathing("diff-skeleton", el)
     }
 
+    /// The diff pane for a merge that changes nothing of its own: an
+    /// empty diff here is the merge having gone cleanly, and reads as
+    /// nothing having happened unless it is said. What the merge brought
+    /// in is its diff against the first parent, one press away where the
+    /// view can tell which parent that is.
+    fn render_clean_merge(&self, merge: &GraphNode, cx: &mut Context<Self>) -> Div {
+        let state = empty_state(
+            IconName::GitMerge,
+            "Clean merge",
+            "Its parents went together without a conflict, so the merge changes nothing itself.",
+            None,
+            cx,
+        )
+        .debug_selector(|| "clean-merge".into());
+        let Some(first) = drawn_first_parent(merge).map(str::to_owned) else {
+            return state;
+        };
+        let name = find_node(&self.snapshot, &first)
+            .map(|first| parent_name(&self.snapshot, first))
+            .unwrap_or_else(|| short_id(&first, 4).to_owned());
+        state.child(
+            div()
+                .mt(px(16.))
+                .debug_selector(|| "clean-merge-compare".into())
+                .child(
+                    btn("clean-merge-compare", "Compare with first parent")
+                        .tooltip(format!("Show what the merge brought into {name}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_compare(CompareMode::Change(first.clone()), cx)
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn render_diff_pane(
         &mut self,
         window: &mut Window,
@@ -1226,29 +1261,35 @@ impl WorkbenchView {
         let node = crate::logic::inspect::find_node(&self.snapshot, &node_id);
 
         let body: AnyElement = match &displayed {
-            Some(diff) if diff.files.is_empty() => div()
-                .size_full()
-                .child(empty_state(
-                    IconName::Commit,
-                    "No file changes",
-                    if range.is_some() {
-                        "Nothing differs across this selection — its changes cancel out."
-                    } else if self
-                        .diff
-                        .want
-                        .as_ref()
-                        .is_some_and(|want| want.from.is_some())
-                    {
-                        "Nothing differs between these two changes."
-                    } else if node.is_some_and(|node| node.is_empty) {
-                        "This change is empty — nothing differs from its parent."
-                    } else {
-                        "Nothing differs from the parent tree."
-                    },
-                    None,
-                    cx,
-                ))
-                .into_any_element(),
+            Some(diff) if diff.files.is_empty() => {
+                let compared = self
+                    .diff
+                    .want
+                    .as_ref()
+                    .is_some_and(|want| want.from.is_some());
+                // A merge's own diff, against its parents put together.
+                let own_diff = range.is_none() && !compared;
+                let merge = node.filter(|node| own_diff && is_clean_merge(node));
+                let state = match merge {
+                    Some(merge) => self.render_clean_merge(merge, cx),
+                    None => empty_state(
+                        IconName::Commit,
+                        "No file changes",
+                        if range.is_some() {
+                            "Nothing differs across this selection — its changes cancel out."
+                        } else if compared {
+                            "Nothing differs between these two changes."
+                        } else if node.is_some_and(|node| node.is_empty) {
+                            "This change is empty — nothing differs from its parent."
+                        } else {
+                            "Nothing differs from the parent tree."
+                        },
+                        None,
+                        cx,
+                    ),
+                };
+                div().size_full().child(state).into_any_element()
+            }
             Some(diff) => {
                 let mut el = v_flex()
                     .size_full()

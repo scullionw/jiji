@@ -8,7 +8,7 @@ mod merge_tray;
 mod panel;
 mod split_tray;
 #[cfg(test)]
-mod testing;
+pub(in crate::views::workbench) mod testing;
 mod trays;
 
 use std::collections::HashSet;

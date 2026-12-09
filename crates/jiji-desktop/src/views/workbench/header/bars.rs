@@ -13,7 +13,7 @@ use crate::logic::inspect::{
     bookmarks_at, children_of, find_node, move_direction, resolve_compare_from, split_path,
     stack_position, summary_of, sync_label, ChangeActions, CompareMode, MoveDirection,
 };
-use crate::logic::merge::can_merge;
+use crate::logic::merge::{can_merge, untouched_tag};
 use crate::logic::pr::{pr_badge, pr_for_bookmark, PrTone};
 use crate::logic::text::{counted, file_title, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
@@ -618,8 +618,15 @@ impl WorkbenchView {
                 .child(from_now(&node.timestamp))
                 .into_any_element(),
         );
-        if node.is_empty {
-            state.push(div().flex_shrink_0().child("empty").into_any_element());
+        // "empty", or "merge" for a merge nobody had to touch.
+        if let Some(tag) = untouched_tag(node) {
+            state.push(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(move || format!("fact-{tag}"))
+                    .child(tag)
+                    .into_any_element(),
+            );
         }
         if node.has_conflict {
             state.push(
