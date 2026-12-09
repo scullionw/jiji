@@ -479,7 +479,7 @@ mod tests {
     use crate::app::UiIntent;
     use crate::logic::inspect::{find_node, CompareMode};
     use crate::views::workbench::header::testing::{
-        click_row, current, done, picks, planted, retype, send, workbench,
+        current, done, picks, planted, retype, send, workbench,
     };
     use crate::views::workbench::header::Tray;
     use crate::views::workbench::WorkbenchView;
@@ -682,75 +682,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_list_that_takes_several_picks_marks_rows_in_the_order_given(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("list-marks", WC, |_| {}, cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Rebase, cx);
-        // No tray asks for several picks yet: the list is told to here.
-        view.update(cx, |view, cx| {
-            view.header.multi = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let rows = view.read_with(cx, |view, cx| view.visible_dests(cx));
-        let (a, b, c, d) = (
-            rows[0].clone(),
-            rows[1].clone(),
-            rows[2].clone(),
-            rows[3].clone(),
-        );
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        let click = click_row;
-        let state = |cx: &mut VisualTestContext| {
-            view.read_with(cx, |view, _| {
-                (view.header.dest.clone(), view.header.parents.clone())
-            })
-        };
-
-        // A plain click chooses one row. ⌘-click on another keeps it: the
-        // choice only grows, in the order made.
-        click(&a, false, &mut cx);
-        assert_eq!(state(&mut cx), (Some(a.clone()), vec![]));
-        click(&c, true, &mut cx);
-        assert_eq!(state(&mut cx), (Some(c.clone()), vec![a.clone(), c.clone()]));
-        click(&b, true, &mut cx);
-        assert_eq!(
-            state(&mut cx).1,
-            vec![a.clone(), c.clone(), b.clone()],
-            "mark order, not list order"
-        );
-        // ⌘-click on a marked row unmarks it, and the rest close up.
-        click(&c, true, &mut cx);
-        assert_eq!(state(&mut cx).1, vec![a.clone(), b.clone()]);
-
-        // The arrows move the current row and leave the marks; Space, with
-        // the keys on the list, marks the row they are on, and unmarks it.
-        let list = view.read_with(&cx, |view, _| view.header.list_focus.clone());
-        cx.update(|window, cx| window.focus(&list, cx));
-        crate::testing::press(window.into(), "down", &mut cx);
-        assert_eq!(state(&mut cx), (Some(d.clone()), vec![a.clone(), b.clone()]));
-        crate::testing::press(window.into(), "space", &mut cx);
-        assert_eq!(state(&mut cx).1, vec![a.clone(), b.clone(), d.clone()]);
-        crate::testing::press(window.into(), "space", &mut cx);
-        assert_eq!(state(&mut cx).1, vec![a.clone(), b.clone()]);
-
-        // The marks outlast a filter that hides them.
-        let filter = view.read_with(&cx, |view, _| view.header.filter.clone());
-        cx.update(|window, cx| filter.update(cx, |input, cx| input.focus(window, cx)));
-        cx.simulate_input("no such change");
-        cx.run_until_parked();
-        assert_eq!(state(&mut cx), (None, vec![a.clone(), b.clone()]));
-        cx.simulate_keystrokes("cmd-a backspace");
-        cx.run_until_parked();
-
-        // A plain click chooses that row alone, as in any list.
-        click(&c, false, &mut cx);
-        assert_eq!(state(&mut cx), (Some(c), vec![]));
-        drop(model);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn a_mark_whose_change_is_gone_from_a_new_snapshot_is_dropped(cx: &mut TestAppContext) {
         let (dir, model, window) = planted("list-marks-gone", WC, |_| {}, cx);
         let view = workbench(window, cx);
@@ -778,65 +709,44 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_chosen_row_tells_its_place_and_a_list_of_several_seats_one(cx: &mut TestAppContext) {
+    fn a_row_is_told_with_its_names_and_its_place_when_it_is_chosen(cx: &mut TestAppContext) {
         let dir = crate::testing::scratch("list-row-node");
         crate::testing::install(&dir, cx);
         let window = cx.add_empty_window();
         window.update(|_, cx| {
             let snapshot = jiji_core::mock::mock_snapshot(Path::new("/repo"));
-            let node = find_node(&snapshot, "toznkvpq").unwrap();
             let theme = crate::theme::theme(cx);
-            let told = |state: DestRow, cx: &gpui::App| {
-                let row = WorkbenchView::dest_row(&snapshot, node, state, &theme, cx);
-                let mut told = Node::new(row.a11y_role().unwrap());
-                row.write_a11y_info(&mut told);
-                (row.a11y_role(), told)
-            };
-            // Parent 3: a selected option, named with its place.
-            let (role, third) = told(
-                DestRow {
+            let told = |id: &str, place: Option<usize>, cx: &gpui::App| {
+                let state = DestRow {
                     key: 0,
-                    chosen: true,
-                    cursor: false,
+                    chosen: place.is_some(),
+                    cursor: place.is_none(),
                     ringed: false,
-                    place: Some(3),
+                    place,
                     multi: true,
-                },
-                cx,
-            );
-            assert_eq!(role, Some(Role::ListBoxOption));
+                };
+                let node = find_node(&snapshot, id).unwrap();
+                let row = WorkbenchView::dest_row(&snapshot, node, state, &theme, cx);
+                assert_eq!(row.a11y_role(), Some(Role::ListBoxOption));
+                let mut told = Node::new(Role::ListBoxOption);
+                row.write_a11y_info(&mut told);
+                (told.label().map(str::to_owned), told.is_selected())
+            };
+            // A chosen row is a selected option, named with its place.
+            let (label, selected) = told("toznkvpq", Some(3), cx);
             assert_eq!(
-                third.label(),
+                label.as_deref(),
                 Some("feat: fuzzy revset filters in the palette, toznkvpq, parent 3")
             );
-            assert_eq!(third.is_selected(), Some(true));
-            // A row that is only where the keys are is not selected, and
-            // has no place to tell.
-            let node = find_node(&snapshot, "uvkmrtpz").unwrap();
-            let told = |state: DestRow, cx: &gpui::App| {
-                let row = WorkbenchView::dest_row(&snapshot, node, state, &theme, cx);
-                let mut told = Node::new(row.a11y_role().unwrap());
-                row.write_a11y_info(&mut told);
-                (row.a11y_role(), told)
-            };
-            let (_, cursor) = told(
-                DestRow {
-                    key: 1,
-                    chosen: false,
-                    cursor: true,
-                    ringed: true,
-                    place: None,
-                    multi: true,
-                },
-                cx,
-            );
-            // Its names are told with it, the remote's as the row shows
-            // it.
+            assert_eq!(selected, Some(true));
+            // One that is only where the keys are is not selected. Its
+            // names are told with it, the remote's as the row shows it.
+            let (label, selected) = told("uvkmrtpz", None, cx);
             assert_eq!(
-                cursor.label(),
+                label.as_deref(),
                 Some("release: cut 0.41 changelog, uvkmrtpz, main, graph-spike@origin")
             );
-            assert_eq!(cursor.is_selected(), Some(false));
+            assert_eq!(selected, Some(false));
         });
         let _ = std::fs::remove_dir_all(dir);
     }

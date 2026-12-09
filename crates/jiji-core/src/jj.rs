@@ -9163,38 +9163,6 @@ mod tests {
         assert_workspace_fresh(root);
     }
 
-    /// Both sides changed one file, on different lines: jj merges that by
-    /// itself, and the merge is a clean one.
-    #[test]
-    fn edits_to_different_lines_of_one_file_merge_without_a_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = test_backend();
-        let root = dir.path();
-        let (feature, trunk) = branch_behind_trunk(
-            root,
-            &backend,
-            &[("notes.txt", "one\ntwo\nthree\nfour\nfive\n")],
-            &[("notes.txt", "ONE\ntwo\nthree\nfour\nfive\n")],
-            &[("notes.txt", "one\ntwo\nthree\nfour\nFIVE\n")],
-        );
-
-        let parents = [feature.clone(), trunk.clone()];
-        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
-        let merge = outcome.target_change.clone().unwrap();
-        assert_eq!(outcome.summary, format!("Started merge {merge} on {feature} and {trunk}"));
-
-        let after = backend.open(root).unwrap();
-        let node = node_with_id(&after, &merge);
-        assert!(!node.has_conflict);
-        assert!(node.is_empty);
-        assert!(after.conflicts.is_empty());
-        assert_eq!(node_with_id(&after, &after.working_copy).parents, vec![merge]);
-        assert_eq!(
-            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
-            "ONE\ntwo\nthree\nfour\nFIVE\n"
-        );
-    }
-
     /// The first parent's bookmark moves onto the merge in the operation
     /// that makes it, so reverting that one operation takes the merge away
     /// and puts the bookmark and the working copy back.

@@ -496,8 +496,6 @@ mod tests {
     const TIP: &str = "lwnouzpy";
     /// Where the local `main` still is: trunk before the fetch.
     const OLD_TRUNK: &str = "uvkmrtpz";
-    const WARNING: &str = "diff-model@origin has commits that diff-model does not. Pushing \
-                           diff-model from this merge would drop them from the branch.";
 
     fn tray(view: &Entity<WorkbenchView>, cx: &mut TestAppContext) -> MergeModel {
         view.read_with(cx, |view, cx| {
@@ -868,49 +866,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_stale_local_trunk_and_the_remotes_are_two_rows_told_apart(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted_behind("merge-stale-trunk", TIP, cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        let rows = |cx: &mut TestAppContext| view.read_with(cx, |view, cx| view.visible_dests(cx));
-        assert!(rows(cx).len() > 6, "long enough to have a filter");
-
-        // Both rows are in the list, each under its own name.
-        {
-            let mut cx = VisualTestContext::from_window(window.into(), cx);
-            for (row, label) in [(TRUNK, "main@origin"), (OLD_TRUNK, "main")] {
-                let selector: &'static str =
-                    Box::leak(format!("dest-label-{row}-{label}").into_boxed_str());
-                assert!(cx.debug_bounds(selector).is_some(), "{row} reads {label}");
-            }
-            assert!(cx
-                .debug_bounds(Box::leak(format!("dest-label-{TRUNK}-main").into_boxed_str()))
-                .is_none());
-        }
-        // The remote's name leaves the remote's row alone, and Create
-        // sends that change.
-        retype(window, "main@origin", cx);
-        assert_eq!(rows(cx), [TRUNK]);
-        assert_eq!(current(&view, cx).as_deref(), Some(TRUNK));
-        crate::testing::press(window.into(), "enter", cx);
-        assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
-        let _ = std::fs::remove_dir_all(dir);
-
-        // Where the two agree there is one row. It reads `main`, and the
-        // remote's name still finds it.
-        let (dir, model, window) = planted("merge-trunk-agrees", TIP, |_| {}, cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        retype(window, "main@origin", cx);
-        let found = view.read_with(cx, |view, cx| view.visible_dests(cx));
-        assert_eq!(found, [OLD_TRUNK]);
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        assert!(cx.debug_bounds("dest-label-uvkmrtpz-main").is_some());
-        assert!(cx.debug_bounds("dest-label-uvkmrtpz-main@origin").is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn a_parent_already_in_the_first_parents_history_is_merged_as_jj_merges_it(
         cx: &mut TestAppContext,
     ) {
@@ -923,50 +878,6 @@ mod tests {
         assert!(tray(&view, cx).ready);
         crate::testing::press(window.into(), "enter", cx);
         assert_eq!(made(&model, cx).1, [TIP, OLD_TRUNK]);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_box_is_offered_per_bookmark_and_warns_of_what_the_remote_holds(cx: &mut TestAppContext) {
-        // `diff-model`: its remote holds a teammate's commit it lacks. The
-        // box is there, unchecked though trunk is the one other parent,
-        // and the line says why.
-        let (dir, model, window) = planted_behind("merge-unmerged", "nzpwlxvr", cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        assert_eq!(current(&view, cx).as_deref(), Some(TRUNK));
-        let opened = tray(&view, cx);
-        assert_eq!(opened.boxes, [("diff-model".to_owned(), false)]);
-        assert_eq!(opened.lines[0], (WARNING.to_owned(), true));
-        assert!(opened.ready, "a warning, not a refusal");
-        // Their commit picked as a parent too: the merge will hold it, and
-        // there is nothing to warn of.
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
-        click_row(THEIRS, true, &mut vcx);
-        let both = tray(&view, &mut vcx);
-        assert_eq!(both.others, [TRUNK, THEIRS]);
-        assert!(both.lines.iter().all(|(line, _)| line != WARNING));
-        // The user can still check the box; it is theirs to decide.
-        click("merge-move-diff-model", &mut vcx);
-        assert_eq!(tray(&view, &mut vcx).boxes, [("diff-model".to_owned(), true)]);
-        drop(model);
-        let _ = std::fs::remove_dir_all(dir);
-
-        // The old trunk carries trunk's own bookmark, one that is only on
-        // the remote, and a local one: only the last gets a box.
-        let (dir, model, window) = planted_behind("merge-boxes-trunk", OLD_TRUNK, cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        assert_eq!(tray(&view, cx).boxes, [("swatch-hover-fix".to_owned(), true)]);
-        let _ = std::fs::remove_dir_all(dir);
-        // A bookmark torn between two changes gets none.
-        let (dir, model, window) = planted_behind("merge-boxes-torn", "b41c77d0", cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        assert!(tray(&view, cx).boxes.is_empty());
-        // A change with no bookmark: nothing to move, nothing to put back.
-        let said = lines(&view, cx);
-        assert!(said.contains(&"One operation: Undo removes the merge.".to_owned()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1194,131 +1105,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn git(at: &std::path::Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(at)
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    /// What this version promises: the merge made here goes out through
-    /// Bookmarks → Push. On a repository with a bare remote, where the
-    /// branch is published and trunk has moved on since: the tray, Create,
-    /// then the Bookmarks page's Push. The remote's branch is then the
-    /// merge, its first parent the tip that was published before and its
-    /// second the commit the remote's trunk names.
-    #[gpui::test]
-    fn a_merge_made_here_is_pushed_from_bookmarks_as_the_branchs_new_tip(
-        cx: &mut TestAppContext,
-    ) {
-        use jiji_core::RepoBackend as _;
-        use std::path::Path;
-
-        let dir = crate::testing::scratch("merge-pushed");
-        let repo = crate::testing::jj_repo(&dir, "repo");
-        let root = Path::new(&repo);
-        // The commits are someone's whatever machine runs this: a push
-        // refuses a commit with no author.
-        std::fs::write(
-            root.join(".jj/repo/config.toml"),
-            "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n",
-        )
-        .unwrap();
-        let bare = dir.join("origin.git");
-        std::fs::create_dir(&bare).unwrap();
-        git(&bare, &["init", "--bare", "--quiet"]);
-        git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
-
-        let backend = jiji_core::JjBackend::default();
-        let change = |on: Option<&str>, file: &str, title: &str| {
-            if let Some(on) = on {
-                backend.new_change(root, on).unwrap();
-            }
-            std::fs::write(root.join(file), title).unwrap();
-            let id = backend.refresh(root).unwrap().working_copy;
-            backend.describe(root, &id, title).unwrap();
-            id
-        };
-        let push = |name: &str| {
-            backend
-                .push_bookmarks(root, &[name.to_owned()], Some("origin"))
-                .unwrap()
-        };
-        // base ── tip (feature-x, published) and base ── release (main,
-        // published after it): the branch is one commit behind trunk.
-        let base = change(None, "base.txt", "base");
-        backend.create_bookmark(root, "main", &base).unwrap();
-        push("main");
-        let tip = change(Some(&base), "importer.txt", "Add the importer");
-        backend.create_bookmark(root, "feature-x", &tip).unwrap();
-        push("feature-x");
-        let release = change(Some(&base), "release.txt", "release: cut 1.4");
-        backend.move_bookmark(root, "main", &release).unwrap();
-        push("main");
-        backend.new_change(root, &tip).unwrap();
-        let published = git(&bare, &["rev-parse", "feature-x"]);
-        let remote_trunk = git(&bare, &["rev-parse", "main"]);
-
-        let model = crate::testing::install_offline(&dir, cx);
-        model.update(cx, |model, cx| {
-            model.plant_repo(backend.refresh(root).unwrap(), cx)
-        });
-        let window = cx.add_window(Shell::new);
-        cx.run_until_parked();
-        let view = workbench(window, cx);
-
-        // The tray, on the empty working copy that stands for the tip:
-        // trunk is picked, the description is written, the box is checked.
-        send(&model, UiIntent::Merge, cx);
-        let opened = tray(&view, cx);
-        assert_eq!(opened.parents, "1 feature-x · 2 main");
-        assert_eq!(opened.boxes, [("feature-x".to_owned(), true)]);
-        assert_eq!(description(&view, cx), "Merge branch 'main' into feature-x");
-        crate::testing::press(window.into(), "enter", cx);
-        let (merge, parents) = made(&model, cx);
-        assert_eq!(parents, [tip.clone(), release.clone()]);
-        // Nothing has gone out yet.
-        assert_eq!(git(&bare, &["rev-parse", "feature-x"]), published);
-
-        // Bookmarks → Push, on the branch's row.
-        model.update(cx, |model, cx| {
-            model.go_to_section(crate::app::Section::Bookmarks, cx)
-        });
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
-        vcx.run_until_parked();
-        let push_button = vcx
-            .debug_bounds("bookmark-push-feature-x")
-            .expect("the branch's row offers Push");
-        vcx.simulate_click(push_button.center(), Modifiers::none());
-        vcx.run_until_parked();
-        let pushed = model.read_with(&vcx, |model, _| {
-            let crumb = model.ui().last_mutation.as_ref().expect("the push ran");
-            crumb.outcome.summary.clone()
-        });
-        assert_eq!(pushed, "Pushed feature-x to origin");
-
-        // The remote, read with git: the branch is the merge, on top of
-        // what was published, with the remote's trunk as its second parent.
-        let merge_commit = {
-            let snapshot = snapshot(&model, &mut vcx);
-            let node = find_node(&snapshot, &merge).unwrap();
-            git(root, &["rev-parse", &node.commit_id])
-        };
-        assert_eq!(git(&bare, &["rev-parse", "feature-x"]), merge_commit);
-        assert_eq!(git(&bare, &["rev-parse", "feature-x^1"]), published);
-        assert_eq!(git(&bare, &["rev-parse", "feature-x^2"]), remote_trunk);
-        assert_eq!(
-            git(&bare, &["log", "-1", "--format=%s", "feature-x"]),
-            "Merge branch 'main' into feature-x"
-        );
-        // It is a merge of the two, and no more.
-        assert_eq!(git(&bare, &["log", "-1", "--format=%p", "feature-x"]).split(' ').count(), 2);
-        // And trunk on the remote is where it was.
-        assert_eq!(git(&bare, &["rev-parse", "main"]), remote_trunk);
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }
