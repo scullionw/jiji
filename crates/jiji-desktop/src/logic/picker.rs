@@ -123,23 +123,6 @@ pub fn toggle_mark(current: Option<&str>, marks: &mut Vec<String>, id: &str) {
     marks.push(id.to_owned());
 }
 
-/// "second", "third": a chosen row's place among a merge's parents, as it
-/// is read out. The first parent is not in the list.
-pub fn ordinal(place: usize) -> String {
-    match place {
-        1 => "first".into(),
-        2 => "second".into(),
-        3 => "third".into(),
-        4 => "fourth".into(),
-        5 => "fifth".into(),
-        6 => "sixth".into(),
-        7 => "seventh".into(),
-        8 => "eighth".into(),
-        9 => "ninth".into(),
-        n => format!("number {n}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,12 +352,5 @@ mod tests {
         assert_eq!(picked, ["c"]);
         toggle_mark(Some("z"), &mut picked, "c");
         assert!(picked.is_empty());
-    }
-
-    #[test]
-    fn places_are_read_out_as_words() {
-        assert_eq!(ordinal(2), "second");
-        assert_eq!(ordinal(3), "third");
-        assert_eq!(ordinal(12), "number 12");
     }
 }

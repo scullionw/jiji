@@ -13,7 +13,7 @@ use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot};
 
 use super::{kind_glyph, title_or_none, Tray};
 use crate::logic::inspect::{find_node, CompareMode};
-use crate::logic::picker::{chosen, ordinal, row_labels, toggle_mark};
+use crate::logic::picker::{chosen, row_labels, toggle_mark};
 use crate::logic::text::short_id;
 use crate::shell::Dismiss;
 use crate::theme::{theme, Theme, RADIUS_M, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
@@ -218,7 +218,7 @@ impl WorkbenchView {
             name.push_str(&format!(", {}", label.text));
         }
         if let Some(place) = state.place {
-            name.push_str(&format!(", {} parent", ordinal(place)));
+            name.push_str(&format!(", parent {place}"));
         }
         let mut row = h_flex()
             .id(("dest", state.key))
@@ -792,7 +792,7 @@ mod tests {
                 row.write_a11y_info(&mut told);
                 (row.a11y_role(), told)
             };
-            // The third parent: a selected option, named with its place.
+            // Parent 3: a selected option, named with its place.
             let (role, third) = told(
                 DestRow {
                     key: 0,
@@ -807,7 +807,7 @@ mod tests {
             assert_eq!(role, Some(Role::ListBoxOption));
             assert_eq!(
                 third.label(),
-                Some("feat: fuzzy revset filters in the palette, toznkvpq, third parent")
+                Some("feat: fuzzy revset filters in the palette, toznkvpq, parent 3")
             );
             assert_eq!(third.is_selected(), Some(true));
             // A row that is only where the keys are is not selected, and

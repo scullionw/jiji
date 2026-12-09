@@ -2119,48 +2119,6 @@ mod tests {
         assert_eq!(undone.working_copy, before.working_copy);
     }
 
-    /// The fabricated repository merges no files. The conflict it can show
-    /// is the one a parent already carries, which a merge inherits: such a
-    /// merge is the working copy, as a conflicted one is in a real
-    /// repository, and is listed with its parent's conflicted paths.
-    #[test]
-    fn mock_new_merge_on_a_conflicted_parent_is_the_working_copy() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".jj")).unwrap();
-        let backend = MockBackend::default();
-
-        let parents = ["lwnouzpy".to_owned(), "qvlxnsry".to_owned()];
-        let request = NewMergeRequest {
-            parents: &parents,
-            description: "",
-            move_bookmarks: &[],
-        };
-        let outcome = backend.new_merge_change(dir.path(), &request).unwrap();
-        let merge = outcome.target_change.clone().unwrap();
-        assert_eq!(
-            outcome.summary,
-            format!("Started merge {merge} on lwnouzpy and qvlxnsry, with conflicts")
-        );
-
-        let after = backend.open(dir.path()).unwrap();
-        assert_eq!(after.working_copy, merge);
-        let made = after.nodes.iter().find(|n| n.id == merge).unwrap();
-        assert_eq!(made.kind, crate::snapshot::NodeKind::WorkingCopy);
-        assert!(made.has_conflict);
-        assert_eq!(made.parents, parents);
-        assert!(!after.nodes.iter().any(|n| n.parents.contains(&merge)));
-        let item = after
-            .conflicts
-            .iter()
-            .find(|c| c.node_id.as_deref() == Some(merge.as_str()))
-            .expect("the merge is in the conflict list");
-        assert_eq!(item.paths, ["src/lib/components/conflicts/ConflictList.svelte"]);
-        let active = after.workstreams.iter().find(|w| w.is_active).unwrap();
-        assert!(active.node_ids.contains(&merge));
-        // The working copy it left had edits; it stays.
-        assert!(after.nodes.iter().any(|n| n.id == "ktpqsmxw"));
-    }
-
     /// The fabricated repository takes a teammate's branch over as the
     /// real one does: a tracked bookmark here and a record of whose it
     /// was, with the same refusals. Its one approximation is that the

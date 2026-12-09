@@ -198,17 +198,6 @@ fn mock_merge_child_id(index: usize) -> String {
     format!("wo{index:02}pqzu")
 }
 
-/// Whether a merge of these changes holds a conflict. Fixture diffs are
-/// static, so nothing is merged: the one conflict the fabricated
-/// repository can show is the one a parent already carries, which a merge
-/// inherits like any child.
-fn mock_merge_conflicts(snapshot: &RepoSnapshot, parents: &[String]) -> bool {
-    snapshot
-        .nodes
-        .iter()
-        .any(|n| n.has_conflict && parents.contains(&n.id))
-}
-
 /// Commit id of the version a replayed restore fabricates (forward hex,
 /// like every mock commit id; deterministic per mutation index).
 pub(crate) fn mock_version_commit_id(index: usize) -> String {
@@ -331,9 +320,6 @@ pub fn mutation_outcome(
             );
             if !moved.is_empty() {
                 summary.push_str(&format!(", moved {}", crate::jj::name_list(&moved)));
-            }
-            if mock_merge_conflicts(snapshot, parents) {
-                summary.push_str(", with conflicts");
             }
             Ok(recorded(summary, &merge_id))
         }
@@ -1091,24 +1077,13 @@ pub fn apply_mutation(
             ..
         } => {
             // The merge goes on top of the graph with the parents it was
-            // given, in order. Clean, it is finished and a new empty
-            // working copy sits on it; holding a conflict, it is the
-            // working copy itself. Fixture diffs are static, so the merge
-            // renders contentless either way: a documented mock
-            // approximation, and what a clean merge's own diff is. The
-            // working copy it leaves stays in the graph, as after the
-            // fabricated New, where jj abandons an empty undescribed one.
+            // given, in order, and a new empty working copy sits on it.
+            // Fixture diffs are static, so nothing is merged: the merge is
+            // always a clean one and renders contentless, which is what a
+            // clean merge's own diff is. The working copy it leaves stays
+            // in the graph, as after the fabricated New, where jj abandons
+            // an empty undescribed one.
             let merge_id = mock_new_change_id(index);
-            let has_conflict = mock_merge_conflicts(snapshot, parents);
-            let mut conflicted_paths: Vec<String> = snapshot
-                .conflicts
-                .iter()
-                .filter(|c| c.kind == ConflictKind::File)
-                .filter(|c| c.node_id.as_ref().is_some_and(|id| parents.contains(id)))
-                .flat_map(|c| c.paths.iter().cloned())
-                .collect();
-            conflicted_paths.sort();
-            conflicted_paths.dedup();
             snapshot.nodes.insert(
                 0,
                 GraphNode {
@@ -1124,7 +1099,7 @@ pub fn apply_mutation(
                     bookmarks: Vec::new(),
                     tags: Vec::new(),
                     is_empty: true,
-                    has_conflict,
+                    has_conflict: false,
                     is_divergent: false,
                     held: false,
                     old_copies_held: false,
@@ -1164,42 +1139,13 @@ pub fn apply_mutation(
                     label: format!("{name} moved"),
                 });
             }
-            if has_conflict {
-                retire_working_copy(snapshot);
-                if let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == merge_id) {
-                    node.kind = NodeKind::WorkingCopy;
-                }
-                set_working_copy(snapshot, &merge_id);
-                for ws in &mut snapshot.workstreams {
-                    ws.is_active = ws.node_ids.contains(&merge_id);
-                }
-                let title = description.lines().next().unwrap_or_default();
-                snapshot.conflicts.insert(
-                    0,
-                    ConflictItem {
-                        id: format!("file-{merge_id}"),
-                        kind: ConflictKind::File,
-                        summary: if title.is_empty() {
-                            format!("{merge_id} has unresolved file conflicts")
-                        } else {
-                            format!("\u{201c}{title}\u{201d} has unresolved file conflicts")
-                        },
-                        node_id: Some(merge_id.clone()),
-                        paths: conflicted_paths,
-                        more_paths: 0,
-                        targets: Vec::new(),
-                        workspace: None,
-                    },
-                );
-            } else {
-                spawn_working_copy_as(
-                    snapshot,
-                    &merge_id,
-                    &mock_merge_child_id(index),
-                    format!("0e{index:02}4af9"),
-                    index,
-                );
-            }
+            spawn_working_copy_as(
+                snapshot,
+                &merge_id,
+                &mock_merge_child_id(index),
+                format!("0e{index:02}4af9"),
+                index,
+            );
             effects.push(wc_moved_effect());
             push_op(snapshot, index, "new merge commit".to_owned(), effects);
         }

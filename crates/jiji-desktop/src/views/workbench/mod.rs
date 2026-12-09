@@ -2207,23 +2207,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[gpui::test]
-    fn a_merge_with_conflicts_is_not_called_clean(cx: &mut TestAppContext) {
-        // `qvlxnsry` holds a conflict, and so does a merge with it.
-        let ((dir, model, window), merge) = merged("unclean-merge", "lwnouzpy", "qvlxnsry", cx);
-        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
-        let node = model.read_with(&vcx, |model, _| {
-            let snapshot = model.snapshot().unwrap();
-            crate::logic::inspect::find_node(snapshot, &merge).unwrap().clone()
-        });
-        assert!(node.has_conflict && node.is_empty && node.parent_count == 2);
-        assert!(vcx.debug_bounds("clean-merge").is_none());
-        assert!(vcx.debug_bounds("clean-merge-compare").is_none());
-        // It is a merge all the same, and tagged one.
-        assert!(vcx.debug_bounds("fact-merge").is_some());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     /// With a parent out of the view, the first parent drawn may be the
     /// merge's second: the comparison would show the wrong side, and is
     /// not offered.

@@ -25,11 +25,6 @@ pub fn can_merge(node: &GraphNode) -> bool {
     !is_rewritten_copy(node)
 }
 
-/// The changes that can be other parents of a merge whose first parent is
-/// `first`: every drawn change except the first parent itself, a working
-/// copy jj would abandon on leaving it (as a parent it would put a
-/// nameless empty commit into the branch), and rows that stand for a
-/// rewritten commit.
 /// The first parent of a merge started on the selected change: that
 /// change, with one exception. A working copy that is empty and
 /// undescribed is abandoned by jj on leaving it; as a parent it would put
@@ -68,6 +63,11 @@ pub fn stood_in_note(
     })
 }
 
+/// The changes that can be other parents of a merge whose first parent is
+/// `first`: every drawn change except the first parent itself, a working
+/// copy jj would abandon on leaving it (as a parent it would put a
+/// nameless empty commit into the branch), and rows that stand for a
+/// rewritten commit.
 pub fn merge_candidates<'a>(snapshot: &'a RepoSnapshot, first: &str) -> Vec<&'a GraphNode> {
     let disposable = snapshot
         .working_copy_stands_for
@@ -123,22 +123,20 @@ pub fn branch_name(snapshot: &RepoSnapshot, node: &GraphNode) -> Option<String> 
         })
 }
 
-/// "'a'", "'a' and 'b'", "'a', 'b' and 'c'".
-fn quoted_list(names: &[String]) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
-    match quoted.as_slice() {
+/// "a", "a and b", "a, b and c".
+fn list(names: &[String]) -> String {
+    match names {
         [] => String::new(),
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
-/// The description the tray fills in, in the words git and GitHub's
-/// "Update branch" use: `Merge branch 'main' into feature-x`. A parent
-/// with no bookmark goes by its commit id (a change id means nothing on
-/// GitHub); branches are named before commits, as git does; and the
-/// " into …" is left off when the first parent has no bookmark. Empty
-/// while no other parent is chosen.
+/// The description the tray fills in. For the usual merge it is what git
+/// and GitHub's "Update branch" write: `Merge branch 'main' into
+/// feature-x`. A parent with no bookmark goes by its commit id (a change
+/// id means nothing on GitHub), and the " into …" is left off when the
+/// first parent has no bookmark. Empty while no other parent is chosen.
 pub fn default_description(
     snapshot: &RepoSnapshot,
     first: &GraphNode,
@@ -147,26 +145,14 @@ pub fn default_description(
     if others.is_empty() {
         return String::new();
     }
-    let mut branches = Vec::new();
-    let mut commits = Vec::new();
-    for other in others {
-        match branch_name(snapshot, other) {
-            Some(name) => branches.push(name),
-            None => commits.push(other.commit_id.clone()),
-        }
-    }
-    let group = |one: &str, many: &str, names: &[String]| {
-        let noun = if names.len() == 1 { one } else { many };
-        format!("{noun} {}", quoted_list(names))
-    };
-    let mut groups = Vec::new();
-    if !branches.is_empty() {
-        groups.push(group("branch", "branches", &branches));
-    }
-    if !commits.is_empty() {
-        groups.push(group("commit", "commits", &commits));
-    }
-    let mut text = format!("Merge {}", groups.join(", "));
+    let names: Vec<String> = others
+        .iter()
+        .map(|other| match branch_name(snapshot, other) {
+            Some(branch) => format!("branch '{branch}'"),
+            None => format!("commit '{}'", other.commit_id),
+        })
+        .collect();
+    let mut text = format!("Merge {}", list(&names));
     if let Some(into) = branch_name(snapshot, first) {
         text.push_str(&format!(" into {into}"));
     }
@@ -324,13 +310,13 @@ pub fn consequences(
     ));
     let names: Vec<String> = moving.iter().map(|b| b.name.clone()).collect();
     lines.push((
-        match names.as_slice() {
-            [] => "One operation: Undo removes the merge.".into(),
-            [one] => format!("One operation: Undo removes the merge and puts {one} back."),
-            [rest @ .., last] => format!(
-                "One operation: Undo removes the merge and puts {} and {last} back.",
-                rest.join(", ")
-            ),
+        if names.is_empty() {
+            "One operation: Undo removes the merge.".into()
+        } else {
+            format!(
+                "One operation: Undo removes the merge and puts {} back.",
+                list(&names)
+            )
         },
         false,
     ));
@@ -523,14 +509,10 @@ mod tests {
         assert_eq!(describe("tip", &["mid"]), "Merge commit 'c0mid' into feature-x");
         // A first parent without a bookmark: nothing to merge "into".
         assert_eq!(describe("mid", &["trunk"]), "Merge branch 'master'");
-        // Several, branches before commits.
+        // Several, in the order picked.
         assert_eq!(
-            describe("tip", &["trunk", "side"]),
-            "Merge branches 'master' and 'search' into feature-x"
-        );
-        assert_eq!(
-            describe("tip", &["mid", "trunk", "base", "side"]),
-            "Merge branches 'master' and 'search', commits 'c0mid' and 'c0base' into feature-x"
+            describe("tip", &["mid", "trunk", "side"]),
+            "Merge commit 'c0mid', branch 'master' and branch 'search' into feature-x"
         );
         // Nothing chosen yet: nothing to say.
         assert_eq!(describe("tip", &[]), "");

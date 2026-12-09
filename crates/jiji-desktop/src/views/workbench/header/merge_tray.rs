@@ -802,7 +802,7 @@ mod tests {
         // longer for trunk alone, and a conflict may have three sides.
         assert_eq!(
             description(&view, &mut cx),
-            "Merge branch 'main', commit 'f31c09ab' into diff-virtualization"
+            "Merge branch 'main' and commit 'f31c09ab' into diff-virtualization"
         );
         assert_eq!(two.boxes, [("diff-virtualization".to_owned(), false)]);
         assert!(lines(&view, &mut cx)
