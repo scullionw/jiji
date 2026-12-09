@@ -606,17 +606,17 @@ impl BookmarksView {
         if bookmark.is_local {
             if has_remotes {
                 let (name, remote) = (name.clone(), remote.clone());
-                actions = actions.child(small("push", "Push").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let (name, remote) = (name.clone(), remote.clone());
-                        this.run_one(
-                            Box::new(move |backend, path| {
-                                backend.push_bookmarks(path, &[name], remote.as_deref())
-                            }),
-                            cx,
-                        );
-                    },
-                )));
+                let selector = format!("bookmark-push-{name}");
+                let push = small("push", "Push").on_click(cx.listener(move |this, _, _, cx| {
+                    let (name, remote) = (name.clone(), remote.clone());
+                    this.run_one(
+                        Box::new(move |backend, path| {
+                            backend.push_bookmarks(path, &[name], remote.as_deref())
+                        }),
+                        cx,
+                    );
+                }));
+                actions = actions.child(div().debug_selector(move || selector).child(push));
             }
             if !bookmark.is_trunk {
                 if let Some(remote) = tracked_remote.clone() {

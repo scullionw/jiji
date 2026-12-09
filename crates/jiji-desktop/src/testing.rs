@@ -98,6 +98,14 @@ pub fn install_mock_behind(dir: &Path, cx: &mut TestAppContext) -> (Entity<AppMo
     install_backend(dir, backend, Box::new(crate::host::forge::Offline), cx)
 }
 
+/// The app over real repositories, as `install`, for a test whose
+/// repository has a remote: no forge to reach whatever the remote is,
+/// and no fetch of the app's own.
+pub fn install_offline(dir: &Path, cx: &mut TestAppContext) -> Entity<AppModel> {
+    let backend = Box::new(jiji_core::JjBackend::default());
+    install_host(dir, backend, Box::new(crate::host::forge::Offline), cx)
+}
+
 fn install_backend(
     dir: &Path,
     backend: jiji_core::MockBackend,
@@ -106,15 +114,26 @@ fn install_backend(
 ) -> (Entity<AppModel>, String) {
     let repo = dir.join("repo");
     std::fs::create_dir_all(repo.join(".jj")).unwrap();
+    let model = install_host(dir, Box::new(backend), forge, cx);
+    (model, repo.to_string_lossy().into_owned())
+}
+
+/// The app over a host of `backend` and `forge`, with upstream checks
+/// off: a fetch of the app's own would record an operation mid-test.
+fn install_host(
+    dir: &Path,
+    backend: Box<dyn jiji_core::RepoBackend>,
+    forge: Box<dyn crate::host::forge::Forge>,
+    cx: &mut TestAppContext,
+) -> Entity<AppModel> {
     let data = dir.join("data");
     let mut store = Store::at(data.clone());
     store.set_pref("upstream.interval", &0u32);
-    let model = cx.update(|cx| {
+    cx.update(|cx| {
         bind(cx);
-        let host = Host::with_backend(Box::new(backend), forge, data);
+        let host = Host::with_backend(backend, forge, data);
         AppModel::install_over(host, store, "Menlo".into(), cx)
-    });
-    (model, repo.to_string_lossy().into_owned())
+    })
 }
 
 /// A plain Git repository at `dir/name`: what the app offers to set jj up

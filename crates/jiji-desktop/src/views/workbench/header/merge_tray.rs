@@ -1444,4 +1444,132 @@ mod tests {
         assert_eq!(picks(&view, cx).2, Tray::Merge);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    fn git(at: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// What this version promises: the merge made here goes out through
+    /// Bookmarks → Push. On a repository with a bare remote, where the
+    /// branch is published and trunk has moved on since: the tray, Create,
+    /// then the Bookmarks page's Push. The remote's branch is then the
+    /// merge, its first parent the tip that was published before and its
+    /// second the commit the remote's trunk names.
+    #[gpui::test]
+    fn a_merge_made_here_is_pushed_from_bookmarks_as_the_branchs_new_tip(
+        cx: &mut TestAppContext,
+    ) {
+        use jiji_core::RepoBackend as _;
+        use std::path::Path;
+
+        let dir = crate::testing::scratch("merge-pushed");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let root = Path::new(&repo);
+        // The commits are someone's whatever machine runs this: a push
+        // refuses a commit with no author.
+        std::fs::write(
+            root.join(".jj/repo/config.toml"),
+            "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n",
+        )
+        .unwrap();
+        let bare = dir.join("origin.git");
+        std::fs::create_dir(&bare).unwrap();
+        git(&bare, &["init", "--bare", "--quiet"]);
+        git(root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+
+        let backend = jiji_core::JjBackend::default();
+        let change = |on: Option<&str>, file: &str, title: &str| {
+            if let Some(on) = on {
+                backend.new_change(root, on).unwrap();
+            }
+            std::fs::write(root.join(file), title).unwrap();
+            let id = backend.refresh(root).unwrap().working_copy;
+            backend.describe(root, &id, title).unwrap();
+            id
+        };
+        let push = |name: &str| {
+            backend
+                .push_bookmarks(root, &[name.to_owned()], Some("origin"))
+                .unwrap()
+        };
+        // base ── tip (feature-x, published) and base ── release (main,
+        // published after it): the branch is one commit behind trunk.
+        let base = change(None, "base.txt", "base");
+        backend.create_bookmark(root, "main", &base).unwrap();
+        push("main");
+        let tip = change(Some(&base), "importer.txt", "Add the importer");
+        backend.create_bookmark(root, "feature-x", &tip).unwrap();
+        push("feature-x");
+        let release = change(Some(&base), "release.txt", "release: cut 1.4");
+        backend.move_bookmark(root, "main", &release).unwrap();
+        push("main");
+        backend.new_change(root, &tip).unwrap();
+        let published = git(&bare, &["rev-parse", "feature-x"]);
+        let remote_trunk = git(&bare, &["rev-parse", "main"]);
+
+        let model = crate::testing::install_offline(&dir, cx);
+        model.update(cx, |model, cx| {
+            model.plant_repo(backend.refresh(root).unwrap(), cx)
+        });
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+
+        // The tray, on the empty working copy that stands for the tip:
+        // trunk is picked, the description is written, the box is checked.
+        send(&model, UiIntent::Merge, cx);
+        let opened = tray(&view, cx);
+        assert_eq!(opened.parents, "1 feature-x · 2 main");
+        assert_eq!(opened.boxes, [("feature-x".to_owned(), true)]);
+        assert_eq!(description(&view, cx), "Merge branch 'main' into feature-x");
+        crate::testing::press(window.into(), "enter", cx);
+        let (merge, parents) = made(&model, cx);
+        assert_eq!(parents, [tip.clone(), release.clone()]);
+        // Nothing has gone out yet.
+        assert_eq!(git(&bare, &["rev-parse", "feature-x"]), published);
+
+        // Bookmarks → Push, on the branch's row.
+        model.update(cx, |model, cx| {
+            model.go_to_section(crate::app::Section::Bookmarks, cx)
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        let push_button = vcx
+            .debug_bounds("bookmark-push-feature-x")
+            .expect("the branch's row offers Push");
+        vcx.simulate_click(push_button.center(), Modifiers::none());
+        vcx.run_until_parked();
+        let pushed = model.read_with(&vcx, |model, _| {
+            let crumb = model.ui().last_mutation.as_ref().expect("the push ran");
+            crumb.outcome.summary.clone()
+        });
+        assert_eq!(pushed, "Pushed feature-x to origin");
+
+        // The remote, read with git: the branch is the merge, on top of
+        // what was published, with the remote's trunk as its second parent.
+        let merge_commit = {
+            let snapshot = snapshot(&model, &mut vcx);
+            let node = find_node(&snapshot, &merge).unwrap();
+            git(root, &["rev-parse", &node.commit_id])
+        };
+        assert_eq!(git(&bare, &["rev-parse", "feature-x"]), merge_commit);
+        assert_eq!(git(&bare, &["rev-parse", "feature-x^1"]), published);
+        assert_eq!(git(&bare, &["rev-parse", "feature-x^2"]), remote_trunk);
+        assert_eq!(
+            git(&bare, &["log", "-1", "--format=%s", "feature-x"]),
+            "Merge branch 'main' into feature-x"
+        );
+        // It is a merge of the two, and no more.
+        assert_eq!(git(&bare, &["log", "-1", "--format=%p", "feature-x"]).split(' ').count(), 2);
+        // And trunk on the remote is where it was.
+        assert_eq!(git(&bare, &["rev-parse", "main"]), remote_trunk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
