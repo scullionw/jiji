@@ -741,10 +741,148 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    /// A real repository with a branch published and trunk moved on since,
+    /// and the tray's merge of trunk into the branch made, the bookmark
+    /// with it:
+    ///
+    /// ```text
+    /// base ── a1 ── a2 (feature-x@origin, pull request #7) ── merge (feature-x)
+    ///    └── release (main) ──────────────────────────────────┘
+    /// ```
+    ///
+    /// The remote it names is GitHub's, so that the app takes it for one;
+    /// its pushes go to a bare repository beside it. Planning only reads,
+    /// so nothing is ever asked of the remote it names.
+    struct MergedBranch {
+        dir: PathBuf,
+        repo: String,
+        bare_url: String,
+        backend: jiji_core::JjBackend,
+        a1: String,
+        a2: String,
+        merge: String,
+        /// The commit of `a2`: the head pull request #7 has.
+        published: String,
+    }
+
+    impl MergedBranch {
+        const GITHUB: &'static str = "https://github.com/jiji-mock/workbench.git";
+
+        /// `config` is added to the repository's jj config.
+        fn new(name: &str, config: &str) -> Self {
+            use jiji_core::snapshot::NewMergeRequest;
+
+            let dir = crate::testing::scratch(name);
+            let repo = crate::testing::jj_repo(&dir, "repo");
+            let root = Path::new(&repo);
+            // A push refuses a commit with no author.
+            let user = "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n";
+            std::fs::write(root.join(".jj/repo/config.toml"), format!("{user}{config}")).unwrap();
+            let bare = dir.join("origin.git");
+            std::fs::create_dir(&bare).unwrap();
+            git(&bare, &["init", "--bare", "--quiet"]);
+            git(root, &["remote", "add", "origin", Self::GITHUB]);
+            let branch = Self {
+                bare_url: bare.to_str().unwrap().to_owned(),
+                backend: jiji_core::JjBackend::default(),
+                repo: repo.clone(),
+                dir,
+                a1: String::new(),
+                a2: String::new(),
+                merge: String::new(),
+                published: String::new(),
+            };
+            let backend = &branch.backend;
+            let change = |on: Option<&str>, file: &str, title: &str| {
+                if let Some(on) = on {
+                    backend.new_change(root, on).unwrap();
+                }
+                std::fs::write(root.join(file), title).unwrap();
+                let id = backend.refresh(root).unwrap().working_copy;
+                backend.describe(root, &id, title).unwrap();
+                id
+            };
+            let base = change(None, "base.txt", "base");
+            backend.create_bookmark(root, "main", &base).unwrap();
+            branch.push("main");
+            let a1 = change(Some(&base), "importer.txt", "Add the importer");
+            let a2 = change(Some(&a1), "dates.txt", "Parse dates in the importer");
+            backend.create_bookmark(root, "feature-x", &a2).unwrap();
+            branch.push("feature-x");
+            let release = change(Some(&base), "release.txt", "release: cut 1.4");
+            backend.move_bookmark(root, "main", &release).unwrap();
+            branch.push("main");
+            backend.new_change(root, &a2).unwrap();
+            let published = branch.commit_of(&a2);
+            // The tray's merge: trunk into the branch, the bookmark with it.
+            let parents = [a2.clone(), release];
+            let merge = backend
+                .new_merge_change(
+                    root,
+                    &NewMergeRequest {
+                        parents: &parents,
+                        description: "Merge branch 'main' into feature-x",
+                        move_bookmarks: &["feature-x".to_owned()],
+                        working_copy: None,
+                    },
+                )
+                .unwrap()
+                .target_change
+                .unwrap();
+            Self {
+                a1,
+                a2,
+                merge,
+                published,
+                ..branch
+            }
+        }
+
+        fn root(&self) -> &Path {
+            Path::new(&self.repo)
+        }
+
+        fn push(&self, name: &str) {
+            let root = self.root();
+            git(root, &["remote", "set-url", "origin", &self.bare_url]);
+            let pushed = self
+                .backend
+                .push_bookmarks(root, &[name.to_owned()], Some("origin"));
+            git(root, &["remote", "set-url", "origin", Self::GITHUB]);
+            pushed.unwrap();
+        }
+
+        fn commit_of(&self, change: &str) -> String {
+            let snapshot = self.backend.refresh(self.root()).unwrap();
+            let node = snapshot.nodes.iter().find(|n| n.id == change).unwrap();
+            node.commit_id.clone()
+        }
+
+        /// GitHub with pull request #7 open for the branch as it was
+        /// published, and the repository open in a host over it.
+        fn host(&self) -> (crate::testing::forge::Fixture, Arc<Host>, String) {
+            use crate::testing::forge::{open_pr, Fixture};
+
+            let fixture = Fixture::new();
+            fixture.github().prs = vec![open_pr(
+                7,
+                "feature-x",
+                "main",
+                &self.published,
+                "Add the importer",
+            )];
+            let (host, _events) = Host::with_backend(
+                Box::new(jiji_core::JjBackend::default()),
+                fixture.boxed(),
+                self.dir.join("data"),
+            );
+            let path = host.open_repo(&self.repo).unwrap().repo_path.clone();
+            (fixture, host, path)
+        }
+    }
+
     /// A published branch after trunk was merged into it and the bookmark
-    /// moved onto the merge: what Publish and Land plan for it. A real
-    /// repository, GitHub as the fixture has it; planning only reads, so
-    /// nothing is asked of the remote the repository names.
+    /// moved onto the merge: what Publish and Land plan for it.
     ///
     /// Publish pushes the merge with the commits it shares its segment
     /// with, and leaves the pull request's title alone. Land waits for
@@ -752,100 +890,18 @@ mod tests {
     /// head and clears the merge away with the rest of what landed. The
     /// merge is never something to rebase: the one change moved onto
     /// trunk is the working copy that sat on it.
-    ///
-    /// Not pinned, because not right yet (Publish with a merge on top is
-    /// a follow-up): a merge alone in its segment, under a bookmark of its
-    /// own or on settled commits, is an all-empty segment to Publish,
-    /// which skips its push and its pull request.
     #[test]
     fn a_branch_with_trunk_merged_into_it_is_published_and_landed_with_the_merge() {
-        use crate::testing::forge::{open_pr, Fixture};
-        use jiji_core::snapshot::NewMergeRequest;
         use jiji_forge::{LandAction, SubmitAction, SubmitHead};
-        // The remote the repository names is GitHub's, so that the app
-        // takes it for one; pushes go to a bare repository beside it.
-        const GITHUB: &str = "https://github.com/jiji-mock/workbench.git";
 
-        let dir = crate::testing::scratch("merge-on-top-plans");
-        let repo = crate::testing::jj_repo(&dir, "repo");
-        let root = Path::new(&repo);
-        std::fs::write(
-            root.join(".jj/repo/config.toml"),
-            "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n",
-        )
-        .unwrap();
-        let bare = dir.join("origin.git");
-        std::fs::create_dir(&bare).unwrap();
-        git(&bare, &["init", "--bare", "--quiet"]);
-        let bare_url = bare.to_str().unwrap().to_owned();
-        git(root, &["remote", "add", "origin", GITHUB]);
-        let backend = jiji_core::JjBackend::default();
-        let change = |on: Option<&str>, file: &str, title: &str| {
-            if let Some(on) = on {
-                backend.new_change(root, on).unwrap();
-            }
-            std::fs::write(root.join(file), title).unwrap();
-            let id = backend.refresh(root).unwrap().working_copy;
-            backend.describe(root, &id, title).unwrap();
-            id
-        };
-        let push = |name: &str| {
-            git(root, &["remote", "set-url", "origin", &bare_url]);
-            let pushed = backend.push_bookmarks(root, &[name.to_owned()], Some("origin"));
-            git(root, &["remote", "set-url", "origin", GITHUB]);
-            pushed.unwrap();
-        };
-        let commit_of = |change: &str| {
-            let snapshot = backend.refresh(root).unwrap();
-            let node = snapshot.nodes.iter().find(|n| n.id == change).unwrap();
-            node.commit_id.clone()
-        };
-        // base ── a1 ── a2 (feature-x, published, pull request #7) and
-        // base ── release (main, published after it).
-        let base = change(None, "base.txt", "base");
-        backend.create_bookmark(root, "main", &base).unwrap();
-        push("main");
-        let a1 = change(Some(&base), "importer.txt", "Add the importer");
-        let a2 = change(Some(&a1), "dates.txt", "Parse dates in the importer");
-        backend.create_bookmark(root, "feature-x", &a2).unwrap();
-        push("feature-x");
-        let release = change(Some(&base), "release.txt", "release: cut 1.4");
-        backend.move_bookmark(root, "main", &release).unwrap();
-        push("main");
-        backend.new_change(root, &a2).unwrap();
-        let fixture = Fixture::new();
-        fixture.github().prs = vec![open_pr(
-            7,
-            "feature-x",
-            "main",
-            &commit_of(&a2),
-            "Add the importer",
-        )];
+        let branch = MergedBranch::new("merge-on-top-plans", "");
+        let (a1, a2, merge) = (branch.a1.clone(), branch.a2.clone(), branch.merge.clone());
+        let (fixture, host, path) = branch.host();
+        let working_copy = host.snapshot_for(&path).unwrap().working_copy.clone();
+        let push = |name: &str| branch.push(name);
+        let commit_of = |change: &str| branch.commit_of(change);
+        let dir = branch.dir.clone();
 
-        // The tray's merge: trunk into the branch, the bookmark with it.
-        let parents = [a2.clone(), release.clone()];
-        let merge = backend
-            .new_merge_change(
-                root,
-                &NewMergeRequest {
-                    parents: &parents,
-                    description: "Merge branch 'main' into feature-x",
-                    move_bookmarks: &["feature-x".to_owned()],
-                    working_copy: None,
-                },
-            )
-            .unwrap()
-            .target_change
-            .unwrap();
-
-        let (host, _events) = Host::with_backend(
-            Box::new(jiji_core::JjBackend::default()),
-            fixture.boxed(),
-            dir.join("data"),
-        );
-        let opened = host.open_repo(&repo).unwrap();
-        let path = opened.repo_path.clone();
-        let working_copy = opened.working_copy.clone();
         let head = SubmitHead::Bookmark {
             name: "feature-x".into(),
         };
@@ -930,6 +986,55 @@ mod tests {
         assert_eq!(fixture.take_asked(), Vec::<String>::new());
         host.close_repo(&path);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same merge where the branch's pushed commits are settled: the
+    /// user's `immutable_heads()` takes in every remote bookmark, the
+    /// setup the issue was written from. The merge is then all there is
+    /// under the bookmark, and it changes nothing itself, so Publish
+    /// skips it and Land cannot go on. Neither plans anything, as before.
+    /// What they say is what is the case and how the merge reaches the
+    /// branch: by Push in Bookmarks. The pull request holds the branch's
+    /// commits; nothing tells the user to close it or to abandon the
+    /// merge.
+    #[test]
+    fn a_merge_alone_on_settled_commits_is_sent_to_push_by_publish_and_land() {
+        use jiji_forge::SubmitHead;
+
+        let settled = "[revset-aliases]\n\"immutable_heads()\" = \
+                       \"builtin_immutable_heads() | remote_bookmarks()\"\n";
+        let branch = MergedBranch::new("merge-on-settled-plans", settled);
+        let (fixture, host, path) = branch.host();
+        let head = SubmitHead::Bookmark {
+            name: "feature-x".into(),
+        };
+
+        let publish = host.submit_plan(&path, &head, None).unwrap();
+        assert_eq!(publish.segments.len(), 1);
+        assert_eq!(publish.segments[0].change_ids, [branch.merge.as_str()]);
+        assert!(publish.actions.is_empty(), "{:?}", publish.actions);
+        assert!(publish.blockers.is_empty(), "{:?}", publish.blockers);
+        assert_eq!(
+            publish.warnings,
+            ["the merge under \u{201c}feature-x\u{201d} changes nothing itself, and Publish \
+              does not push it; push \u{201c}feature-x\u{201d} from Bookmarks (jj git push -b \
+              feature-x) to put it on the branch"]
+        );
+
+        let land = host.land_plan(&path, "feature-x", None).unwrap();
+        assert!(land.actions.is_empty(), "{:?}", land.actions);
+        let said: Vec<&str> = land.blockers.iter().map(|b| b.message.as_str()).collect();
+        assert_eq!(
+            said,
+            ["\u{201c}feature-x\u{201d} and its GitHub branch differ, and Publish does not \
+              push the merge under it, which changes nothing itself. Push \
+              \u{201c}feature-x\u{201d} from Bookmarks (jj git push -b feature-x) to put the \
+              merge on #7's branch, then land"]
+        );
+        // Planning only read.
+        assert_eq!(fixture.take_asked(), Vec::<String>::new());
+        host.close_repo(&path);
+        let _ = std::fs::remove_dir_all(&branch.dir);
     }
 
     #[test]

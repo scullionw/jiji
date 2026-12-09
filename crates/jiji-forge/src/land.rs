@@ -1858,7 +1858,25 @@ pub fn plan_land(
         // Merge run: nothing below is pending — evaluate the candidate.
         let raw = &raw_segments[*index];
         let (_, top_commit) = segment_span(raw);
-        if !bookmark_synced(snapshot, raw.bookmark) && raw.nodes.iter().all(|n| n.is_empty) {
+        let all_empty = raw.nodes.iter().all(|n| n.is_empty);
+        if !bookmark_synced(snapshot, raw.bookmark)
+            && all_empty
+            && raw.nodes.iter().any(|n| n.parent_count > 1)
+        {
+            // A merge that went cleanly is empty too, and Publish skips
+            // it by the same rule, so "publish first" would go back and
+            // forth here as well. But the merge is how trunk came into
+            // the branch, on top of commits the pull request holds: there
+            // is nothing to close or abandon. It reaches the branch by a
+            // push of the bookmark itself.
+            blockers.push(LandBlocker::needs_user(format!(
+                "\u{201c}{0}\u{201d} and its GitHub branch differ, and Publish does not push \
+                 the merge under it, which changes nothing itself. Push \u{201c}{0}\u{201d} \
+                 from Bookmarks (jj git push -b {0}) to put the merge on #{1}'s branch, then \
+                 land",
+                raw.bookmark, pr.number
+            )));
+        } else if !bookmark_synced(snapshot, raw.bookmark) && all_empty {
             // Publish does not push a segment whose changes are all
             // empty, so "publish first" would send the two commands back
             // and forth. A rebase makes a change empty when trunk already
@@ -6834,6 +6852,69 @@ mod tests {
         let outcome = execute_land(&plan, &vcs, &forge).unwrap();
         assert!(!outcome.failed, "{:?}", outcome.steps);
         assert!(vcs.tip_asked.borrow().is_empty());
+    }
+
+    /// A merge of trunk into a branch whose commits are settled (pushed,
+    /// and immutable by the user's `immutable_heads()`) is all there is
+    /// under the branch's bookmark, and it is empty. It is not a change
+    /// with nothing left to land: the pull request holds the branch's
+    /// commits, and to close it would be wrong. Land says what is in the
+    /// way and how the merge reaches the branch. It plans what it planned.
+    #[test]
+    fn a_merge_alone_under_a_bookmark_is_sent_to_push_and_not_told_to_close() {
+        let mut merge = node(
+            "mg",
+            "Merge branch 'main' into feature-x",
+            NodeKind::Mutable,
+            &["a2", "rel"],
+            &["feature-x"],
+        );
+        merge.is_empty = true;
+        let snap = snapshot(
+            vec![
+                merge,
+                node("a2", "Parse dates in the importer", NodeKind::Immutable, &["a1"], &[]),
+                node("a1", "Add the importer", NodeKind::Immutable, &["m"], &[]),
+                node("rel", "release: cut 1.4", NodeKind::Immutable, &["m"], &["main"]),
+                node("m", "base", NodeKind::Immutable, &[], &[]),
+            ],
+            vec![
+                bookmark("main", "rel", SyncState::Synced, true),
+                bookmark("feature-x", "mg", SyncState::Ahead, false),
+            ],
+        );
+        let prs = pr_state(vec![open_pr(7, "feature-x", "main")], false);
+        let mut forge = StubLandForge::default();
+        forge.states.insert(7, ready_state());
+        let plan_of = |snap: &RepoSnapshot| {
+            plan_land(snap, &prs, &forge_repo(), "feature-x", &forge, &at_plan(), &opts()).unwrap()
+        };
+        let plan = plan_of(&snap);
+        let said: Vec<&str> = plan.blockers.iter().map(|b| b.message.as_str()).collect();
+        assert_eq!(
+            said,
+            ["\u{201c}feature-x\u{201d} and its GitHub branch differ, and Publish does not \
+              push the merge under it, which changes nothing itself. Push \
+              \u{201c}feature-x\u{201d} from Bookmarks (jj git push -b feature-x) to put the \
+              merge on #7's branch, then land"]
+        );
+        // The user has to act, as before, and nothing is planned, as before.
+        assert!(!plan.blockers[0].wait && !plan.blockers[0].fetch);
+        assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+
+        // An empty change that is no merge is told as it always was.
+        let mut emptied = snap.clone();
+        emptied.nodes[0].parents.truncate(1);
+        emptied.nodes[0].parent_count = 1;
+        let plan = plan_of(&emptied);
+        let said: Vec<&str> = plan.blockers.iter().map(|b| b.message.as_str()).collect();
+        assert_eq!(
+            said,
+            ["every change under \u{201c}feature-x\u{201d} is empty here, so nothing is left \
+              to land through #7, and Publish does not push an empty segment. Close #7 and \
+              abandon the change, or give it content; then publish, and land the rest"]
+        );
+        assert!(plan.actions.is_empty(), "{:?}", plan.actions);
     }
 
     /// A rebase can leave a change empty: trunk already has what it did.

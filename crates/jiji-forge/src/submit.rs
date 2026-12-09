@@ -797,16 +797,30 @@ pub fn plan_submit(
         // base below the next segment — and a derived bookmark for it is
         // never created (nothing would publish under it).
         if seg.nodes.iter().all(|n| n.is_empty) {
-            warnings.push(if seg.create_at.is_some() {
-                format!(
+            // A merge that went cleanly is empty as well, and is not a
+            // change with nothing left in it: it is how trunk came into
+            // the branch. It is skipped like the rest (the rule is the
+            // same), and told as what it is, with the way it does reach
+            // the branch.
+            let merge = seg.nodes.iter().any(|n| n.parent_count > 1);
+            warnings.push(match (merge, seg.create_at.is_some()) {
+                (true, true) => "the merge on top changes nothing itself, and Publish makes \
+                                 no bookmark, push or PR for it; to put it on a branch, move \
+                                 that branch's bookmark onto it and push it from Bookmarks"
+                    .to_owned(),
+                (true, false) => format!(
+                    "the merge under \u{201c}{name}\u{201d} changes nothing itself, and \
+                     Publish does not push it; push \u{201c}{name}\u{201d} from Bookmarks \
+                     (jj git push -b {name}) to put it on the branch"
+                ),
+                (false, true) => format!(
                     "every change under \u{201c}{name}\u{201d} is empty; skipping its \
                      bookmark, push, and PR"
-                )
-            } else {
-                format!(
+                ),
+                (false, false) => format!(
                     "every change under \u{201c}{name}\u{201d} is empty; skipping its \
                      push and PR"
-                )
+                ),
             });
             effective_base = name.to_owned();
             segments.push(segment);
@@ -3206,6 +3220,107 @@ mod tests {
         assert!(
             plan.warnings.iter().any(|w| w.contains("100 most recently")),
             "truncation warned: {:?}",
+            plan.warnings
+        );
+    }
+
+    /// A merge that went cleanly is empty too, and Publish skips it by the
+    /// same rule. What it says of it is another matter: the merge is how
+    /// trunk came into the branch, it is not pushed here, and Push in
+    /// Bookmarks is how it gets there. The plan is the one it was.
+    #[test]
+    fn a_merge_alone_under_a_bookmark_is_skipped_and_told_how_it_is_pushed() {
+        // The commits under the merge are settled (pushed, and immutable
+        // by the user's `immutable_heads()`), so the merge is all there
+        // is under the branch's bookmark.
+        let mut merge = node(
+            "mg",
+            "Merge branch 'main' into feature-x",
+            NodeKind::Mutable,
+            &["a2", "rel"],
+            &["feature-x"],
+        );
+        merge.is_empty = true;
+        let snap = snapshot(
+            vec![
+                merge,
+                node("a2", "Parse dates in the importer", NodeKind::Immutable, &["a1"], &[]),
+                node("a1", "Add the importer", NodeKind::Immutable, &["m"], &[]),
+                node("rel", "release: cut 1.4", NodeKind::Immutable, &["m"], &["main"]),
+                node("m", "base", NodeKind::Immutable, &[], &[]),
+            ],
+            vec![
+                bookmark("main", "rel", SyncState::Synced, true),
+                bookmark("feature-x", "mg", SyncState::Ahead, false),
+            ],
+        );
+        let prs = pr_state(vec![open_pr(7, "feature-x", "main")], false);
+        let plan_of = |snap: &RepoSnapshot, head: &SubmitHead| {
+            let options = SubmitOptions::default();
+            plan_submit(snap, &prs, &forge_repo(), head, &NoComments, None, &options).unwrap()
+        };
+        let plan = plan_of(&snap, &by_bookmark("feature-x"));
+        assert_eq!(
+            plan.warnings,
+            ["the merge under \u{201c}feature-x\u{201d} changes nothing itself, and Publish \
+              does not push it; push \u{201c}feature-x\u{201d} from Bookmarks (jj git push -b \
+              feature-x) to put it on the branch"]
+        );
+        // What is planned is what was planned before: nothing.
+        assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert_eq!(plan.segments.len(), 1);
+        assert_eq!(plan.segments[0].change_ids, ["mg"]);
+
+        // The merge with no bookmark on it, on a branch that kept its
+        // own: the bookmark Publish would have made for the merge is not
+        // made either.
+        let mut unnamed = snap.clone();
+        unnamed.nodes[0].bookmarks.clear();
+        for under in &mut unnamed.nodes[1..3] {
+            under.kind = NodeKind::Mutable;
+        }
+        unnamed.nodes[1].bookmarks = vec!["feature-x".into()];
+        unnamed.bookmarks[1] = bookmark("feature-x", "a2", SyncState::Synced, false);
+        let head = by_change("mg");
+        let plan = plan_of(&unnamed, &head);
+        assert!(
+            plan.warnings.contains(
+                &"the merge on top changes nothing itself, and Publish makes no bookmark, \
+                  push or PR for it; to put it on a branch, move that branch's bookmark onto \
+                  it and push it from Bookmarks"
+                    .to_owned()
+            ),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            !plan
+                .actions
+                .iter()
+                .any(|a| matches!(a, SubmitAction::CreateBookmark { .. })),
+            "{:?}",
+            plan.actions
+        );
+
+        // An empty change that is no merge is told as it always was.
+        let mut emptied = snap.clone();
+        emptied.nodes[0].parents.truncate(1);
+        emptied.nodes[0].parent_count = 1;
+        assert_eq!(
+            plan_of(&emptied, &by_bookmark("feature-x")).warnings,
+            ["every change under \u{201c}feature-x\u{201d} is empty; skipping its push and PR"]
+        );
+        let mut unnamed_empty = unnamed.clone();
+        unnamed_empty.nodes[0].parents.truncate(1);
+        unnamed_empty.nodes[0].parent_count = 1;
+        let plan = plan_of(&unnamed_empty, &head);
+        assert!(
+            plan.warnings.iter().any(|w| {
+                w.starts_with("every change under \u{201c}")
+                    && w.ends_with("is empty; skipping its bookmark, push, and PR")
+            }),
+            "{:?}",
             plan.warnings
         );
     }
