@@ -730,6 +730,208 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn git(at: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A published branch after trunk was merged into it and the bookmark
+    /// moved onto the merge: what Publish and Land plan for it. A real
+    /// repository, GitHub as the fixture has it; planning only reads, so
+    /// nothing is asked of the remote the repository names.
+    ///
+    /// Publish pushes the merge with the commits it shares its segment
+    /// with, and leaves the pull request's title alone. Land waits for
+    /// that push; then it lands the pull request with the merge as its
+    /// head and clears the merge away with the rest of what landed. The
+    /// merge is never something to rebase: the one change moved onto
+    /// trunk is the working copy that sat on it.
+    ///
+    /// Not pinned, because not right yet (Publish with a merge on top is
+    /// a follow-up): a merge alone in its segment, under a bookmark of its
+    /// own or on settled commits, is an all-empty segment to Publish,
+    /// which skips its push and its pull request.
+    #[test]
+    fn a_branch_with_trunk_merged_into_it_is_published_and_landed_with_the_merge() {
+        use crate::testing::forge::{open_pr, Fixture};
+        use jiji_core::snapshot::NewMergeRequest;
+        use jiji_forge::{LandAction, SubmitAction, SubmitHead};
+        // The remote the repository names is GitHub's, so that the app
+        // takes it for one; pushes go to a bare repository beside it.
+        const GITHUB: &str = "https://github.com/jiji-mock/workbench.git";
+
+        let dir = crate::testing::scratch("merge-on-top-plans");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let root = Path::new(&repo);
+        std::fs::write(
+            root.join(".jj/repo/config.toml"),
+            "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n",
+        )
+        .unwrap();
+        let bare = dir.join("origin.git");
+        std::fs::create_dir(&bare).unwrap();
+        git(&bare, &["init", "--bare", "--quiet"]);
+        let bare_url = bare.to_str().unwrap().to_owned();
+        git(root, &["remote", "add", "origin", GITHUB]);
+        let backend = jiji_core::JjBackend::default();
+        let change = |on: Option<&str>, file: &str, title: &str| {
+            if let Some(on) = on {
+                backend.new_change(root, on).unwrap();
+            }
+            std::fs::write(root.join(file), title).unwrap();
+            let id = backend.refresh(root).unwrap().working_copy;
+            backend.describe(root, &id, title).unwrap();
+            id
+        };
+        let push = |name: &str| {
+            git(root, &["remote", "set-url", "origin", &bare_url]);
+            let pushed = backend.push_bookmarks(root, &[name.to_owned()], Some("origin"));
+            git(root, &["remote", "set-url", "origin", GITHUB]);
+            pushed.unwrap();
+        };
+        let commit_of = |change: &str| {
+            let snapshot = backend.refresh(root).unwrap();
+            let node = snapshot.nodes.iter().find(|n| n.id == change).unwrap();
+            node.commit_id.clone()
+        };
+        // base ── a1 ── a2 (feature-x, published, pull request #7) and
+        // base ── release (main, published after it).
+        let base = change(None, "base.txt", "base");
+        backend.create_bookmark(root, "main", &base).unwrap();
+        push("main");
+        let a1 = change(Some(&base), "importer.txt", "Add the importer");
+        let a2 = change(Some(&a1), "dates.txt", "Parse dates in the importer");
+        backend.create_bookmark(root, "feature-x", &a2).unwrap();
+        push("feature-x");
+        let release = change(Some(&base), "release.txt", "release: cut 1.4");
+        backend.move_bookmark(root, "main", &release).unwrap();
+        push("main");
+        backend.new_change(root, &a2).unwrap();
+        let fixture = Fixture::new();
+        fixture.github().prs = vec![open_pr(
+            7,
+            "feature-x",
+            "main",
+            &commit_of(&a2),
+            "Add the importer",
+        )];
+
+        // The tray's merge: trunk into the branch, the bookmark with it.
+        let parents = [a2.clone(), release.clone()];
+        let merge = backend
+            .new_merge_change(
+                root,
+                &NewMergeRequest {
+                    parents: &parents,
+                    description: "Merge branch 'main' into feature-x",
+                    move_bookmarks: &["feature-x".to_owned()],
+                    working_copy: None,
+                },
+            )
+            .unwrap()
+            .target_change
+            .unwrap();
+
+        let (host, _events) = Host::with_backend(
+            Box::new(jiji_core::JjBackend::default()),
+            fixture.boxed(),
+            dir.join("data"),
+        );
+        let opened = host.open_repo(&repo).unwrap();
+        let path = opened.repo_path.clone();
+        let working_copy = opened.working_copy.clone();
+        let head = SubmitHead::Bookmark {
+            name: "feature-x".into(),
+        };
+
+        // Publish: one segment, the merge on top of the two commits, and
+        // one thing to do. The pull request is not retitled after the
+        // merge: its title is the bottom change's.
+        let publish = host.submit_plan(&path, &head, None).unwrap();
+        assert_eq!(publish.segments.len(), 1);
+        let segment = &publish.segments[0];
+        assert_eq!(segment.change_ids, [a1.clone(), a2.clone(), merge.clone()]);
+        assert_eq!(segment.title, "Add the importer");
+        assert_eq!(segment.pr.as_ref().map(|pr| pr.number), Some(7));
+        assert_eq!(
+            publish.actions,
+            [SubmitAction::Push {
+                bookmark: "feature-x".into(),
+                create: false
+            }]
+        );
+        assert!(publish.blockers.is_empty(), "{:?}", publish.blockers);
+        assert!(publish.warnings.is_empty(), "{:?}", publish.warnings);
+
+        // Land, while the merge is only here: it waits for the push, and
+        // offers nothing meanwhile.
+        let land = host.land_plan(&path, "feature-x", None).unwrap();
+        assert!(land.actions.is_empty(), "{:?}", land.actions);
+        assert_eq!(land.blockers.len(), 1, "{:?}", land.blockers);
+        assert!(
+            land.blockers[0].message.contains("publish the stack first"),
+            "{:?}",
+            land.blockers
+        );
+
+        // Pushed, as Bookmarks → Push or Publish pushes it: GitHub's pull
+        // request has the merge as its head.
+        push("feature-x");
+        let merged = commit_of(&merge);
+        fixture.pull(7, |pull| pull.summary.head_commit = merged.clone());
+        host.refresh_snapshot(&path).unwrap();
+        assert!(host.submit_plan(&path, &head, None).unwrap().actions.is_empty());
+
+        let land = host.land_plan(&path, "feature-x", None).unwrap();
+        assert!(land.blockers.is_empty(), "{:?}", land.blockers);
+        let merges: Vec<(u64, &str)> = land
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                LandAction::MergePr {
+                    number,
+                    expected_head,
+                    ..
+                } => Some((*number, expected_head.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(merges, [(7, merged.as_str())]);
+        // The merge lands with its branch, and goes with what landed.
+        let cleared: Vec<&Vec<String>> = land
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                LandAction::AbandonLanded { change_ids, .. } => Some(change_ids),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cleared, [&vec![merge.clone(), a2.clone(), a1.clone()]]);
+        // Nothing rebases it: what moves onto trunk is the empty working
+        // copy that sat on it, off the merge.
+        let rebased: Vec<(&str, &[String])> = land
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                LandAction::RebaseOntoTrunk {
+                    root_change, off, ..
+                } => Some((root_change.as_str(), off.as_slice())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rebased, [(working_copy.as_str(), [merged.clone()].as_slice())]);
+        // Planning only read.
+        assert_eq!(fixture.take_asked(), Vec::<String>::new());
+        host.close_repo(&path);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn an_unchanged_republish_keeps_the_same_allocation() {
         let dir = scratch("settle");
