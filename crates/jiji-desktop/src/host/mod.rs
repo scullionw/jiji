@@ -108,13 +108,18 @@ pub struct Host {
 impl Host {
     pub fn new(data_dir: PathBuf) -> (Arc<Self>, UnboundedReceiver<HostEvent>) {
         // The mock stays available for UI work against stable, fabricated data.
-        let backend: Box<dyn RepoBackend> =
-            if std::env::var("JIJI_MOCK_BACKEND").as_deref() == Ok("1") {
+        let backend: Box<dyn RepoBackend> = match std::env::var("JIJI_MOCK_BACKEND").as_deref() {
+            Ok("1") => {
                 log::info!("JIJI_MOCK_BACKEND=1 set; serving mock snapshots");
                 Box::new(MockBackend::default())
-            } else {
-                Box::new(JjBackend::default())
-            };
+            }
+            // The same repository after a fetch that moved trunk on.
+            Ok("behind") => {
+                log::info!("JIJI_MOCK_BACKEND=behind set; serving mock snapshots, behind trunk");
+                Box::new(MockBackend::behind_trunk())
+            }
+            _ => Box::new(JjBackend::default()),
+        };
         let forge: Box<dyn Forge> = if let Some(double) = mock_forge() {
             log::info!("JIJI_MOCK_FORGE set; Publish is answered by the test double");
             mock_forge_pushed(backend.as_ref());

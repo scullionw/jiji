@@ -13,7 +13,7 @@ use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot};
 
 use super::{kind_glyph, title_or_none, Tray};
 use crate::logic::inspect::{find_node, CompareMode};
-use crate::logic::picker::{chosen, ordinal, row_labels};
+use crate::logic::picker::{chosen, ordinal, row_labels, toggle_mark};
 use crate::logic::text::short_id;
 use crate::shell::Dismiss;
 use crate::theme::{theme, Theme, RADIUS_M, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
@@ -29,6 +29,9 @@ use crate::views::workbench::{
 /// A list row shows this many names; the rest are counted, and named on
 /// hover.
 const ROW_LABELS: usize = 3;
+const ROW_H: f32 = 26.;
+/// How tall a destination list grows before it scrolls.
+pub(super) const LIST_MAX_H: f32 = 200.;
 
 /// How one row of a destination list stands this frame.
 pub(super) struct DestRow {
@@ -224,7 +227,7 @@ impl WorkbenchView {
             .aria_selected(state.chosen)
             .when(state.ringed, |row| row.shadow(ring(theme.accent)))
             .w_full()
-            .h(px(26.))
+            .h(px(ROW_H))
             .gap(px(8.))
             .px(px(8.))
             .rounded(px(RADIUS_S))
@@ -323,11 +326,12 @@ impl WorkbenchView {
     /// The scrolling destination list of the open tray, named `name`: a
     /// list box, and one stop on Tab's path whose arrows travel its rows.
     /// One that takes several picks says so, and Space marks its current
-    /// row.
+    /// row. It grows to `max_height` before it scrolls.
     pub(super) fn dest_list(
         &mut self,
         name: &'static str,
         empty: &'static str,
+        max_height: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -375,7 +379,7 @@ impl WorkbenchView {
                 )
                 .into_any_element();
         }
-        let height = (ids.len() as f32 * 26.).min(200.);
+        let height = (ids.len() as f32 * ROW_H).min(max_height);
         let list = vertical_only(uniform_list(
             "dest-list",
             ids.len(),
@@ -389,7 +393,7 @@ impl WorkbenchView {
                     for ix in range {
                         let id = ids[ix].clone();
                         let Some(node) = find_node(&this.snapshot, &id) else {
-                            rows.push(div().h(px(26.)).into_any_element());
+                            rows.push(div().h(px(ROW_H)).into_any_element());
                             continue;
                         };
                         let is_current = current.as_deref() == Some(id.as_str());
@@ -422,12 +426,14 @@ impl WorkbenchView {
                             }
                             // ⌘-click marks or unmarks, where rows can be
                             // marked; a plain click chooses this row alone.
-                            if this.header.multi && event.modifiers().platform {
-                                this.toggle_dest_mark(&id, cx);
+                            let header = &mut this.header;
+                            if header.multi && event.modifiers().platform {
+                                toggle_mark(header.dest.as_deref(), &mut header.parents, &id);
                             } else {
-                                this.header.parents.clear();
+                                header.parents.clear();
                             }
-                            this.header.dest = Some(id.clone());
+                            header.dest = Some(id.clone());
+                            this.picked_by_hand(cx);
                             cx.notify();
                         }))
                         .on_hover(cx.listener(
@@ -466,83 +472,17 @@ mod tests {
     use std::path::Path;
 
     use gpui::accesskit::Node;
-    use gpui::{Element, Modifiers, Role, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{Element, Role, TestAppContext, VisualTestContext};
     use jiji_core::snapshot::RepoSnapshot;
 
     use super::DestRow;
-    use crate::app::{AppModel, UiIntent};
+    use crate::app::UiIntent;
     use crate::logic::inspect::{find_node, CompareMode};
-    use crate::shell::Shell;
+    use crate::views::workbench::header::testing::{
+        click_row, current, done, picks, planted, retype, send, workbench,
+    };
     use crate::views::workbench::header::Tray;
     use crate::views::workbench::WorkbenchView;
-
-    /// The mock repository in a window, as `edit` leaves its snapshot, with
-    /// `selected` selected.
-    fn planted(
-        name: &str,
-        selected: &str,
-        edit: impl FnOnce(&mut RepoSnapshot),
-        cx: &mut TestAppContext,
-    ) -> (std::path::PathBuf, gpui::Entity<AppModel>, WindowHandle<Shell>) {
-        let dir = crate::testing::scratch(name);
-        let (model, repo) = crate::testing::install_mock(&dir, cx);
-        let mut snapshot = jiji_core::mock::mock_snapshot(Path::new(&repo));
-        edit(&mut snapshot);
-        model.update(cx, |model, cx| model.plant_repo(snapshot, cx));
-        let window = cx.add_window(Shell::new);
-        cx.run_until_parked();
-        model.update(cx, |model, cx| model.select_node(Some(selected.into()), cx));
-        cx.run_until_parked();
-        (dir, model, window)
-    }
-
-    fn workbench(
-        window: WindowHandle<Shell>,
-        cx: &mut TestAppContext,
-    ) -> gpui::Entity<WorkbenchView> {
-        window
-            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
-            .unwrap()
-            .expect("the workbench is on screen")
-    }
-
-    fn send(model: &gpui::Entity<AppModel>, intent: UiIntent, cx: &mut TestAppContext) {
-        model.update(cx, |model, cx| model.send_intent(intent, cx));
-        cx.run_until_parked();
-    }
-
-    /// The current row, the marks, and which tray is open.
-    fn picks(
-        view: &gpui::Entity<WorkbenchView>,
-        cx: &mut TestAppContext,
-    ) -> (Option<String>, Vec<String>, Tray) {
-        view.read_with(cx, |view, _| {
-            let header = &view.header;
-            (header.dest.clone(), header.parents.clone(), header.tray.clone())
-        })
-    }
-
-    fn current(view: &gpui::Entity<WorkbenchView>, cx: &mut TestAppContext) -> Option<String> {
-        picks(view, cx).0
-    }
-
-    /// What the last mutation said it did, if one ran.
-    fn done(model: &gpui::Entity<AppModel>, cx: &mut TestAppContext) -> Option<String> {
-        model.read_with(cx, |model, _| {
-            model
-                .ui()
-                .last_mutation
-                .as_ref()
-                .map(|crumb| crumb.outcome.summary.clone())
-        })
-    }
-
-    /// Replace what the focused field holds with `text`, as typing does.
-    fn retype(window: WindowHandle<Shell>, text: &str, cx: &mut TestAppContext) {
-        cx.simulate_keystrokes(window.into(), "cmd-a backspace");
-        cx.simulate_input(window.into(), text);
-        cx.run_until_parked();
-    }
 
     const WC: &str = "ktpqsmxw";
 
@@ -760,18 +700,7 @@ mod tests {
             rows[3].clone(),
         );
         let mut cx = VisualTestContext::from_window(window.into(), cx);
-        let click = |id: &str, command: bool, cx: &mut VisualTestContext| {
-            let at = cx
-                .debug_bounds(Box::leak(format!("dest-row-{id}").into_boxed_str()))
-                .unwrap_or_else(|| panic!("row {id} is on screen"))
-                .center();
-            let modifiers = Modifiers {
-                platform: command,
-                ..Modifiers::default()
-            };
-            cx.simulate_click(at, modifiers);
-            cx.run_until_parked();
-        };
+        let click = click_row;
         let state = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| {
                 (view.header.dest.clone(), view.header.parents.clone())

@@ -64,7 +64,9 @@ pub(super) enum RowWash {
 #[derive(Default)]
 pub(super) struct Washes {
     source: Option<String>,
-    target: Option<(String, bool)>,
+    /// The prospective parents, and whether each is allowed: one for a
+    /// drag or a rebase, every chosen parent for a merge.
+    targets: Vec<(String, bool)>,
     affected: HashSet<String>,
 }
 
@@ -72,7 +74,7 @@ impl Washes {
     pub(super) fn of(&self, id: &str) -> Option<RowWash> {
         if self.source.as_deref() == Some(id) {
             Some(RowWash::Source)
-        } else if let Some((_, allowed)) = self.target.as_ref().filter(|(target, _)| target == id) {
+        } else if let Some((_, allowed)) = self.targets.iter().find(|(target, _)| target == id) {
             Some(RowWash::Target { allowed: *allowed })
         } else if self.affected.contains(id) {
             Some(RowWash::Affected)
@@ -103,19 +105,25 @@ impl WorkbenchView {
             };
             return Washes {
                 source: Some(self.drag.source.clone()),
-                target: self.drag.target.clone().map(|target| {
-                    let allowed = self.drag.plan.as_ref().is_some_and(DropPlan::allowed);
-                    (target, allowed)
-                }),
+                targets: self
+                    .drag
+                    .target
+                    .clone()
+                    .map(|target| {
+                        let allowed = self.drag.plan.as_ref().is_some_and(DropPlan::allowed);
+                        (target, allowed)
+                    })
+                    .into_iter()
+                    .collect(),
                 affected: drag_affected_ids(&self.snapshot, &self.drag.source, moves_alone)
                     .into_iter()
                     .collect(),
             };
         }
         match self.rewrite_preview() {
-            Some((affected, destination)) => Washes {
+            Some((affected, destinations)) => Washes {
                 source: None,
-                target: destination.map(|id| (id, true)),
+                targets: destinations.into_iter().map(|id| (id, true)).collect(),
                 affected,
             },
             None => Washes::default(),

@@ -248,8 +248,13 @@ impl WorkbenchView {
                     tray = tray.child(self.consequences(items, cx));
                 }
             } else {
-                let list =
-                    self.dest_list("Move destination", "No matching destination", window, cx);
+                let list = self.dest_list(
+                    "Move destination",
+                    "No matching destination",
+                    super::panel::LIST_MAX_H,
+                    window,
+                    cx,
+                );
                 tray = tray
                     .child(self.label("Destination — the change the selection moves into", cx))
                     .child(list);

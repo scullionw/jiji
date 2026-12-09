@@ -9,6 +9,7 @@ use jiji_forge::AutoLandStatus;
 use super::autoland::{is_interrupted, resume_blocker};
 use super::graph::RowDensity;
 use super::inspect::{action_availability, resolve_compare_from, summary_of, CompareMode};
+use super::merge::can_merge;
 use crate::app::{DiffLayout, Section, ThemeMode, UiIntent, WorkbenchMode, SECTIONS};
 use crate::logic::text::short_id;
 use crate::store::RecentRepo;
@@ -247,6 +248,19 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             .hint(format!("on {at}"))
             .keywords("start work jj new empty"),
         );
+        if can_merge(selected) {
+            items.push(
+                item(
+                    "change.merge",
+                    "Change",
+                    "New merge change…",
+                    IconName::GitMerge,
+                    intent(UiIntent::Merge),
+                )
+                .hint(format!("on {at}"))
+                .keywords("merge parents jj new update branch trunk"),
+            );
+        }
         if avail.edit {
             items.push(
                 item(
@@ -1346,6 +1360,36 @@ mod tests {
         ] {
             assert!(!has(&items, id), "{id} offered");
         }
+    }
+
+    #[test]
+    fn a_merge_is_offered_on_any_change_but_a_row_for_a_rewritten_commit() {
+        let snapshot = stack();
+        // A mutable change, and trunk itself: a merge rewrites nothing.
+        for node in [&snapshot.nodes[1], &snapshot.nodes[3]] {
+            let ctx = context(Some(&snapshot), Some(node));
+            let merge = palette_results(&ctx, "")
+                .into_iter()
+                .find(|item| item.id == "change.merge")
+                .unwrap_or_else(|| panic!("no merge on {}", node.id));
+            assert_eq!(merge.title, "New merge change…");
+            assert_eq!(
+                merge.hint,
+                Some(format!("on {} \u{201c}change {}\u{201d}", node.id, node.id))
+            );
+            assert_eq!(merge.action, PaletteAction::Intent(UiIntent::Merge));
+            // Found by what it is for, not only by its name.
+            for query in ["merge", "update branch", "jj new", "parents", "trunk"] {
+                assert!(has(&listed(&ctx, query), "change.merge"), "{query}");
+            }
+        }
+        // A remote bookmark still on the version a change had before it
+        // was amended: nothing can be built on that row.
+        let mut stale = change("0a1b2c3d", NodeKind::Immutable, &["base"], &[]);
+        stale.change_id = "mnop".into();
+        let items = listed(&context(Some(&snapshot), Some(&stale)), "");
+        assert!(!has(&items, "change.merge"));
+        assert!(has(&items, "change.new"));
     }
 
     #[test]

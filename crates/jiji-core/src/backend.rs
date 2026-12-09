@@ -971,16 +971,37 @@ pub trait RepoBackend: Send + Sync {
 #[derive(Default)]
 pub struct MockBackend {
     mutations: std::sync::Mutex<Vec<crate::mock::MockMutation>>,
+    /// Serve [`crate::mock::mock_snapshot_behind_trunk`] in place of the
+    /// usual fixture.
+    behind_trunk: bool,
 }
 
 impl MockBackend {
+    /// The fabricated repository after a fetch that left every stack
+    /// behind trunk and a teammate's commit on a shared branch
+    /// (`JIJI_MOCK_BACKEND=behind`): what the merge panel is for.
+    pub fn behind_trunk() -> Self {
+        Self {
+            behind_trunk: true,
+            ..Self::default()
+        }
+    }
+
+    fn fixture(&self, path: &Path) -> RepoSnapshot {
+        if self.behind_trunk {
+            crate::mock::mock_snapshot_behind_trunk(path)
+        } else {
+            crate::mock::mock_snapshot(path)
+        }
+    }
+
     /// The snapshot with all remembered mutations replayed; mutations
     /// validate against this so e.g. a node added by `new` can be described.
     /// Mutations undone by a remembered revert/restore keep their operation
     /// row (jj's op log keeps everything) but skip their effect.
     fn overlaid_snapshot(&self, path: &Path) -> Result<RepoSnapshot, BackendError> {
         validate_repo_path(path)?;
-        let mut snapshot = crate::mock::mock_snapshot(path);
+        let mut snapshot = self.fixture(path);
         let mutations = self.mutations.lock().expect("mock state lock poisoned");
         let active = crate::mock::active_effects(&mutations);
         for (index, mutation) in mutations.iter().enumerate() {
@@ -1954,6 +1975,93 @@ mod tests {
         backend.rebase_change(dir.path(), "toznkvpq", "lwnouzpy").unwrap();
         let rebased = backend.open(dir.path()).unwrap();
         assert_eq!(node(&rebased, "toznkvpq").parent_count, 1);
+    }
+
+    /// The fabricated repository the morning after a fetch: trunk has
+    /// moved on with the local `main` left behind, and a teammate's commit
+    /// is on a shared branch. It is the usual fixture otherwise, and
+    /// takes the same mutations.
+    #[test]
+    fn mock_behind_trunk_is_the_fixture_after_a_fetch_that_moved_trunk() {
+        use crate::mock::{MOCK_TEAMMATE_COMMIT, MOCK_TRUNK_AHEAD};
+        use crate::snapshot::SyncState;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let backend = MockBackend::behind_trunk();
+        let snapshot = backend.open(dir.path()).unwrap();
+        let node = |snapshot: &RepoSnapshot, id: &str| {
+            snapshot.nodes.iter().find(|n| n.id == id).unwrap().clone()
+        };
+        let bookmark = |snapshot: &RepoSnapshot, name: &str| {
+            snapshot.bookmarks.iter().find(|b| b.name == name).unwrap().clone()
+        };
+
+        // trunk() is the remote's commit; the bookmark marked as trunk is
+        // the local one, a commit behind.
+        assert_eq!(snapshot.trunk_target.as_deref(), Some(MOCK_TRUNK_AHEAD));
+        let ahead = node(&snapshot, MOCK_TRUNK_AHEAD);
+        assert_eq!(ahead.parents, ["uvkmrtpz"]);
+        assert_eq!(ahead.bookmarks, ["main"]);
+        assert_eq!(ahead.remote_bookmarks, ["main@origin"]);
+        let main = bookmark(&snapshot, "main");
+        assert!(main.is_trunk && main.is_local);
+        assert_eq!((main.target.as_str(), main.sync), ("uvkmrtpz", SyncState::Behind));
+        assert_eq!(
+            node(&snapshot, "uvkmrtpz").remote_bookmarks,
+            ["graph-spike@origin", "swatch-hover-fix@origin"]
+        );
+
+        // Their commit is on the shared branch, beside the local bookmark.
+        let theirs = node(&snapshot, MOCK_TEAMMATE_COMMIT);
+        assert_eq!(theirs.parents, ["uvkmrtpz"]);
+        assert_eq!(theirs.remote_bookmarks, ["diff-model@origin"]);
+        let shared = bookmark(&snapshot, "diff-model");
+        assert_eq!(shared.sync, SyncState::Diverged);
+        assert!(shared.remote_has_unmerged);
+
+        // The rest is the fixture as it was.
+        let usual = crate::mock::mock_snapshot(dir.path());
+        for id in ["ktpqsmxw", "lwnouzpy", "toznkvpq", "qvlxnsry"] {
+            assert_eq!(node(&snapshot, id), node(&usual, id));
+        }
+
+        // Trunk merged into the top of the stack, its bookmark with it.
+        let parents = ["lwnouzpy".to_owned(), MOCK_TRUNK_AHEAD.to_owned()];
+        let moved = ["diff-virtualization".to_owned()];
+        let request = NewMergeRequest {
+            parents: &parents,
+            description: "Merge branch 'main' into diff-virtualization",
+            move_bookmarks: &moved,
+            working_copy: None,
+        };
+        let merge = backend
+            .new_merge_change(dir.path(), &request)
+            .unwrap()
+            .target_change
+            .unwrap();
+        let after = backend.open(dir.path()).unwrap();
+        assert_eq!(node(&after, &merge).parents, parents);
+        assert_eq!(bookmark(&after, "diff-virtualization").target, merge);
+        // And the old trunk is in the stack's history: nothing to merge.
+        let parents = ["lwnouzpy".to_owned(), "uvkmrtpz".to_owned()];
+        let request = NewMergeRequest {
+            parents: &parents,
+            ..request
+        };
+        assert!(backend.new_merge_change(dir.path(), &request).is_err());
+
+        // A push puts the remote's branch where the bookmark is: their
+        // commit is off it, as the flag warned.
+        backend
+            .push_bookmarks(dir.path(), &["diff-model".into()], None)
+            .unwrap();
+        let pushed = backend.open(dir.path()).unwrap();
+        let shared = bookmark(&pushed, "diff-model");
+        assert_eq!(shared.sync, SyncState::Synced);
+        assert!(!shared.remote_has_unmerged);
+        assert_eq!(node(&pushed, "nzpwlxvr").remote_bookmarks, ["diff-model@origin"]);
+        assert!(node(&pushed, MOCK_TEAMMATE_COMMIT).remote_bookmarks.is_empty());
     }
 
     /// The fabricated repository makes a merge as the real one does: the

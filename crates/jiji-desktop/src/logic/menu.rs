@@ -10,6 +10,7 @@ use jiji_forge::{ChecksRollup, PrState, PrSummary};
 
 use super::conflicts::merge_tool_label;
 use super::inspect::{action_availability, find_node, CompareMode};
+use super::merge::can_merge;
 use super::split::{can_select_hunks, can_select_lines, hunk_coords};
 use crate::app::{Section, UiIntent};
 use crate::host::integrations::AppInfo;
@@ -489,6 +490,16 @@ fn change_menu(
         IconName::Plus,
         MenuAction::NewChild(id()),
     ));
+    // On any change, immutable ones too: a merge rewrites nothing. Not on
+    // a row that stands for a rewritten commit, which nothing can build on.
+    if can_merge(node) {
+        change.push(MenuItem::new(
+            "change.merge",
+            "New Merge Change…",
+            IconName::GitMerge,
+            intent(UiIntent::Merge),
+        ));
+    }
     if avail.edit {
         change.push(MenuItem::new(
             "change.edit",
@@ -1560,6 +1571,7 @@ mod tests {
                 vec![
                     "change.describe",
                     "change.new",
+                    "change.merge",
                     "change.edit",
                     "change.duplicate",
                     "change.revert",
@@ -1583,6 +1595,34 @@ mod tests {
             find(&menu, "change.copyChangeId").unwrap().action,
             Some(MenuAction::CopyText("aaaa".into()))
         );
+        // The merge opens its panel on this change: right under the plain
+        // new change, whose longer form it is.
+        let merge = find(&menu, "change.merge").unwrap();
+        assert_eq!(merge.label, "New Merge Change…");
+        assert_eq!(merge.action, Some(MenuAction::Intent(UiIntent::Merge)));
+    }
+
+    #[test]
+    fn a_row_that_stands_for_a_rewritten_commit_is_offered_no_merge() {
+        // A remote bookmark still on the version a change had before it
+        // was amended: the row goes by its commit id and is no copy of a
+        // divergent change. Nothing can be built on it.
+        let mut stale = change("0a1b2c3d", NodeKind::Immutable, &[]);
+        stale.change_id = "aaaa".into();
+        let current = change("aaaa", NodeKind::Mutable, &[]);
+        let snapshot = repo(vec![current.clone(), stale.clone()]);
+        let on_stale = menu(Some(&snapshot), change_target(&stale));
+        assert!(find(&on_stale, "change.merge").is_none());
+        let on_current = menu(Some(&snapshot), change_target(&current));
+        assert!(find(&on_current, "change.merge").is_some());
+        // One copy of a divergent change goes by its commit id too, and
+        // is a commit like any other.
+        let mut copy = change("0d1e2f3a", NodeKind::Mutable, &[]);
+        copy.change_id = "cccc".into();
+        copy.is_divergent = true;
+        let snapshot = repo(vec![copy.clone()]);
+        let on_copy = menu(Some(&snapshot), change_target(&copy));
+        assert!(find(&on_copy, "change.merge").is_some());
     }
 
     #[test]
@@ -1594,6 +1634,7 @@ mod tests {
             sections(&menu)[0],
             [
                 "change.new",
+                "change.merge",
                 "change.duplicate",
                 "change.revert",
                 "change.bookmark"

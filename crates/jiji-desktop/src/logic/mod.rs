@@ -10,6 +10,7 @@ pub mod graph;
 pub mod inspect;
 pub mod landing;
 pub mod menu;
+pub mod merge;
 pub mod ops;
 pub mod palette;
 pub mod picker;

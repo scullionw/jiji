@@ -4,8 +4,11 @@
 //! the diff down rather than float over it.
 
 mod bars;
+mod merge_tray;
 mod panel;
 mod split_tray;
+#[cfg(test)]
+mod testing;
 mod trays;
 
 use std::collections::HashSet;
@@ -24,7 +27,8 @@ use crate::logic::inspect::{
     action_availability, descendants_of, find_node, rebase_destinations, squash_destinations,
     summary_of, CompareMode,
 };
-use crate::logic::picker::{matches_filter, toggle_mark};
+use crate::logic::merge::{can_merge, merge_candidates};
+use crate::logic::picker::{chosen, matches_filter, toggle_mark};
 use crate::logic::split::{self, selection_ready, split_payload, split_summary, Selection};
 use crate::theme::{theme, Theme, TEXT_M, TEXT_S};
 use crate::ui::focus::Return;
@@ -46,6 +50,8 @@ pub(super) enum Tray {
     Compare,
     Confirm(Confirm),
     Rebase,
+    /// New Merge Change: the selected change and the parents picked.
+    Merge,
     Split,
     Bookmark,
     /// Rename or delete the named bookmark.
@@ -84,6 +90,7 @@ pub(super) struct HeaderState {
     split_lines_open: HashSet<String>,
     split_desc: Entity<TextInput>,
     pub(super) split_into: bool,
+    pub(super) merge: merge_tray::MergeState,
     diverge_confirm: Option<String>,
     diverge_error: Option<String>,
     pub(super) more: PopoverState,
@@ -144,6 +151,7 @@ impl HeaderState {
                     .label("Description of the new change")
             }),
             split_into: false,
+            merge: merge_tray::MergeState::new(window, cx),
             diverge_confirm: None,
             diverge_error: None,
             more: PopoverState::new(cx),
@@ -158,13 +166,14 @@ impl HeaderState {
         }
     }
 
-    pub(super) fn inputs(&self) -> [&Entity<TextInput>; 5] {
+    pub(super) fn inputs(&self) -> [&Entity<TextInput>; 6] {
         [
             &self.editor,
             &self.bookmark_name,
             &self.rename,
             &self.filter,
             &self.split_desc,
+            &self.merge.description,
         ]
     }
 }
@@ -343,6 +352,7 @@ impl WorkbenchView {
                 });
             }
             Tray::Rebase | Tray::Compare => self.focus_filter_or_list(window, cx),
+            Tray::Merge => self.open_merge(window, cx),
             Tray::Split => {
                 self.header.split_desc.update(cx, |input, cx| {
                     input.set_text("", cx);
@@ -503,6 +513,10 @@ impl WorkbenchView {
         };
         match self.header.tray {
             Tray::Rebase => rebase_destinations(&self.snapshot, id, !self.header.rebase_alone),
+            Tray::Merge => match &self.header.merge.first {
+                Some(first) => merge_candidates(&self.snapshot, first),
+                None => Vec::new(),
+            },
             Tray::Split => squash_destinations(&self.snapshot, id),
             Tray::Compare => self.snapshot.nodes.iter().filter(|n| n.id != id).collect(),
             _ => Vec::new(),
@@ -521,7 +535,7 @@ impl WorkbenchView {
     /// Whether the open tray is picking from its destination list.
     pub(super) fn picking(&self) -> bool {
         match self.header.tray {
-            Tray::Rebase | Tray::Compare => true,
+            Tray::Rebase | Tray::Compare | Tray::Merge => true,
             Tray::Split => self.header.split_into,
             _ => false,
         }
@@ -546,6 +560,7 @@ impl WorkbenchView {
         self.header
             .dest_scroll
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.picked_by_hand(cx);
     }
 
     /// A new snapshot: a current row or a mark whose change is gone from
@@ -577,6 +592,14 @@ impl WorkbenchView {
         self.header.parents = kept;
     }
 
+    /// The user moved the current row or changed the marks: what a tray
+    /// had picked for them stops following anything, and what follows the
+    /// choice is brought up to date.
+    pub(super) fn picked_by_hand(&mut self, cx: &mut Context<Self>) {
+        self.header.merge.row_touched = true;
+        self.merge_choice_changed(cx);
+    }
+
     /// Mark or unmark a row of a list that takes several picks.
     pub(super) fn toggle_dest_mark(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.header.multi || !self.picking() {
@@ -584,6 +607,7 @@ impl WorkbenchView {
         }
         let header = &mut self.header;
         toggle_mark(header.dest.as_deref(), &mut header.parents, id);
+        self.picked_by_hand(cx);
         cx.notify();
     }
 
@@ -616,6 +640,7 @@ impl WorkbenchView {
         self.header
             .dest_scroll
             .scroll_to_item(next, gpui::ScrollStrategy::Center);
+        self.picked_by_hand(cx);
         cx.notify();
     }
 
@@ -629,6 +654,7 @@ impl WorkbenchView {
             Tray::Edit if command => self.save_description(window, cx),
             Tray::Confirm(confirm) if command => self.run_confirmed(confirm, window, cx),
             Tray::Rebase => self.submit_rebase(window, cx),
+            Tray::Merge => self.submit_merge(window, cx),
             Tray::Compare => {
                 if let Some(dest) = self.current_dest(cx) {
                     self.set_compare(CompareMode::Change(dest), cx);
@@ -727,8 +753,11 @@ impl WorkbenchView {
                 _ => self.tray_submit(true, window, cx),
             }
         }
-        if (which, event) == (3, &InputEvent::Change) {
-            self.filter_changed(cx);
+        match (which, event) {
+            (3, InputEvent::Change) => self.filter_changed(cx),
+            // Typed in, or cleared: the description is the user's now.
+            (5, InputEvent::Change) => self.header.merge.description_touched = true,
+            _ => {}
         }
         cx.notify();
     }
@@ -755,6 +784,9 @@ impl WorkbenchView {
             }
             UiIntent::Rebase if avail.rebase && self.header.tray != Tray::Rebase => {
                 self.toggle_tray(Tray::Rebase, window, cx)
+            }
+            UiIntent::Merge if can_merge(node) && self.header.tray != Tray::Merge => {
+                self.toggle_tray(Tray::Merge, window, cx)
             }
             UiIntent::Split { into, path } if avail.split && self.header.tray != Tray::Split => {
                 self.toggle_tray(Tray::Split, window, cx);
@@ -788,9 +820,10 @@ impl WorkbenchView {
     }
 
     /// The rows a pending rewrite would touch, and the picked (or
-    /// hovered) destination — what the graph washes while a plan panel is
-    /// scrubbing.
-    pub(super) fn rewrite_preview(&self) -> Option<(HashSet<String>, Option<String>)> {
+    /// hovered) destinations — what the graph washes while a plan panel is
+    /// scrubbing. A merge has several destinations, its parents, and
+    /// touches no row: nothing moves.
+    pub(super) fn rewrite_preview(&self) -> Option<(HashSet<String>, Vec<String>)> {
         let node = self.header_node()?;
         let with_descendants = |id: &str| -> Vec<String> {
             std::iter::once(id.to_owned())
@@ -803,6 +836,7 @@ impl WorkbenchView {
         };
         let header = &self.header;
         let picked = || header.dest_hover.clone().or(header.dest.clone());
+        let one = |dest: Option<String>| dest.into_iter().collect::<Vec<_>>();
         match &header.tray {
             Tray::Rebase => {
                 let moving = if header.rebase_alone {
@@ -810,17 +844,25 @@ impl WorkbenchView {
                 } else {
                     with_descendants(&node.id)
                 };
-                Some((moving.into_iter().collect(), picked()))
+                Some((moving.into_iter().collect(), one(picked())))
+            }
+            Tray::Merge => {
+                let mut parents: Vec<String> = chosen(header.dest.as_deref(), &header.parents)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                parents.extend(header.dest_hover.clone().filter(|id| !parents.contains(id)));
+                Some((HashSet::new(), parents))
             }
             Tray::Confirm(Confirm::Squash) => {
                 let parent = match node.parents.as_slice() {
                     [only] => find_node(&self.snapshot, only)?,
                     _ => return None,
                 };
-                Some((with_descendants(&parent.id).into_iter().collect(), None))
+                Some((with_descendants(&parent.id).into_iter().collect(), Vec::new()))
             }
             Tray::Confirm(Confirm::Abandon) => {
-                Some((with_descendants(&node.id).into_iter().collect(), None))
+                Some((with_descendants(&node.id).into_iter().collect(), Vec::new()))
             }
             Tray::Split => {
                 let mut ids = with_descendants(&node.id);
@@ -828,7 +870,7 @@ impl WorkbenchView {
                 if let Some(dest) = &dest {
                     ids.extend(with_descendants(dest));
                 }
-                Some((ids.into_iter().collect(), dest))
+                Some((ids.into_iter().collect(), one(dest)))
             }
             _ => None,
         }
@@ -1015,6 +1057,7 @@ impl WorkbenchView {
             Tray::Compare => Some(self.render_compare_tray(&snapshot, node, window, cx)),
             Tray::Confirm(confirm) => self.render_confirm_tray(&snapshot, node, confirm, cx),
             Tray::Rebase => Some(self.render_rebase_tray(&snapshot, node, window, cx)),
+            Tray::Merge => self.render_merge_tray(&snapshot, window, cx),
             Tray::Split => Some(self.render_split_tray(&snapshot, node, window, cx)),
             Tray::Bookmark => Some(self.render_bookmark_tray(&snapshot, node, window, cx)),
             Tray::Manage(name) => self.render_manage_tray(&snapshot, node, &name, window, cx),
@@ -1406,10 +1449,11 @@ mod tests {
                     .iter()
                     .map(|input| input.read(cx).is_spell_checked())
                     .collect();
-                // The description; not a bookmark's name, a filter, or the
+                // The description; not a bookmark's name, a filter, the
                 // split's carved-off description, which the old app left
-                // unchecked too.
-                assert_eq!(checked, [true, false, false, false, false]);
+                // unchecked too, or a merge's, which is filled in for the
+                // user in git's own words.
+                assert_eq!(checked, [true, false, false, false, false, false]);
             })
             .unwrap();
         let _ = std::fs::remove_dir_all(dir);

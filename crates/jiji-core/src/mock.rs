@@ -1906,6 +1906,9 @@ pub fn apply_mutation(
                 bookmark.remote = Some(remote.clone());
                 bookmark.sync = SyncState::Synced;
                 bookmark.tracked = true;
+                // The remote's branch is the bookmark now: whatever it
+                // held that the bookmark lacked is off it.
+                bookmark.remote_has_unmerged = false;
                 pushed.push(name.clone());
                 effects.push(OpEffect {
                     kind: OpEffectKind::RemoteBookmark,
@@ -2977,6 +2980,116 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
     snapshot
 }
 
+/// The change trunk moved on to in [`mock_snapshot_behind_trunk`].
+pub const MOCK_TRUNK_AHEAD: &str = "yxmnrqwv";
+/// A teammate's commit on `diff-model`, in the same fixture.
+pub const MOCK_TEAMMATE_COMMIT: &str = "zkwmtrnp";
+
+/// The fabricated repository the morning after: a fetch has brought news,
+/// and every stack is behind. What [`mock_snapshot`] shows, except that
+///
+/// - trunk moved on. `main@origin` is on a new release commit, and the
+///   local `main` was left where it was: the bookmark list still marks it
+///   as trunk, one commit behind what `trunk()` now names;
+/// - a teammate pushed a commit onto `diff-model` as it was before it was
+///   last rebased here: the local bookmark sits beside that commit, so
+///   its remote holds a commit it lacks.
+///
+/// This is the state merging trunk into a branch is for, with the hazard
+/// the merge panel warns of. `MockBackend::behind_trunk` serves it.
+pub fn mock_snapshot_behind_trunk(repo_path: &Path) -> RepoSnapshot {
+    let mut snapshot = mock_snapshot(repo_path);
+    let trunk_was = snapshot
+        .nodes
+        .iter()
+        .position(|n| n.id == "uvkmrtpz")
+        .expect("the fixture's trunk");
+    snapshot.nodes[trunk_was].remote_bookmarks.clear();
+    snapshot.nodes.insert(
+        trunk_was,
+        GraphNode {
+            remote_bookmarks: vec!["main@origin".into()],
+            ..node(
+                MOCK_TRUNK_AHEAD,
+                "5d20c7e1",
+                "release: cut 0.42 changelog",
+                "maintainers",
+                "2026-06-10T08:02:00Z",
+                NodeKind::Immutable,
+                &["uvkmrtpz"],
+                // Trunk's bare name, as the real backend puts it on
+                // trunk's commit when no local bookmark is there.
+                &["main"],
+            )
+        },
+    );
+    snapshot.trunk_target = Some(MOCK_TRUNK_AHEAD.into());
+    snapshot.nodes.insert(
+        trunk_was,
+        GraphNode {
+            remote_bookmarks: vec!["diff-model@origin".into()],
+            ..node(
+                MOCK_TEAMMATE_COMMIT,
+                "a84f03d6",
+                "fix: keep sticky headers under the toolbar",
+                "alice",
+                "2026-06-10T07:14:00Z",
+                NodeKind::Mutable,
+                &["uvkmrtpz"],
+                &[],
+            )
+        },
+    );
+    for bookmark in &mut snapshot.bookmarks {
+        match bookmark.name.as_str() {
+            "main" => bookmark.sync = SyncState::Behind,
+            "diff-model" => {
+                bookmark.sync = SyncState::Diverged;
+                bookmark.remote_has_unmerged = true;
+            }
+            _ => {}
+        }
+    }
+    for workstream in &mut snapshot.workstreams {
+        workstream.behind_trunk += 1;
+    }
+    snapshot.workstreams.push(WorkstreamSummary {
+        id: format!("ws-{MOCK_TEAMMATE_COMMIT}"),
+        title: "fix: keep sticky headers under the toolbar".into(),
+        node_ids: vec![MOCK_TEAMMATE_COMMIT.into()],
+        bookmark: None,
+        is_active: false,
+        behind_trunk: 1,
+    });
+    snapshot.operations.insert(
+        0,
+        OperationItem {
+            id: "c7a1d93b05e2".into(),
+            description: "fetch from git remote(s) origin".into(),
+            timestamp: "2026-06-10T12:24:00Z".into(),
+            is_current: true,
+            user: "lauf@mbp".into(),
+            is_snapshot: false,
+            effects: vec![
+                OpEffect {
+                    kind: OpEffectKind::RemoteBookmark,
+                    label: "main@origin updated".into(),
+                },
+                OpEffect {
+                    kind: OpEffectKind::RemoteBookmark,
+                    label: "diff-model@origin updated".into(),
+                },
+            ],
+            more_effects: 0,
+        },
+    );
+    for op in snapshot.operations.iter_mut().skip(1) {
+        op.is_current = false;
+    }
+    settle_derived_facts(&mut snapshot);
+    snapshot
+}
+
 /// Brings up to date what the real backend reads off the repository for
 /// every snapshot and the fabricated one has to work out from itself:
 /// each node's remote bookmarks and parent count, and what the working
@@ -2986,22 +3099,43 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
 ///
 /// A remote bookmark is placed where the bookmark list says it is: on the
 /// target of a remote-only entry, and on the target of a local one that is
-/// in sync. One that is ahead or behind is on a commit the fabricated
-/// graph does not draw.
+/// in sync. One that is ahead of its remote or behind it is on another
+/// commit, which the list does not name: it stays on the node the fixture
+/// drew it on, if it drew it at all.
 pub fn settle_derived_facts(snapshot: &mut RepoSnapshot) {
-    let mut remote_refs: Vec<(&str, &str, &str)> = snapshot
-        .bookmarks
-        .iter()
-        .filter(|b| !b.is_local || b.sync == SyncState::Synced)
-        .filter_map(|b| Some((b.name.as_str(), b.remote.as_deref()?, b.target.as_str())))
-        .collect();
-    remote_refs.sort_by_key(|&(name, remote, _)| (name, crate::jj::remote_rank(remote), remote));
+    let mut placed: Vec<(String, &str)> = Vec::new();
+    let mut elsewhere: Vec<String> = Vec::new();
+    for bookmark in &snapshot.bookmarks {
+        let Some(remote) = bookmark.remote.as_deref() else {
+            continue;
+        };
+        let qualified = format!("{}@{remote}", bookmark.name);
+        if !bookmark.is_local || bookmark.sync == SyncState::Synced {
+            placed.push((qualified, bookmark.target.as_str()));
+        } else {
+            elsewhere.push(qualified);
+        }
+    }
     for node in &mut snapshot.nodes {
-        node.remote_bookmarks = remote_refs
+        let mut names: Vec<String> = placed
             .iter()
-            .filter(|(_, _, target)| *target == node.id)
-            .map(|(name, remote, _)| format!("{name}@{remote}"))
+            .filter(|(_, target)| *target == node.id)
+            .map(|(qualified, _)| qualified.clone())
             .collect();
+        names.extend(
+            node.remote_bookmarks
+                .drain(..)
+                .filter(|qualified| elsewhere.contains(qualified)),
+        );
+        names.sort_by(|a, b| {
+            let key = |qualified: &str| {
+                let (name, remote) = qualified.rsplit_once('@').unwrap_or((qualified, ""));
+                (name.to_owned(), crate::jj::remote_rank(remote), remote.to_owned())
+            };
+            key(a).cmp(&key(b))
+        });
+        names.dedup();
+        node.remote_bookmarks = names;
         node.parent_count = fabricated_parent_count(node.parents.len());
     }
 

@@ -358,6 +358,7 @@ impl WorkbenchView {
             self.model = model;
             self.snapshot = snapshot;
             self.drop_gone_picks();
+            self.merge_snapshot_changed(window, cx);
             self.focus_model = None;
             // Rows moved under the selection: bring it back into view.
             self.revealed = None;
@@ -2013,8 +2014,9 @@ mod tests {
         let more = focused(cx);
         crate::testing::press(keys, "space", cx);
         assert!(view.read_with(cx, |view, _| view.header.more.is_open()));
-        // The menu's arrows walk it: Rebase, then Split, which Space picks.
-        crate::testing::press(keys, "down down space", cx);
+        // The menu's arrows walk it: New merge change, Rebase, then Split,
+        // which Space picks.
+        crate::testing::press(keys, "down down down space", cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.header.tray, super::header::Tray::Split);
             assert!(!view.header.more.is_open());

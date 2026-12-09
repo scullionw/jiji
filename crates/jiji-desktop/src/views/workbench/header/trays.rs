@@ -5,6 +5,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Window};
 use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RepoSnapshot};
 
+use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
 use crate::logic::inspect::{
     bookmarks_at, combined_description, descendants_of, divergent_siblings, find_node,
@@ -400,7 +401,13 @@ impl WorkbenchView {
             );
         }
         let filter = self.dest_filter(window, cx);
-        let list = self.dest_list("Comparison base change", "No matching change", window, cx);
+        let list = self.dest_list(
+            "Comparison base change",
+            "No matching change",
+            LIST_MAX_H,
+            window,
+            cx,
+        );
         let close = self.cancel_button("Close", cx);
         self.tray(false, "Compare this change against another point", cx)
             .child(self.tray_title(
@@ -742,7 +749,13 @@ impl WorkbenchView {
             ));
         }
         let has_dest = dest.is_some();
-        let list = self.dest_list("Rebase destination", "No matching destination", window, cx);
+        let list = self.dest_list(
+            "Rebase destination",
+            "No matching destination",
+            LIST_MAX_H,
+            window,
+            cx,
+        );
         let buttons = vec![
             self.cancel_button("Cancel", cx),
             btn(

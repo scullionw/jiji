@@ -13,6 +13,7 @@ use crate::logic::inspect::{
     bookmarks_at, children_of, find_node, move_direction, resolve_compare_from, split_path,
     stack_position, summary_of, sync_label, ChangeActions, CompareMode, MoveDirection,
 };
+use crate::logic::merge::can_merge;
 use crate::logic::pr::{pr_badge, pr_for_bookmark, PrTone};
 use crate::logic::text::{counted, file_title, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
@@ -255,7 +256,7 @@ impl WorkbenchView {
         let t = theme(cx);
         let open = self.header.more.is_open();
         let acting = self.header.acting;
-        let anchor = div().relative().child(
+        let anchor = div().relative().debug_selector(|| "action-more".into()).child(
             btn("action-more", if labelled { "More" } else { "" })
                 .ghost()
                 .on(open)
@@ -325,6 +326,23 @@ impl WorkbenchView {
                 this.toggle_tray(tray.clone(), window, cx);
             }
         };
+        if self.header_node().is_some_and(can_merge) {
+            panel = panel.child(
+                item(
+                    "more-merge",
+                    IconName::GitMerge,
+                    "New merge change…",
+                    "jj new A B",
+                    tray == Tray::Merge,
+                    false,
+                )
+                .tooltip(tooltip(
+                    "Start a change with this one and others as its parents (jj new A B)",
+                ))
+                .debug_selector(|| "more-merge".into())
+                .on_click(cx.listener(open_tray(Tray::Merge))),
+            );
+        }
         if avail.rebase {
             panel = panel.child(
                 item(

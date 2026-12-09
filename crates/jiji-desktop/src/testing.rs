@@ -86,6 +86,24 @@ pub fn install_mock_over(
     forge: Box<dyn crate::host::forge::Forge>,
     cx: &mut TestAppContext,
 ) -> (Entity<AppModel>, String) {
+    install_backend(dir, jiji_core::MockBackend::default(), forge, cx)
+}
+
+/// `install_mock` over the mock repository as a fetch left it
+/// (`JIJI_MOCK_BACKEND=behind`): trunk has moved on past every stack, the
+/// local `main` is a commit behind `main@origin`, and a teammate's commit
+/// is on `diff-model`.
+pub fn install_mock_behind(dir: &Path, cx: &mut TestAppContext) -> (Entity<AppModel>, String) {
+    let backend = jiji_core::MockBackend::behind_trunk();
+    install_backend(dir, backend, Box::new(crate::host::forge::Offline), cx)
+}
+
+fn install_backend(
+    dir: &Path,
+    backend: jiji_core::MockBackend,
+    forge: Box<dyn crate::host::forge::Forge>,
+    cx: &mut TestAppContext,
+) -> (Entity<AppModel>, String) {
     let repo = dir.join("repo");
     std::fs::create_dir_all(repo.join(".jj")).unwrap();
     let data = dir.join("data");
@@ -93,7 +111,7 @@ pub fn install_mock_over(
     store.set_pref("upstream.interval", &0u32);
     let model = cx.update(|cx| {
         bind(cx);
-        let host = Host::with_backend(Box::new(jiji_core::MockBackend::default()), forge, data);
+        let host = Host::with_backend(Box::new(backend), forge, data);
         AppModel::install_over(host, store, "Menlo".into(), cx)
     });
     (model, repo.to_string_lossy().into_owned())

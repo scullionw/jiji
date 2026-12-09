@@ -116,6 +116,9 @@ pub enum UiIntent {
     Describe,
     Bookmark,
     Rebase,
+    /// Open the New Merge Change panel on the selected change, which is
+    /// the merge's first parent.
+    Merge,
     /// `into` opens the split panel in its move-into-an-existing-change
     /// mode; `path` preselects one file.
     Split {
