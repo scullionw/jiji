@@ -12,6 +12,7 @@ pub mod landing;
 pub mod menu;
 pub mod ops;
 pub mod palette;
+pub mod picker;
 pub mod pr;
 pub mod publish;
 pub mod search;

@@ -24,6 +24,7 @@ use crate::logic::inspect::{
     action_availability, descendants_of, find_node, rebase_destinations, squash_destinations,
     summary_of, CompareMode,
 };
+use crate::logic::picker::{matches_filter, toggle_mark};
 use crate::logic::split::{self, selection_ready, split_payload, split_summary, Selection};
 use crate::theme::{theme, Theme, TEXT_M, TEXT_S};
 use crate::ui::focus::Return;
@@ -66,9 +67,16 @@ pub(super) struct HeaderState {
     bookmark_name: Entity<TextInput>,
     rename: Entity<TextInput>,
     rebase_alone: bool,
-    /// The picked destination of a rebase or a move-into.
+    /// The current row of the open destination list: the picked
+    /// destination of a rebase or a move-into, and where the list's keys
+    /// are.
     pub(super) dest: Option<String>,
     pub(super) dest_hover: Option<String>,
+    /// The open list takes several picks: its rows can be marked.
+    pub(super) multi: bool,
+    /// The marked rows of such a list, in the order they were marked.
+    /// With any, they are the choice and `dest` is only the current row.
+    pub(super) parents: Vec<String>,
     /// Filters whichever destination list is open.
     filter: Entity<TextInput>,
     pub(super) split: Selection,
@@ -83,6 +91,9 @@ pub(super) struct HeaderState {
     /// A CI re-run asked from this header: PR number, in flight, outcome.
     rerun: Option<(u64, bool, Option<String>)>,
     tray_focus: FocusHandle,
+    /// The destination list: one stop, after the filter, whose arrows
+    /// travel its rows.
+    list_focus: FocusHandle,
     /// Where focus goes back to when the open tray closes.
     back: Return,
     dest_scroll: UniformListScrollHandle,
@@ -116,6 +127,8 @@ impl HeaderState {
             rebase_alone: false,
             dest: None,
             dest_hover: None,
+            multi: false,
+            parents: Vec::new(),
             filter: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .placeholder("filter by id, title, or bookmark")
@@ -137,6 +150,7 @@ impl HeaderState {
             files: PopoverState::new(cx),
             rerun: None,
             tray_focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_stop(true),
             back: Return::default(),
             dest_scroll: UniformListScrollHandle::new(),
             split_scroll: ScrollHandle::new(),
@@ -172,16 +186,6 @@ fn title_or_none(description: &str) -> &str {
     }
 }
 
-fn matches_filter(node: &GraphNode, query: &str) -> bool {
-    query.is_empty()
-        || node.id.to_lowercase().starts_with(query)
-        || node.description.to_lowercase().contains(query)
-        || node
-            .bookmarks
-            .iter()
-            .any(|name| name.to_lowercase().contains(query))
-}
-
 impl WorkbenchView {
     // ── State ──
 
@@ -204,6 +208,8 @@ impl WorkbenchView {
         header.rebase_alone = false;
         header.dest = None;
         header.dest_hover = None;
+        header.multi = false;
+        header.parents.clear();
         header.split.clear();
         header.split_hunks_open.clear();
         header.split_lines_open.clear();
@@ -316,6 +322,8 @@ impl WorkbenchView {
         header.files.close(window, cx);
         header.dest = None;
         header.dest_hover = None;
+        header.multi = false;
+        header.parents.clear();
         header.rebase_alone = false;
         header.split.clear();
         header.split_hunks_open.clear();
@@ -334,7 +342,7 @@ impl WorkbenchView {
                     input.focus(window, cx);
                 });
             }
-            Tray::Rebase | Tray::Compare => self.focus_filter_or_tray(window, cx),
+            Tray::Rebase | Tray::Compare => self.focus_filter_or_list(window, cx),
             Tray::Split => {
                 self.header.split_desc.update(cx, |input, cx| {
                     input.set_text("", cx);
@@ -351,15 +359,15 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    /// The filter shows only for long lists; without it the tray itself
+    /// The filter shows only for long lists; without it the list itself
     /// takes the keys.
-    fn focus_filter_or_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_filter_or_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dest_candidates().len() > 6 {
             self.header
                 .filter
                 .update(cx, |input, cx| input.focus(window, cx));
         } else {
-            window.focus(&self.header.tray_focus, cx);
+            window.focus(&self.header.list_focus, cx);
         }
     }
 
@@ -510,13 +518,84 @@ impl WorkbenchView {
             .collect()
     }
 
-    fn move_dest(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let picking = match self.header.tray {
+    /// Whether the open tray is picking from its destination list.
+    pub(super) fn picking(&self) -> bool {
+        match self.header.tray {
             Tray::Rebase | Tray::Compare => true,
             Tray::Split => self.header.split_into,
             _ => false,
-        };
-        if !picking {
+        }
+    }
+
+    /// The current row, when the list shows it. A row the filter has
+    /// hidden is never acted on: whoever confirms sees what they confirm.
+    pub(super) fn current_dest(&self, cx: &App) -> Option<String> {
+        let dest = self.header.dest.as_ref()?;
+        self.visible_dests(cx)
+            .contains(dest)
+            .then(|| dest.clone())
+    }
+
+    /// The filter's text changed: its top match is the current row, as in
+    /// the command palette, so Return acts on what the typing found.
+    fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.picking() {
+            return;
+        }
+        self.header.dest = self.visible_dests(cx).into_iter().next();
+        self.header
+            .dest_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+    }
+
+    /// A new snapshot: a current row or a mark whose change is gone from
+    /// the list goes with it.
+    pub(super) fn drop_gone_picks(&mut self) {
+        if !self.picking() {
+            return;
+        }
+        let listed: HashSet<&str> = self
+            .dest_candidates()
+            .into_iter()
+            .map(|node| node.id.as_str())
+            .collect();
+        let dest_gone = self
+            .header
+            .dest
+            .as_deref()
+            .is_some_and(|dest| !listed.contains(dest));
+        let kept: Vec<String> = self
+            .header
+            .parents
+            .iter()
+            .filter(|mark| listed.contains(mark.as_str()))
+            .cloned()
+            .collect();
+        if dest_gone {
+            self.header.dest = None;
+        }
+        self.header.parents = kept;
+    }
+
+    /// Mark or unmark a row of a list that takes several picks.
+    pub(super) fn toggle_dest_mark(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.header.multi || !self.picking() {
+            return;
+        }
+        let header = &mut self.header;
+        toggle_mark(header.dest.as_deref(), &mut header.parents, id);
+        cx.notify();
+    }
+
+    /// Space in the list: mark or unmark the current row.
+    pub(super) fn mark_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(current) = self.current_dest(cx) {
+            self.toggle_dest_mark(&current, cx);
+        }
+    }
+
+    fn move_dest(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.picking() {
             return;
         }
         let list = self.visible_dests(cx);
@@ -551,7 +630,7 @@ impl WorkbenchView {
             Tray::Confirm(confirm) if command => self.run_confirmed(confirm, window, cx),
             Tray::Rebase => self.submit_rebase(window, cx),
             Tray::Compare => {
-                if let Some(dest) = self.header.dest.clone() {
+                if let Some(dest) = self.current_dest(cx) {
                     self.set_compare(CompareMode::Change(dest), cx);
                     self.close_tray(window, cx);
                 }
@@ -573,7 +652,7 @@ impl WorkbenchView {
     }
 
     fn submit_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dest) = self.header.dest.clone() else {
+        let Some(dest) = self.current_dest(cx) else {
             return;
         };
         let alone = self.header.rebase_alone;
@@ -586,13 +665,9 @@ impl WorkbenchView {
         });
     }
 
-    fn split_ready(&self, summary: &split::SplitSummary) -> bool {
-        selection_ready(
-            summary,
-            self.header
-                .split_into
-                .then_some(self.header.dest.as_deref()),
-        )
+    fn split_ready(&self, summary: &split::SplitSummary, cx: &App) -> bool {
+        let dest = self.current_dest(cx);
+        selection_ready(summary, self.header.split_into.then_some(dest.as_deref()))
     }
 
     fn submit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -600,12 +675,12 @@ impl WorkbenchView {
             return;
         };
         let summary = split_summary(diff, &self.header.split);
-        if !self.split_ready(&summary) {
+        if !self.split_ready(&summary, cx) {
             return;
         }
         let source = node.commit_id.clone();
         let selection = split_payload(&diff.files, &self.header.split);
-        let dest = self.header.dest.clone().filter(|_| self.header.split_into);
+        let dest = self.current_dest(cx).filter(|_| self.header.split_into);
         let description = self.header.split_desc.read(cx).text().to_owned();
         self.mutate_node(window, cx, move |backend, path, _| match &dest {
             Some(dest) => backend.squash_into(path, &source, &selection, dest),
@@ -652,6 +727,9 @@ impl WorkbenchView {
                 _ => self.tray_submit(true, window, cx),
             }
         }
+        if (which, event) == (3, &InputEvent::Change) {
+            self.filter_changed(cx);
+        }
         cx.notify();
     }
 
@@ -685,7 +763,7 @@ impl WorkbenchView {
                     split::toggle_file(&mut self.header.split, &path);
                 }
                 if into {
-                    self.focus_filter_or_tray(window, cx);
+                    self.focus_filter_or_list(window, cx);
                 }
             }
             UiIntent::Squash

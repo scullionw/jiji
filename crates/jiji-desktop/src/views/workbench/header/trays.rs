@@ -645,11 +645,8 @@ impl WorkbenchView {
         let descendants = descendants_of(snapshot, &node.id);
         let count = descendants.len();
         let wc_above = descendants.iter().any(|d| d.id == snapshot.working_copy);
-        let dest = self
-            .header
-            .dest
-            .as_deref()
-            .and_then(|id| find_node(snapshot, id));
+        let dest = self.current_dest(cx);
+        let dest = dest.as_deref().and_then(|id| find_node(snapshot, id));
         let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap();
         if count > 0 {
             let this = cx.entity().downgrade();

@@ -70,7 +70,7 @@ impl WorkbenchView {
                 .into_any_element();
         }
         let summary = split_summary(&diff, &self.header.split);
-        let ready = self.split_ready(&summary);
+        let ready = self.split_ready(&summary, cx);
         let marks = bookmarks_at(snapshot, &node.id);
         let names = marks
             .iter()
@@ -129,7 +129,7 @@ impl WorkbenchView {
                     this.header.error = None;
                     this.header.dest = None;
                     if into {
-                        this.focus_filter_or_tray(window, cx);
+                        this.focus_filter_or_list(window, cx);
                     }
                     cx.notify();
                 });
@@ -253,11 +253,8 @@ impl WorkbenchView {
                 tray = tray
                     .child(self.label("Destination — the change the selection moves into", cx))
                     .child(list);
-                let dest = self
-                    .header
-                    .dest
-                    .as_deref()
-                    .and_then(|id| find_node(snapshot, id));
+                let dest = self.current_dest(cx);
+                let dest = dest.as_deref().and_then(|id| find_node(snapshot, id));
                 if let (Some(dest), true) = (dest, summary.whole + summary.partial > 0) {
                     let direction = move_direction(snapshot, &node.id, &dest.id);
                     let where_ = match direction {

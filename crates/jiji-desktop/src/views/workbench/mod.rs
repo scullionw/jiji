@@ -58,6 +58,9 @@ actions!(
         TrayEnter,
         TrayUp,
         TrayDown,
+        /// Space in a tray's list that takes several picks: mark the
+        /// current row, or unmark it.
+        TrayMark,
         ScrubOlder,
         ScrubNewer,
         WidenOlder,
@@ -95,6 +98,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TrayEnter, Some("Tray && !TextInput")),
         KeyBinding::new("up", TrayUp, Some("Tray")),
         KeyBinding::new("down", TrayDown, Some("Tray")),
+        KeyBinding::new("space", TrayMark, Some("DestList")),
     ]);
 }
 
@@ -353,6 +357,7 @@ impl WorkbenchView {
                 .flatten();
             self.model = model;
             self.snapshot = snapshot;
+            self.drop_gone_picks();
             self.focus_model = None;
             // Rows moved under the selection: bring it back into view.
             self.revealed = None;
