@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- New Merge Change… starts a change with two or more parents, as
+  `jj new A B` does. It is in a change's right-click menu, in More and in
+  the command palette. The selected change is the first parent and a tray
+  picks the others: one with ↑↓ or a click, several with Space or ⌘-click,
+  in the order picked. It is the way to bring trunk into a published
+  branch without rewriting it. Opened on a change that is behind trunk,
+  the tray has trunk picked, a description written as GitHub's "Update
+  branch" writes it and the branch's bookmark set to move onto the merge,
+  so that merge is the tray and Return. The bookmark's box starts
+  unchecked when the remote branch has commits yours lacks, and the tray
+  says so. A clean merge gets a new empty working copy on top of it; one
+  with conflicts becomes the working copy, to resolve there. It is one
+  operation, undone from the status bar. An empty working copy stands for
+  the change it sits on, so starting from it merges into the branch and
+  not into an empty change. Push the merge from Bookmarks. Two limits:
+  Publish pushes the merge along with a branch's other commits, but skips
+  one that is the only change it would publish under a bookmark; and a
+  merge's parents cannot be edited afterwards, since Rebase gives a change
+  one parent in place of them all.
+- A merge that went cleanly says so. Its own diff is empty, which read as
+  "No file changes"; the diff pane now says "Clean merge" and offers the
+  comparison with its first parent, which is what the merge brought in.
+  The header and the graph tag such a change "merge" where they said
+  "empty".
+- The lists that pick a change in Rebase, Compare and Split's "move into"
+  show a remote's name for a branch (`main@origin`) where no local
+  bookmark of that name is on the row, and their filter finds a row by
+  it. Typing in the filter makes its first match the row that Return acts
+  on, and Return no longer acts on a row the filter has hidden. Tab
+  reaches the list from the filter.
+- When an action is refused, the graph is brought up to date before the
+  refusal is shown, as it is after one that ran.
 - Publish's stack page is redesigned around landing. The stack is drawn as
   its line running down into trunk, a station per pull request, with each
   one's branch, checks and review in columns and what the next Land or
