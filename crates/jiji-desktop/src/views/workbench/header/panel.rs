@@ -154,32 +154,67 @@ impl WorkbenchView {
     }
 
     /// A tray's closing row: a hint, the error if one, then the buttons.
+    /// The error gets one line beside the buttons, cut where it runs
+    /// out, and is whole on hover.
     pub(super) fn confirm_row(&self, hint: String, buttons: Vec<AnyElement>, cx: &App) -> Div {
         let t = theme(cx);
-        let mut row = h_flex().mt(px(12.)).gap(px(8.)).child(
+        let error = self.header.error.as_ref().map(|error| {
             div()
-                .flex_1()
+                .id("tray-error")
+                .debug_selector(|| "tray-error".into())
+                .alert(error.clone())
                 .min_w_0()
+                .max_w(px(360.))
                 .text_size(px(TEXT_XS))
-                .text_color(t.text3)
-                .child(hint),
-        );
-        if let Some(error) = &self.header.error {
-            row = row.child(
+                .text_color(t.danger)
+                .tooltip(tooltip(error.clone()))
+                .child(truncated(
+                    error.lines().next().unwrap_or_default().to_owned(),
+                ))
+                .into_any_element()
+        });
+        self.closing_row(hint, error, buttons, cx)
+    }
+
+    /// The closing row of a tray that says its error elsewhere (see
+    /// `refusal`): a hint, then the buttons.
+    pub(super) fn closing_row(
+        &self,
+        hint: String,
+        error: Option<AnyElement>,
+        buttons: Vec<AnyElement>,
+        cx: &App,
+    ) -> Div {
+        let t = theme(cx);
+        h_flex()
+            .mt(px(12.))
+            .gap(px(8.))
+            .child(
                 div()
-                    .id("tray-error")
-                    .alert(error.clone())
+                    .flex_1()
                     .min_w_0()
-                    .max_w(px(360.))
                     .text_size(px(TEXT_XS))
-                    .text_color(t.danger)
-                    .tooltip(tooltip(error.clone()))
-                    .child(truncated(
-                        error.lines().next().unwrap_or_default().to_owned(),
-                    )),
-            );
-        }
-        row.children(buttons)
+                    .text_color(t.text3)
+                    .child(hint),
+            )
+            .children(error)
+            .children(buttons)
+    }
+
+    /// A refusal in full, for a tray whose refusals are meant to be read
+    /// and acted on: every word of it, wrapped, on lines of its own above
+    /// the closing row. Nothing is kept for a tooltip, and it is read out
+    /// when it appears.
+    pub(super) fn refusal(&self, text: String, cx: &App) -> Stateful<Div> {
+        div()
+            .id("tray-refusal")
+            .debug_selector(|| "tray-refusal".into())
+            .alert(text.clone())
+            .mt(px(10.))
+            .text_size(px(TEXT_S))
+            .line_height(gpui::relative(1.5))
+            .text_color(theme(cx).danger)
+            .child(text)
     }
 
     pub(super) fn cancel_button(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {

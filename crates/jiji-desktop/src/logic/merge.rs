@@ -6,6 +6,7 @@
 //! No UI types.
 
 use jiji_core::snapshot::{BookmarkState, ConflictKind, GraphNode, RepoSnapshot};
+use jiji_core::BackendError;
 
 use super::inspect::{find_node, is_ancestor};
 use super::picker::{bare_name, local_bookmarks_on, row_labels};
@@ -334,6 +335,18 @@ pub fn left_behind(snapshot: &RepoSnapshot, parents: &[&str]) -> Option<String> 
             short_id(&working_copy.id, 4)
         )
     })
+}
+
+/// A refusal as the tray says it. The backend leads every mutation it
+/// refuses with the same words, "Could not apply the change", which name
+/// nothing the user did here; the tray says what was not done, and keeps
+/// the reason as given. Any other error is said as it came.
+pub fn refusal(message: &str) -> String {
+    let generic = BackendError::MutationFailed(String::new()).to_string();
+    match message.strip_prefix(&generic) {
+        Some(reason) => format!("Could not create the merge: {reason}"),
+        None => message.to_owned(),
+    }
 }
 
 /// The line under the list: the parents as they stand, in order, the
@@ -809,6 +822,19 @@ mod tests {
         // Described, it is a change that stays.
         snapshot.nodes[0].description = "wip".into();
         assert!(line(&snapshot, &["tip", "trunk"]).is_some());
+    }
+
+    #[test]
+    fn a_refusal_says_the_merge_was_not_made_and_keeps_the_reason() {
+        let moved = BackendError::MutationFailed("feature-x is no longer on kxyz".into());
+        assert_eq!(moved.to_string(), "Could not apply the change: feature-x is no longer on kxyz");
+        assert_eq!(
+            refusal(&moved.to_string()),
+            "Could not create the merge: feature-x is no longer on kxyz"
+        );
+        // An error with words of its own is said as it came.
+        let gone = BackendError::ChangeMissing("kxyz".into());
+        assert_eq!(refusal(&gone.to_string()), "Change kxyz is not in the repository anymore");
     }
 
     #[test]

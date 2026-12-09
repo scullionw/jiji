@@ -16,7 +16,7 @@ use super::{title_or_none, Tray};
 use crate::logic::inspect::find_node;
 use crate::logic::merge::{
     consequences, default_description, first_parent, movable_bookmarks, moves_by_default,
-    parent_name, parents_line, related_parents, stood_in_note, trunk_to_merge,
+    parent_name, parents_line, refusal, related_parents, stood_in_note, trunk_to_merge,
 };
 use crate::logic::picker::{chosen, row_labels};
 use crate::logic::text::short_id;
@@ -457,6 +457,11 @@ impl WorkbenchView {
             );
         }
         tray = tray.child(self.consequences(lines, cx));
+        // A refusal here is to be read and answered (the bookmark moved,
+        // the working copy changed: look again and press Create), so it
+        // is said in full, not in what the closing row has room for.
+        let refused = self.header.error.as_deref().map(refusal);
+        tray = tray.children(refused.map(|text| self.refusal(text, cx)));
 
         let hint = if ready {
             "↵ to create"
@@ -465,19 +470,22 @@ impl WorkbenchView {
         } else {
             "A parent picked here brings nothing — unpick it to create the merge"
         };
+        let create = btn(
+            "confirm-go",
+            if acting { "Creating…" } else { "Create merge" },
+        )
+        .primary()
+        .disabled(acting || !ready)
+        .on_click(cx.listener(|this, _, window, cx| this.submit_merge(window, cx)));
         let buttons = vec![
             self.cancel_button("Cancel", cx),
-            btn(
-                "confirm-go",
-                if acting { "Creating…" } else { "Create merge" },
-            )
-            .primary()
-            .disabled(acting || !ready)
-            .on_click(cx.listener(|this, _, window, cx| this.submit_merge(window, cx)))
-            .into_any_element(),
+            div()
+                .debug_selector(|| "merge-create".into())
+                .child(create)
+                .into_any_element(),
         ];
         Some(
-            tray.child(self.confirm_row(hint.into(), buttons, cx))
+            tray.child(self.closing_row(hint.into(), None, buttons, cx))
                 .into_any_element(),
         )
     }
@@ -1248,6 +1256,55 @@ mod tests {
         // Create again, on what the tray now shows, makes the merge.
         crate::testing::press(window.into(), "enter", cx);
         assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A refusal is there to be read and answered: Create again, on what
+    /// the tray now shows. So every word of it is on screen, wrapped, on
+    /// lines of its own above the buttons, and not on the one line the
+    /// closing row gives an error, where it was cut after "since t…".
+    #[gpui::test]
+    fn a_refusal_is_said_in_full_on_lines_of_its_own_above_the_buttons(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, model, window) = planted_behind("merge-refusal-in-full", TIP, cx);
+        let view = workbench(window, cx);
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        // The smallest window, where there is least room for it.
+        vcx.simulate_resize(gpui::size(px(980.), px(640.)));
+        send(&model, UiIntent::Merge, &mut vcx);
+        assert!(vcx.debug_bounds("tray-refusal").is_none());
+
+        let path = std::path::PathBuf::from(&snapshot(&model, &mut vcx).repo_path);
+        model.read_with(&vcx, |model, _| {
+            model.host.backend().new_change(&path, "mvkortsq").unwrap();
+        });
+        crate::testing::press(window.into(), "enter", &mut vcx);
+        let said = view.read_with(&vcx, |view, _| {
+            super::refusal(view.header.error.as_deref().expect("the refusal is shown"))
+        });
+        assert_eq!(
+            said,
+            "Could not create the merge: the working copy has changed since this merge \
+             was set up; no merge was made"
+        );
+
+        let refusal = vcx.debug_bounds("tray-refusal").expect("the refusal is drawn");
+        let create = vcx.debug_bounds("merge-create").expect("Create is drawn");
+        let list = vcx
+            .debug_bounds(Box::leak(format!("dest-row-{TRUNK}").into_boxed_str()))
+            .expect("trunk's row is drawn");
+        // It has the tray's width to itself, and more than one line of it.
+        assert!(refusal.size.width >= list.size.width, "{refusal:?} {list:?}");
+        assert!(refusal.size.height >= px(2. * 18.), "one line: {refusal:?}");
+        assert!(refusal.bottom() <= create.top(), "{refusal:?} {create:?}");
+        // The closing row does not say it again, cut short.
+        assert!(vcx.debug_bounds("tray-error").is_none());
+
+        // A second Create is not refused, and the line goes.
+        crate::testing::press(window.into(), "enter", &mut vcx);
+        assert_eq!(made(&model, &mut vcx).1, [TIP, TRUNK]);
+        assert!(vcx.debug_bounds("tray-refusal").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
