@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::snapshot::{
     ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
-    HistorySearch, LandedCheck, MutationOutcome, RepoSnapshot, SnapshotView, SplitHunk,
-    SplitSelection, TipCheck,
+    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RepoSnapshot, SnapshotView,
+    SplitHunk, SplitSelection, TipCheck,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -224,6 +224,36 @@ pub trait RepoBackend: Send + Sync {
     /// how work starts on trunk; nothing is rewritten.
     fn new_change(&self, path: &Path, parent_change_id: &str)
         -> Result<MutationOutcome, BackendError>;
+
+    /// Make a change with several parents (`jj new A B …`). Parents may be
+    /// immutable; nothing is rewritten. The parents' trees are merged, and
+    /// what cannot be merged stays in the change as a conflict.
+    ///
+    /// Where the working copy ends up depends on that. A clean merge is
+    /// finished when it is made: a new empty change on top of it becomes
+    /// the working copy, as after `jj commit`, so the next file saved
+    /// does not go into the merge. A merge with conflicts becomes the
+    /// working copy itself, as after `jj new`, to be resolved in place.
+    ///
+    /// The bookmarks named in the request move from the first parent onto
+    /// the merge in the same operation, so reverting that one operation
+    /// takes the merge away and puts them back. The outcome's
+    /// `target_change` is the merge.
+    ///
+    /// Refuses, with no merge made and no bookmark moved: fewer than two
+    /// parents; the same commit twice (jj would quietly drop one); the
+    /// root commit; a parent after the first that is already in another
+    /// parent's history (it would bring nothing; the first parent may be
+    /// in another's, which is how a branch with no commits of its own
+    /// gets a merge commit); a bookmark that is conflicted or is not on
+    /// the first parent; and, when the request carries the working copy's
+    /// commit, a working copy that is another commit by now. What was
+    /// snapshotted from the working copy before a refusal stays recorded.
+    fn new_merge_change(
+        &self,
+        path: &Path,
+        request: &NewMergeRequest<'_>,
+    ) -> Result<MutationOutcome, BackendError>;
 
     /// Move the working copy (`@`) onto an existing mutable change
     /// (`jj edit <rev>`).
@@ -1115,6 +1145,30 @@ impl RepoBackend for MockBackend {
         )
     }
 
+    fn new_merge_change(
+        &self,
+        path: &Path,
+        request: &NewMergeRequest<'_>,
+    ) -> Result<MutationOutcome, BackendError> {
+        // Names as the real backend reads them: trimmed, each once.
+        let mut move_bookmarks: Vec<String> = Vec::new();
+        for name in request.move_bookmarks {
+            let name = name.trim();
+            if !move_bookmarks.iter().any(|b| b == name) {
+                move_bookmarks.push(name.to_owned());
+            }
+        }
+        self.mutate(
+            path,
+            crate::mock::MockMutation::NewMerge {
+                parents: request.parents.to_vec(),
+                description: request.description.trim().to_owned(),
+                move_bookmarks,
+                working_copy: request.working_copy.map(str::to_owned),
+            },
+        )
+    }
+
     fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
         self.mutate(
             path,
@@ -1900,6 +1954,206 @@ mod tests {
         backend.rebase_change(dir.path(), "toznkvpq", "lwnouzpy").unwrap();
         let rebased = backend.open(dir.path()).unwrap();
         assert_eq!(node(&rebased, "toznkvpq").parent_count, 1);
+    }
+
+    /// The fabricated repository makes a merge as the real one does: the
+    /// parents in order, the bookmark moved with it, a new empty working
+    /// copy on a clean one, all one operation that a revert takes back.
+    #[test]
+    fn mock_new_merge_makes_a_merge_with_a_working_copy_on_it_and_undoes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let backend = MockBackend::default();
+        let before = backend.open(dir.path()).unwrap();
+        let node = |snapshot: &RepoSnapshot, id: &str| {
+            snapshot.nodes.iter().find(|n| n.id == id).unwrap().clone()
+        };
+        let seen = node(&before, &before.working_copy).commit_id;
+
+        // Two stacks that share nothing but trunk.
+        let parents = ["lwnouzpy".to_owned(), "toznkvpq".to_owned()];
+        // Named twice, moved once.
+        let moved = ["diff-virtualization ".to_owned(), "diff-virtualization".to_owned()];
+        let request = NewMergeRequest {
+            parents: &parents,
+            description: "Merge the palette work\n",
+            move_bookmarks: &moved,
+            working_copy: Some(&seen),
+        };
+        let outcome = backend.new_merge_change(dir.path(), &request).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!("Started merge {merge} on lwnouzpy and toznkvpq, moved diff-virtualization")
+        );
+
+        let after = backend.open(dir.path()).unwrap();
+        let made = node(&after, &merge);
+        assert_eq!(made.parents, parents);
+        assert_eq!(made.parent_count, 2);
+        assert_eq!(made.description, "Merge the palette work");
+        assert_eq!(made.kind, crate::snapshot::NodeKind::Mutable);
+        assert!(made.is_empty && !made.has_conflict);
+        assert_eq!(made.bookmarks, ["diff-virtualization"]);
+        assert!(node(&after, "lwnouzpy").bookmarks.is_empty());
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "diff-virtualization").unwrap();
+        assert_eq!(bookmark.target, merge);
+        // The working copy is a new empty change on the merge.
+        assert_ne!(after.working_copy, merge);
+        let wc = node(&after, &after.working_copy);
+        assert_eq!(wc.kind, crate::snapshot::NodeKind::WorkingCopy);
+        assert_eq!(wc.parents, vec![merge.clone()]);
+        assert!(wc.is_empty && wc.description.is_empty());
+        assert_eq!(after.working_copy_stands_for.as_deref(), Some(merge.as_str()));
+        let active = after.workstreams.iter().find(|w| w.is_active).unwrap();
+        assert_eq!(active.node_ids[..2], [after.working_copy.clone(), merge.clone()]);
+        // One operation, saying what moved.
+        assert_eq!(after.operations[0].description, "new merge commit");
+        assert_eq!(after.operations[1].id, before.operations[0].id);
+        let effects: Vec<&str> = after.operations[0]
+            .effects
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(effects, ["diff-virtualization moved", "working copy moved"]);
+        // Nodes a merge made have no fixture diff: they read contentless.
+        assert!(backend.change_diff(dir.path(), &merge).unwrap().files.is_empty());
+
+        // Reverted, it is all as it was.
+        let op = outcome.operation_id.unwrap();
+        backend.revert_operation(dir.path(), &op).unwrap();
+        let undone = backend.open(dir.path()).unwrap();
+        assert_eq!(undone.nodes, before.nodes);
+        assert_eq!(undone.bookmarks, before.bookmarks);
+        assert_eq!(undone.working_copy, before.working_copy);
+    }
+
+    /// The fabricated repository merges no files. The conflict it can show
+    /// is the one a parent already carries, which a merge inherits: such a
+    /// merge is the working copy, as a conflicted one is in a real
+    /// repository, and is listed with its parent's conflicted paths.
+    #[test]
+    fn mock_new_merge_on_a_conflicted_parent_is_the_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let backend = MockBackend::default();
+
+        let parents = ["lwnouzpy".to_owned(), "qvlxnsry".to_owned()];
+        let request = NewMergeRequest {
+            parents: &parents,
+            description: "",
+            move_bookmarks: &[],
+            working_copy: None,
+        };
+        let outcome = backend.new_merge_change(dir.path(), &request).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!("Started merge {merge} on lwnouzpy and qvlxnsry, with conflicts")
+        );
+
+        let after = backend.open(dir.path()).unwrap();
+        assert_eq!(after.working_copy, merge);
+        let made = after.nodes.iter().find(|n| n.id == merge).unwrap();
+        assert_eq!(made.kind, crate::snapshot::NodeKind::WorkingCopy);
+        assert!(made.has_conflict);
+        assert_eq!(made.parents, parents);
+        assert!(!after.nodes.iter().any(|n| n.parents.contains(&merge)));
+        let item = after
+            .conflicts
+            .iter()
+            .find(|c| c.node_id.as_deref() == Some(merge.as_str()))
+            .expect("the merge is in the conflict list");
+        assert_eq!(item.paths, ["src/lib/components/conflicts/ConflictList.svelte"]);
+        let active = after.workstreams.iter().find(|w| w.is_active).unwrap();
+        assert!(active.node_ids.contains(&merge));
+        // The working copy it left had edits; it stays.
+        assert!(after.nodes.iter().any(|n| n.id == "ktpqsmxw"));
+    }
+
+    /// What the real backend refuses, the fabricated one refuses in the
+    /// same words, remembering nothing.
+    #[test]
+    fn mock_new_merge_refuses_what_the_real_backend_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let backend = MockBackend::default();
+        let before = backend.open(dir.path()).unwrap();
+        let refused = |parents: &[&str], bookmarks: &[&str], working_copy: Option<&str>| {
+            let parents: Vec<String> = parents.iter().map(|p| (*p).to_owned()).collect();
+            let bookmarks: Vec<String> = bookmarks.iter().map(|b| (*b).to_owned()).collect();
+            let request = NewMergeRequest {
+                parents: &parents,
+                description: "merge",
+                move_bookmarks: &bookmarks,
+                working_copy,
+            };
+            let err = backend.new_merge_change(dir.path(), &request).unwrap_err();
+            assert_eq!(backend.open(dir.path()).unwrap(), before, "{err}: nothing remembered");
+            err
+        };
+        let reason = |err: BackendError| match err {
+            BackendError::MutationFailed(reason) => reason,
+            other => panic!("refused another way: {other:?}"),
+        };
+
+        assert_eq!(
+            reason(refused(&["lwnouzpy"], &[], None)),
+            "a merge needs at least two parents"
+        );
+        assert_eq!(
+            reason(refused(&["lwnouzpy", "toznkvpq", "lwnouzpy"], &[], None)),
+            "lwnouzpy is named twice; a merge takes each parent once"
+        );
+        // A parent after the first that another holds: here trunk, which
+        // every stack rests on, and a change lower in the first one's own.
+        assert_eq!(
+            reason(refused(&["lwnouzpy", "uvkmrtpz"], &[], None)),
+            "uvkmrtpz is already in lwnouzpy's history; there is nothing to merge from it"
+        );
+        assert_eq!(
+            reason(refused(&["toznkvpq", "lwnouzpy", "mvkortsq"], &[], None)),
+            "mvkortsq is already in lwnouzpy's history; there is nothing to merge from it"
+        );
+        let missing = refused(&["lwnouzpy", "zzzzzzzz"], &[], None);
+        assert!(matches!(missing, BackendError::ChangeMissing(_)), "got {missing:?}");
+
+        // Bookmarks: only from the first parent, never a conflicted one,
+        // never one that is only on the remote.
+        assert_eq!(
+            reason(refused(&["lwnouzpy", "toznkvpq"], &["diff-model"], None)),
+            "diff-model is no longer on lwnouzpy"
+        );
+        assert_eq!(
+            reason(refused(&["b41c77d0", "toznkvpq"], &["watcher-fix"], None)),
+            "bookmark \u{201c}watcher-fix\u{201d} is conflicted; repoint it before moving it \
+             onto a merge"
+        );
+        let missing = refused(&["uvkmrtpz", "toznkvpq"], &["graph-spike"], None);
+        assert!(matches!(missing, BackendError::BookmarkMissing(_)), "got {missing:?}");
+
+        // The working copy is not the commit the caller saw.
+        assert_eq!(
+            reason(refused(&["lwnouzpy", "toznkvpq"], &[], Some("00000000"))),
+            "the working copy has changed since this merge was set up; no merge was made"
+        );
+
+        // The first parent may be one another parent holds.
+        let parents = ["mvkortsq".to_owned(), "lwnouzpy".to_owned()];
+        let request = NewMergeRequest {
+            parents: &parents,
+            description: "merge",
+            move_bookmarks: &[],
+            working_copy: None,
+        };
+        let merge = backend
+            .new_merge_change(dir.path(), &request)
+            .unwrap()
+            .target_change
+            .unwrap();
+        let after = backend.open(dir.path()).unwrap();
+        let made = after.nodes.iter().find(|n| n.id == merge).unwrap();
+        assert_eq!(made.parents, parents);
     }
 
     /// The fabricated repository takes a teammate's branch over as the

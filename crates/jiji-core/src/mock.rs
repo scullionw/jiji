@@ -83,6 +83,12 @@ fn divergent_node(
 pub enum MockMutation {
     Describe { id: String, text: String },
     New { parent: String },
+    NewMerge {
+        parents: Vec<String>,
+        description: String,
+        move_bookmarks: Vec<String>,
+        working_copy: Option<String>,
+    },
     Edit { id: String },
     Abandon { id: String },
     AbandonMany { ids: Vec<String> },
@@ -187,6 +193,23 @@ fn mock_new_change_id(index: usize) -> String {
     format!("wn{index:02}pqzu")
 }
 
+/// The empty working copy a clean merge gets on top of it; the merge
+/// itself takes `mock_new_change_id`, being what the mutation made.
+fn mock_merge_child_id(index: usize) -> String {
+    format!("wo{index:02}pqzu")
+}
+
+/// Whether a merge of these changes holds a conflict. Fixture diffs are
+/// static, so nothing is merged: the one conflict the fabricated
+/// repository can show is the one a parent already carries, which a merge
+/// inherits like any child.
+fn mock_merge_conflicts(snapshot: &RepoSnapshot, parents: &[String]) -> bool {
+    snapshot
+        .nodes
+        .iter()
+        .any(|n| n.has_conflict && parents.contains(&n.id))
+}
+
 /// Commit id of the version a replayed restore fabricates (forward hex,
 /// like every mock commit id; deterministic per mutation index).
 pub(crate) fn mock_version_commit_id(index: usize) -> String {
@@ -259,6 +282,82 @@ pub fn mutation_outcome(
             find(parent)?;
             let new_id = mock_new_change_id(index);
             Ok(recorded(format!("Started {new_id} on {parent}"), &new_id))
+        }
+        MockMutation::NewMerge {
+            parents,
+            move_bookmarks,
+            working_copy,
+            ..
+        } => {
+            let refused = |reason: String| Err(BackendError::MutationFailed(reason));
+            if let Some(expected) = working_copy {
+                if find(&snapshot.working_copy)?.commit_id != *expected {
+                    return refused(
+                        "the working copy has changed since this merge was set up; \
+                         no merge was made"
+                            .into(),
+                    );
+                }
+            }
+            // Like New, no mutability gate: nothing is rewritten.
+            for parent in parents {
+                find(parent)?;
+            }
+            if parents.len() < 2 {
+                return refused("a merge needs at least two parents".into());
+            }
+            for (at, parent) in parents.iter().enumerate() {
+                if parents[..at].contains(parent) {
+                    return refused(format!(
+                        "{parent} is named twice; a merge takes each parent once"
+                    ));
+                }
+            }
+            for (at, parent) in parents.iter().enumerate().skip(1) {
+                let holder = parents.iter().enumerate().find(|(other, held_by)| {
+                    *other != at && is_mock_ancestor(snapshot, parent, held_by)
+                });
+                if let Some((_, held_by)) = holder {
+                    return refused(format!(
+                        "{parent} is already in {held_by}'s history; there is nothing to \
+                         merge from it"
+                    ));
+                }
+            }
+            let mut moved: Vec<String> = Vec::new();
+            for name in move_bookmarks {
+                let bookmark = snapshot
+                    .bookmarks
+                    .iter()
+                    .find(|b| b.is_local && b.name == *name)
+                    .ok_or_else(|| BackendError::BookmarkMissing(name.clone()))?;
+                if snapshot
+                    .conflicts
+                    .iter()
+                    .any(|c| c.kind == ConflictKind::Bookmark && c.id == format!("bookmark-{name}"))
+                {
+                    return refused(format!(
+                        "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
+                         moving it onto a merge"
+                    ));
+                }
+                if bookmark.target != parents[0] {
+                    return refused(format!("{name} is no longer on {}", parents[0]));
+                }
+                moved.push(name.clone());
+            }
+            let merge_id = mock_new_change_id(index);
+            let mut summary = format!(
+                "Started merge {merge_id} on {}",
+                crate::jj::name_list(parents)
+            );
+            if !moved.is_empty() {
+                summary.push_str(&format!(", moved {}", crate::jj::name_list(&moved)));
+            }
+            if mock_merge_conflicts(snapshot, parents) {
+                summary.push_str(", with conflicts");
+            }
+            Ok(recorded(summary, &merge_id))
         }
         MockMutation::Edit { id } => {
             let node = find(id)?;
@@ -1007,6 +1106,125 @@ pub fn apply_mutation(
             );
             debug_assert_eq!(new_id, mock_new_change_id(index));
         }
+        MockMutation::NewMerge {
+            parents,
+            description,
+            move_bookmarks,
+            ..
+        } => {
+            // The merge goes on top of the graph with the parents it was
+            // given, in order. Clean, it is finished and a new empty
+            // working copy sits on it; holding a conflict, it is the
+            // working copy itself. Fixture diffs are static, so the merge
+            // renders contentless either way: a documented mock
+            // approximation, and what a clean merge's own diff is. The
+            // working copy it leaves stays in the graph, as after the
+            // fabricated New, where jj abandons an empty undescribed one.
+            let merge_id = mock_new_change_id(index);
+            let has_conflict = mock_merge_conflicts(snapshot, parents);
+            let mut conflicted_paths: Vec<String> = snapshot
+                .conflicts
+                .iter()
+                .filter(|c| c.kind == ConflictKind::File)
+                .filter(|c| c.node_id.as_ref().is_some_and(|id| parents.contains(id)))
+                .flat_map(|c| c.paths.iter().cloned())
+                .collect();
+            conflicted_paths.sort();
+            conflicted_paths.dedup();
+            snapshot.nodes.insert(
+                0,
+                GraphNode {
+                    id: merge_id.clone(),
+                    change_id: merge_id.clone(),
+                    commit_id: format!("3e{index:02}4af9"),
+                    description: description.clone(),
+                    author: "lauf".into(),
+                    timestamp: mock_op_timestamp(index),
+                    kind: NodeKind::Mutable,
+                    parents: parents.clone(),
+                    elided_parents: Vec::new(),
+                    bookmarks: Vec::new(),
+                    tags: Vec::new(),
+                    is_empty: true,
+                    has_conflict,
+                    is_divergent: false,
+                    held: false,
+                    old_copies_held: false,
+                    remote_bookmarks: Vec::new(),
+                    parent_count: parents.len() as u32,
+                },
+            );
+            // It heads the workstream its first parent headed, or starts
+            // one when that parent is settled history or mid-stack.
+            let first = parents.first().map(String::as_str);
+            match snapshot
+                .workstreams
+                .iter_mut()
+                .find(|w| w.node_ids.first().map(String::as_str) == first)
+            {
+                Some(ws) => ws.node_ids.insert(0, merge_id.clone()),
+                None => snapshot.workstreams.insert(
+                    0,
+                    WorkstreamSummary {
+                        id: format!("ws-{merge_id}"),
+                        title: match description.lines().next() {
+                            Some(line) if !line.is_empty() => line.to_owned(),
+                            _ => "Anonymous work".into(),
+                        },
+                        node_ids: vec![merge_id.clone()],
+                        bookmark: None,
+                        is_active: false,
+                        behind_trunk: 0,
+                    },
+                ),
+            }
+            let mut effects: Vec<OpEffect> = Vec::new();
+            for name in move_bookmarks {
+                repoint_bookmark(snapshot, name, &merge_id);
+                effects.push(OpEffect {
+                    kind: OpEffectKind::Bookmark,
+                    label: format!("{name} moved"),
+                });
+            }
+            if has_conflict {
+                retire_working_copy(snapshot);
+                if let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == merge_id) {
+                    node.kind = NodeKind::WorkingCopy;
+                }
+                set_working_copy(snapshot, &merge_id);
+                for ws in &mut snapshot.workstreams {
+                    ws.is_active = ws.node_ids.contains(&merge_id);
+                }
+                let title = description.lines().next().unwrap_or_default();
+                snapshot.conflicts.insert(
+                    0,
+                    ConflictItem {
+                        id: format!("file-{merge_id}"),
+                        kind: ConflictKind::File,
+                        summary: if title.is_empty() {
+                            format!("{merge_id} has unresolved file conflicts")
+                        } else {
+                            format!("\u{201c}{title}\u{201d} has unresolved file conflicts")
+                        },
+                        node_id: Some(merge_id.clone()),
+                        paths: conflicted_paths,
+                        more_paths: 0,
+                        targets: Vec::new(),
+                        workspace: None,
+                    },
+                );
+            } else {
+                spawn_working_copy_as(
+                    snapshot,
+                    &merge_id,
+                    &mock_merge_child_id(index),
+                    format!("0e{index:02}4af9"),
+                    index,
+                );
+            }
+            effects.push(wc_moved_effect());
+            push_op(snapshot, index, "new merge commit".to_owned(), effects);
+        }
         MockMutation::Edit { id } => {
             retire_working_copy(snapshot);
             let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else {
@@ -1336,39 +1554,7 @@ pub fn apply_mutation(
             );
         }
         MockMutation::MoveBookmark { name, target } => {
-            let mut commit = String::new();
-            for node in &mut snapshot.nodes {
-                node.bookmarks.retain(|b| b != name);
-                if node.id == *target {
-                    node.bookmarks.push(name.clone());
-                    commit = node.commit_id.clone();
-                }
-            }
-            for bookmark in &mut snapshot.bookmarks {
-                if bookmark.name == *name {
-                    bookmark.target = target.clone();
-                    // A tracked bookmark that moved is no longer in sync.
-                    if bookmark.remote.is_some() && bookmark.sync == SyncState::Synced {
-                        bookmark.sync = SyncState::Ahead;
-                    }
-                }
-            }
-            // Workstream bookmark labels follow the move, like the real
-            // backend's chain walk would find them.
-            for ws in &mut snapshot.workstreams {
-                if ws.bookmark.as_deref() == Some(name.as_str())
-                    && !ws.node_ids.iter().any(|n| n == target)
-                {
-                    ws.bookmark = None;
-                }
-            }
-            if let Some(ws) = snapshot
-                .workstreams
-                .iter_mut()
-                .find(|ws| ws.bookmark.is_none() && ws.node_ids.iter().any(|n| n == target))
-            {
-                ws.bookmark = Some(name.clone());
-            }
+            let commit = repoint_bookmark(snapshot, name, target);
             push_op(
                 snapshot,
                 index,
@@ -2011,6 +2197,7 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
     match mutation {
         MockMutation::Describe { id, .. } => format!("describe commit {}", commit_of(id)),
         MockMutation::New { .. } => "new empty commit".into(),
+        MockMutation::NewMerge { .. } => "new merge commit".into(),
         MockMutation::Edit { id } => format!("edit commit {}", commit_of(id)),
         MockMutation::Abandon { id } => format!("abandon commit {}", commit_of(id)),
         MockMutation::AbandonMany { ids } => match &ids[..] {
@@ -2163,17 +2350,69 @@ fn set_working_copy(snapshot: &mut RepoSnapshot, id: &str) {
     }
 }
 
+/// Points a local bookmark at `target`: on the nodes, in the bookmark
+/// list and in the workstream labels. Answers the target's commit id, for
+/// the operation's description.
+fn repoint_bookmark(snapshot: &mut RepoSnapshot, name: &str, target: &str) -> String {
+    let mut commit = String::new();
+    for node in &mut snapshot.nodes {
+        node.bookmarks.retain(|b| b != name);
+        if node.id == target {
+            node.bookmarks.push(name.to_owned());
+            commit = node.commit_id.clone();
+        }
+    }
+    for bookmark in &mut snapshot.bookmarks {
+        if bookmark.name == name {
+            bookmark.target = target.to_owned();
+            // A tracked bookmark that moved is no longer in sync.
+            if bookmark.remote.is_some() && bookmark.sync == SyncState::Synced {
+                bookmark.sync = SyncState::Ahead;
+            }
+        }
+    }
+    // Workstream bookmark labels follow the move, like the real
+    // backend's chain walk would find them.
+    for ws in &mut snapshot.workstreams {
+        if ws.bookmark.as_deref() == Some(name) && !ws.node_ids.iter().any(|n| n == target) {
+            ws.bookmark = None;
+        }
+    }
+    if let Some(ws) = snapshot
+        .workstreams
+        .iter_mut()
+        .find(|ws| ws.bookmark.is_none() && ws.node_ids.iter().any(|n| n == target))
+    {
+        ws.bookmark = Some(name.to_owned());
+    }
+    commit
+}
+
 /// Creates the new empty working-copy node `jj new` (or abandoning `@`)
 /// produces, joining the workstream headed by `parent` when there is one.
 fn spawn_working_copy(snapshot: &mut RepoSnapshot, parent: &str, index: usize) -> String {
     let new_id = mock_new_change_id(index);
+    spawn_working_copy_as(snapshot, parent, &new_id, format!("0e{index:02}4af9"), index);
+    new_id
+}
+
+/// `spawn_working_copy` under the ids given: a mutation that makes two
+/// changes (a merge, and the working copy on it) names the second itself.
+fn spawn_working_copy_as(
+    snapshot: &mut RepoSnapshot,
+    parent: &str,
+    new_id: &str,
+    commit_id: String,
+    index: usize,
+) {
+    let new_id = new_id.to_owned();
     retire_working_copy(snapshot);
     snapshot.nodes.insert(
         0,
         GraphNode {
             id: new_id.clone(),
             change_id: new_id.clone(),
-            commit_id: format!("0e{index:02}4af9"),
+            commit_id,
             description: String::new(),
             author: "lauf".into(),
             timestamp: mock_op_timestamp(index),
@@ -2215,7 +2454,6 @@ fn spawn_working_copy(snapshot: &mut RepoSnapshot, parent: &str, index: usize) -
             },
         );
     }
-    new_id
 }
 
 fn remove_node(snapshot: &mut RepoSnapshot, id: &str) -> Option<GraphNode> {

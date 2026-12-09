@@ -56,9 +56,9 @@ use jj_lib::revset::{
 use jj_lib::absorb::{absorb_hunks, split_hunks_to_trees, AbsorbSource};
 use jj_lib::annotate::FileAnnotator;
 use jj_lib::rewrite::{
-    duplicate_commits_onto_parents, move_commits, restore_tree, squash_commits,
-    CommitWithSelection, MoveCommitsLocation, MoveCommitsTarget, RebaseOptions, RebasedCommit,
-    RewriteRefsOptions,
+    duplicate_commits_onto_parents, merge_commit_trees, move_commits, restore_tree,
+    squash_commits, CommitWithSelection, MoveCommitsLocation, MoveCommitsTarget, RebaseOptions,
+    RebasedCommit, RewriteRefsOptions,
 };
 use jj_lib::settings::{HumanByteSize, UserSettings};
 use jj_lib::store::Store;
@@ -997,6 +997,116 @@ impl RepoBackend for JjBackend {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary: format!("Started {new_id} on {parent_change_id}"),
             target_change: Some(new_id),
+        })
+    }
+
+    fn new_merge_change(
+        &self,
+        path: &Path,
+        request: &NewMergeRequest<'_>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        let ws_name = workspace.workspace_name().to_owned();
+
+        // The caller chose its parents looking at one working copy. The
+        // sync above has just recorded whatever was saved since, as its
+        // own operation, and that stays; a merge planned around the
+        // working copy as it was is not made on the one it has become.
+        if let Some(expected) = request.working_copy {
+            let current = repo.view().get_wc_commit_id(&ws_name);
+            let unchanged = match (resolve_commit_id(&repo, expected)?, current) {
+                (Some(expected), Some(current)) => expected == *current,
+                _ => false,
+            };
+            if !unchanged {
+                return Err(BackendError::MutationFailed(
+                    "the working copy has changed since this merge was set up; \
+                     no merge was made"
+                        .into(),
+                ));
+            }
+        }
+
+        // Deliberately no immutability gate, as in `new_change`: a merge
+        // rewrites none of its parents, and trunk is the usual second one.
+        let parents: Vec<Commit> = request
+            .parents
+            .iter()
+            .map(|id| resolve_change_commit_for_mutation(&repo, id))
+            .collect::<Result<_, _>>()?;
+        check_merge_parents(repo.as_ref(), request.parents, &parents)?;
+
+        // A bookmark only ever moves up from the first parent onto the
+        // merge: one that is somewhere else by now is not moved sideways.
+        let first = &parents[0];
+        let mut bookmarks: Vec<String> = Vec::new();
+        for name in request.move_bookmarks {
+            let name = name.trim();
+            let target = repo.view().get_local_bookmark(RefName::new(name));
+            if target.is_absent() {
+                return Err(BackendError::BookmarkMissing(name.to_owned()));
+            }
+            if target.has_conflict() {
+                return Err(BackendError::MutationFailed(format!(
+                    "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
+                     moving it onto a merge"
+                )));
+            }
+            if target.as_normal() != Some(first.id()) {
+                return Err(BackendError::MutationFailed(format!(
+                    "{name} is no longer on {}",
+                    request.parents[0]
+                )));
+            }
+            if !bookmarks.iter().any(|b| b == name) {
+                bookmarks.push(name.to_owned());
+            }
+        }
+
+        let mut tx = repo.start_transaction();
+        // Resolves what it can; what it cannot stays in the tree as a
+        // conflict, and the change is made all the same.
+        let tree = pollster::block_on(merge_commit_trees(tx.repo(), &parents))
+            .map_err(mutation_err)?;
+        let parent_ids = parents.iter().map(|parent| parent.id().clone()).collect();
+        let merge = pollster::block_on(
+            tx.repo_mut()
+                .new_commit(parent_ids, tree)
+                .set_description(complete_newline(request.description.trim_end()))
+                .write(),
+        )
+        .map_err(mutation_err)?;
+        let has_conflict = merge.has_conflict();
+        if has_conflict {
+            // To be resolved in place, as after `jj new A B`.
+            pollster::block_on(tx.repo_mut().edit(ws_name, &merge)).map_err(mutation_err)?;
+        } else {
+            // Finished as it is: the working copy is a new empty change
+            // on top of it, as after `jj commit`.
+            pollster::block_on(tx.repo_mut().check_out(ws_name, &merge)).map_err(mutation_err)?;
+        }
+        for name in &bookmarks {
+            tx.repo_mut().set_local_bookmark_target(
+                RefName::new(name.as_str()),
+                RefTarget::normal(merge.id().clone()),
+            );
+        }
+        let new_repo =
+            finish_mutation(&mut workspace, &repo, tx, "new merge commit".to_owned())?;
+
+        let merge_id = short_change_id(new_repo.as_ref(), &merge);
+        let mut summary = format!("Started merge {merge_id} on {}", name_list(request.parents));
+        if !bookmarks.is_empty() {
+            summary.push_str(&format!(", moved {}", name_list(&bookmarks)));
+        }
+        if has_conflict {
+            summary.push_str(", with conflicts");
+        }
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary,
+            target_change: Some(merge_id),
         })
     }
 
@@ -4157,7 +4267,53 @@ fn branches_resting_on(repo: &dyn Repo, commits: &[CommitId]) -> Result<Vec<Stri
     Ok(names)
 }
 
-fn name_list(names: &[String]) -> String {
+/// What `new_merge_change` refuses in its parents; `ids` are the names
+/// the caller gave them, for the message. jj takes all of these but the
+/// root: it drops a commit named twice without a word and keeps a parent
+/// that another already holds, which is a merge that brings nothing from
+/// it. The first parent is exempt from the last: merging trunk into a
+/// branch that has no commits of its own is asked for on purpose.
+fn check_merge_parents(
+    repo: &dyn Repo,
+    ids: &[String],
+    parents: &[Commit],
+) -> Result<(), BackendError> {
+    if parents.len() < 2 {
+        return Err(BackendError::MutationFailed(
+            "a merge needs at least two parents".into(),
+        ));
+    }
+    for (at, parent) in parents.iter().enumerate() {
+        if parent.id() == repo.store().root_commit_id() {
+            return Err(BackendError::MutationFailed(
+                "the root commit cannot be a parent of a merge".into(),
+            ));
+        }
+        if parents[..at].iter().any(|earlier| earlier.id() == parent.id()) {
+            return Err(BackendError::MutationFailed(format!(
+                "{} is named twice; a merge takes each parent once",
+                ids[at]
+            )));
+        }
+    }
+    for (at, parent) in parents.iter().enumerate().skip(1) {
+        let holder = parents
+            .iter()
+            .enumerate()
+            .find(|(other, held_by)| *other != at && is_ancestor(repo, parent.id(), held_by.id()));
+        if let Some((other, _)) = holder {
+            return Err(BackendError::MutationFailed(format!(
+                "{} is already in {}'s history; there is nothing to merge from it",
+                ids[at], ids[other]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// "a", "a and b", "a, b and c". The fabricated backend words its
+/// summaries with it too.
+pub(crate) fn name_list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -8868,6 +9024,667 @@ mod tests {
         assert_eq!(after.operations[0].description, "new empty commit");
         assert!(after.operations[0].is_current);
         assert_workspace_fresh(dir.path());
+    }
+
+    /// A feature branch that trunk has moved past, in a colocated
+    /// repository, with an empty working copy on the branch:
+    ///
+    /// ```text
+    /// first ── shared ── feature work (feature) ── @
+    ///               └── trunk moves on (main)
+    /// ```
+    ///
+    /// `shared` holds `base`, and each side changes its own files on top.
+    /// Answers the ids of the feature change and of trunk's.
+    fn branch_behind_trunk(
+        root: &Path,
+        backend: &JjBackend,
+        base: &[(&str, &str)],
+        ours: &[(&str, &str)],
+        theirs: &[(&str, &str)],
+    ) -> (String, String) {
+        let first = build_colocated_repo(root, backend);
+        let (shared, _) = record_change(root, backend, &first, "shared", base);
+        backend.move_bookmark(root, "main", &shared).unwrap();
+        let (feature, _) = record_change(root, backend, &shared, "feature work", ours);
+        backend.create_bookmark(root, "feature", &feature).unwrap();
+        let (trunk, _) = record_change(root, backend, &shared, "trunk moves on", theirs);
+        backend.move_bookmark(root, "main", &trunk).unwrap();
+        backend.new_change(root, &feature).unwrap();
+        (feature, trunk)
+    }
+
+    /// `branch_behind_trunk` whose two sides touch different files.
+    fn clean_branch_behind_trunk(root: &Path, backend: &JjBackend) -> (String, String) {
+        branch_behind_trunk(
+            root,
+            backend,
+            &[("base.txt", "base\n")],
+            &[("feature.txt", "f\n")],
+            &[("trunk.txt", "t\n")],
+        )
+    }
+
+    const MERGE_MESSAGE: &str = "Merge branch 'main' into feature";
+
+    /// A request for a merge of `parents` and nothing else.
+    fn merge_of(parents: &[String]) -> NewMergeRequest<'_> {
+        NewMergeRequest {
+            parents,
+            description: MERGE_MESSAGE,
+            move_bookmarks: &[],
+            working_copy: None,
+        }
+    }
+
+    fn node_with_id<'a>(snapshot: &'a RepoSnapshot, id: &str) -> &'a GraphNode {
+        snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("no node {id}"))
+    }
+
+    /// The case the action is for: a mutable branch tip and immutable
+    /// trunk. The merge has both as parents in the order given and the
+    /// description it was given, and it is finished: the working copy is a
+    /// new empty change on top of it. All of it is one operation, and
+    /// neither parent is rewritten.
+    #[test]
+    fn a_clean_merge_is_finished_and_a_new_working_copy_sits_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let before = backend.open(root).unwrap();
+        let old_wc = before.working_copy.clone();
+        assert_eq!(node_with_id(&before, &feature).kind, NodeKind::Mutable);
+        assert_eq!(node_with_id(&before, &trunk).kind, NodeKind::Immutable);
+
+        let parents = [feature.clone(), trunk.clone()];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        let merge = outcome.target_change.clone().expect("the outcome names the merge");
+        assert_eq!(outcome.summary, format!("Started merge {merge} on {feature} and {trunk}"));
+
+        let after = backend.open(root).unwrap();
+        let node = node_with_id(&after, &merge);
+        assert_eq!(node.parents, parents, "both parents, in the order given");
+        assert_eq!(node.parent_count, 2);
+        assert_eq!(node.description, MERGE_MESSAGE);
+        assert_eq!(node.kind, NodeKind::Mutable);
+        assert!(!node.has_conflict);
+        assert!(node.is_empty, "what the parents bring is not a change of the merge's own");
+        for parent in &parents {
+            assert_eq!(
+                node_with_id(&after, parent).commit_id,
+                node_with_id(&before, parent).commit_id,
+                "nothing is rewritten"
+            );
+        }
+
+        // The working copy is a new empty change on the merge. The one it
+        // left was empty and undescribed, so it is gone, as after `jj new`.
+        let wc = node_with_id(&after, &after.working_copy);
+        assert_ne!(wc.id, merge);
+        assert_eq!(wc.kind, NodeKind::WorkingCopy);
+        assert_eq!(wc.parents, vec![merge.clone()]);
+        assert!(wc.is_empty && wc.description.is_empty());
+        assert_eq!(after.working_copy_stands_for.as_deref(), Some(merge.as_str()));
+        assert!(!after.nodes.iter().any(|n| n.id == old_wc));
+        // Both sides' files are on disk.
+        for file in ["base.txt", "feature.txt", "trunk.txt"] {
+            assert!(root.join(file).exists(), "{file} is checked out");
+        }
+
+        // The merge sits on the branch's chain, in the working copy's
+        // workstream.
+        let active = after.workstreams.iter().find(|w| w.is_active).unwrap();
+        assert_eq!(active.node_ids, [wc.id.clone(), merge.clone(), feature.clone()]);
+        assert_eq!(active.bookmark.as_deref(), Some("feature"));
+
+        // One operation.
+        assert_eq!(after.operations[0].description, "new merge commit");
+        assert_eq!(Some(&after.operations[0].id), outcome.operation_id.as_ref());
+        assert_eq!(after.operations[1].id, before.operations[0].id);
+        assert_workspace_fresh(root);
+    }
+
+    /// Both sides changed the same line: the merge is made all the same,
+    /// holds the conflict, and is itself the working copy, where it can be
+    /// resolved.
+    #[test]
+    fn a_merge_of_overlapping_edits_holds_the_conflict_and_is_the_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = branch_behind_trunk(
+            root,
+            &backend,
+            &[("notes.txt", "one\n")],
+            &[("notes.txt", "ours\n")],
+            &[("notes.txt", "theirs\n")],
+        );
+        let before = backend.open(root).unwrap();
+
+        let parents = [feature.clone(), trunk.clone()];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!("Started merge {merge} on {feature} and {trunk}, with conflicts")
+        );
+
+        let after = backend.open(root).unwrap();
+        assert_eq!(after.working_copy, merge, "the merge is the working copy");
+        let node = node_with_id(&after, &merge);
+        assert_eq!(node.kind, NodeKind::WorkingCopy);
+        assert_eq!(node.parents, parents);
+        assert_eq!(node.description, MERGE_MESSAGE);
+        assert!(node.has_conflict);
+        assert!(!after.nodes.iter().any(|n| n.parents.contains(&merge)), "nothing on top of it");
+        assert_eq!(after.working_copy_stands_for, None);
+        let item = after
+            .conflicts
+            .iter()
+            .find(|c| c.node_id.as_deref() == Some(merge.as_str()))
+            .expect("the conflict is listed");
+        assert_eq!(item.paths, ["notes.txt"]);
+        let on_disk = std::fs::read_to_string(root.join("notes.txt")).unwrap();
+        assert!(on_disk.contains("<<<<<<<"), "markers are in the file: {on_disk}");
+
+        assert_eq!(after.operations[0].description, "new merge commit");
+        assert_eq!(after.operations[1].id, before.operations[0].id);
+        assert_workspace_fresh(root);
+    }
+
+    /// Both sides changed one file, on different lines: jj merges that by
+    /// itself, and the merge is a clean one.
+    #[test]
+    fn edits_to_different_lines_of_one_file_merge_without_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = branch_behind_trunk(
+            root,
+            &backend,
+            &[("notes.txt", "one\ntwo\nthree\nfour\nfive\n")],
+            &[("notes.txt", "ONE\ntwo\nthree\nfour\nfive\n")],
+            &[("notes.txt", "one\ntwo\nthree\nfour\nFIVE\n")],
+        );
+
+        let parents = [feature.clone(), trunk.clone()];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(outcome.summary, format!("Started merge {merge} on {feature} and {trunk}"));
+
+        let after = backend.open(root).unwrap();
+        let node = node_with_id(&after, &merge);
+        assert!(!node.has_conflict);
+        assert!(node.is_empty);
+        assert!(after.conflicts.is_empty());
+        assert_eq!(node_with_id(&after, &after.working_copy).parents, vec![merge]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "ONE\ntwo\nthree\nfour\nFIVE\n"
+        );
+    }
+
+    /// The first parent's bookmark moves onto the merge in the operation
+    /// that makes it, so reverting that one operation takes the merge away
+    /// and puts the bookmark and the working copy back.
+    #[test]
+    fn the_bookmark_moves_onto_the_merge_and_one_revert_puts_everything_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let before = backend.open(root).unwrap();
+        let target_of = |snapshot: &RepoSnapshot, name: &str| {
+            snapshot.bookmarks.iter().find(|b| b.name == name).unwrap().target.clone()
+        };
+
+        let parents = [feature.clone(), trunk.clone()];
+        // Named twice, moved once.
+        let moved = [" feature".to_owned(), "feature".to_owned()];
+        let request = NewMergeRequest {
+            move_bookmarks: &moved,
+            ..merge_of(&parents)
+        };
+        let outcome = backend.new_merge_change(root, &request).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!("Started merge {merge} on {feature} and {trunk}, moved feature")
+        );
+
+        let after = backend.open(root).unwrap();
+        assert_eq!(target_of(&after, "feature"), merge);
+        assert_eq!(node_with_id(&after, &merge).bookmarks, ["feature"]);
+        assert!(node_with_id(&after, &feature).bookmarks.is_empty());
+        assert_eq!(target_of(&after, "main"), trunk, "trunk's bookmark stays");
+        assert_eq!(after.operations[1].id, before.operations[0].id, "one operation");
+        let effects: Vec<&str> = after.operations[0]
+            .effects
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert!(effects.contains(&"feature moved"), "{effects:?}");
+        assert!(effects.contains(&"working copy moved"), "{effects:?}");
+
+        let op = outcome.operation_id.unwrap();
+        backend.revert_operation(root, &op).unwrap();
+        let reverted = backend.open(root).unwrap();
+        assert!(!reverted.nodes.iter().any(|n| n.id == merge), "the merge is gone");
+        assert!(!reverted.nodes.iter().any(|n| n.parent_count > 1));
+        assert_eq!(target_of(&reverted, "feature"), feature);
+        assert_eq!(reverted.working_copy, before.working_copy);
+        let wc = node_with_id(&reverted, &reverted.working_copy);
+        assert_eq!(wc.parents, vec![feature.clone()]);
+        assert!(!root.join("trunk.txt").exists(), "trunk's file is off the disk again");
+        assert_workspace_fresh(root);
+    }
+
+    /// Several branches into one change: every parent is kept, in the
+    /// order they were named, whichever of them is trunk.
+    #[test]
+    fn a_merge_of_three_keeps_every_parent_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let shared = {
+            let snapshot = backend.open_with(root, &SnapshotView::All).unwrap();
+            node_by_description(&snapshot, "shared").id.clone()
+        };
+        let (side, _) = record_change(root, &backend, &shared, "side", &[("side.txt", "s\n")]);
+
+        let parents = [trunk.clone(), side.clone(), feature.clone()];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+        assert_eq!(
+            outcome.summary,
+            format!("Started merge {merge} on {trunk}, {side} and {feature}")
+        );
+
+        let after = backend.open(root).unwrap();
+        let node = node_with_id(&after, &merge);
+        assert_eq!(node.parents, parents);
+        assert_eq!(node.parent_count, 3);
+        assert!(!node.has_conflict);
+        for file in ["base.txt", "feature.txt", "trunk.txt", "side.txt"] {
+            assert!(root.join(file).exists(), "{file} is checked out");
+        }
+    }
+
+    /// A branch with no commits of its own, behind trunk, can still get a
+    /// merge commit: the first parent may be in another parent's history,
+    /// and both are kept, in order.
+    #[test]
+    fn a_first_parent_that_another_parent_already_holds_is_still_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (_feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let shared = {
+            let snapshot = backend.open_with(root, &SnapshotView::All).unwrap();
+            node_by_description(&snapshot, "shared").id.clone()
+        };
+        backend.create_bookmark(root, "stale", &shared).unwrap();
+
+        let parents = [shared.clone(), trunk.clone()];
+        let moved = ["stale".to_owned()];
+        let request = NewMergeRequest {
+            move_bookmarks: &moved,
+            ..merge_of(&parents)
+        };
+        let outcome = backend.new_merge_change(root, &request).unwrap();
+        let merge = outcome.target_change.clone().unwrap();
+
+        let after = backend.open(root).unwrap();
+        let node = node_with_id(&after, &merge);
+        assert_eq!(node.parents, parents);
+        assert_eq!(node.parent_count, 2);
+        assert!(node.is_empty && !node.has_conflict);
+        let stale = after.bookmarks.iter().find(|b| b.name == "stale").unwrap();
+        assert_eq!(stale.target, merge);
+    }
+
+    /// What would not be a merge, or would move a bookmark from somewhere
+    /// it is not, is refused before anything is made: no operation, no
+    /// merge, every bookmark where it was.
+    #[test]
+    fn a_merge_that_cannot_be_what_was_asked_is_refused_with_nothing_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let (shared, feature_commit) = {
+            let snapshot = backend.open_with(root, &SnapshotView::All).unwrap();
+            (
+                node_by_description(&snapshot, "shared").id.clone(),
+                node_with_id(&snapshot, &feature).commit_id.clone(),
+            )
+        };
+        // A bookmark torn between the branch and trunk, as two fetches
+        // can leave one.
+        {
+            let (_write, _workspace, repo) = backend.load_repo_for_write(root).unwrap();
+            let ours = resolve_change_commit(&repo, &feature).unwrap();
+            let theirs = resolve_change_commit(&repo, &trunk).unwrap();
+            let mut tx = repo.start_transaction();
+            tx.repo_mut().set_local_bookmark_target(
+                RefName::new("torn"),
+                RefTarget::from_legacy_form([], [ours.id().clone(), theirs.id().clone()]),
+            );
+            pollster::block_on(tx.commit("tear a bookmark")).unwrap();
+        }
+        let before = backend.open(root).unwrap();
+        let root_id = {
+            let (_workspace, repo) = backend.load_repo_at_head(root).unwrap();
+            let root_commit = repo.store().root_commit();
+            node_id(repo.as_ref(), &root_commit)
+        };
+
+        let refused = |parents: &[&str], bookmarks: &[&str]| {
+            let parents: Vec<String> = parents.iter().map(|p| (*p).to_owned()).collect();
+            let bookmarks: Vec<String> = bookmarks.iter().map(|b| (*b).to_owned()).collect();
+            let request = NewMergeRequest {
+                move_bookmarks: &bookmarks,
+                ..merge_of(&parents)
+            };
+            let err = backend.new_merge_change(root, &request).unwrap_err();
+            let after = backend.open(root).unwrap();
+            assert_eq!(after.operations[0].id, before.operations[0].id, "{err}: recorded nothing");
+            assert_eq!(after.nodes, before.nodes, "{err}: made nothing");
+            assert_eq!(after.bookmarks, before.bookmarks, "{err}: moved nothing");
+            err
+        };
+        let reason = |err: BackendError| match err {
+            BackendError::MutationFailed(reason) => reason,
+            other => panic!("refused another way: {other:?}"),
+        };
+
+        // Not a merge.
+        assert_eq!(reason(refused(&[], &[])), "a merge needs at least two parents");
+        assert_eq!(reason(refused(&[&feature], &[])), "a merge needs at least two parents");
+        // The same commit twice, under one name or two.
+        assert_eq!(
+            reason(refused(&[&feature, &feature], &[])),
+            format!("{feature} is named twice; a merge takes each parent once")
+        );
+        assert_eq!(
+            reason(refused(&[&feature, &trunk, &feature_commit], &[])),
+            format!("{feature_commit} is named twice; a merge takes each parent once")
+        );
+        // The root commit.
+        assert_eq!(
+            reason(refused(&[&feature, &root_id], &[])),
+            "the root commit cannot be a parent of a merge"
+        );
+        // A parent after the first that another parent already holds: the
+        // first parent, or a later one.
+        assert_eq!(
+            reason(refused(&[&feature, &shared], &[])),
+            format!("{shared} is already in {feature}'s history; there is nothing to merge from it")
+        );
+        assert_eq!(
+            reason(refused(&[&feature, &shared, &trunk], &[])),
+            format!("{shared} is already in {feature}'s history; there is nothing to merge from it")
+        );
+        assert_eq!(
+            reason(refused(&[&shared, &feature, &trunk, &shared], &[])),
+            format!("{shared} is named twice; a merge takes each parent once")
+        );
+        // A change that is not there.
+        let missing = refused(&[&feature, "kkkkkkkkkkkk"], &[]);
+        assert!(matches!(missing, BackendError::ChangeMissing(_)), "got {missing:?}");
+
+        // A bookmark that is not on the first parent is never moved
+        // sideways; one that is torn, or not a bookmark here, is not moved
+        // at all.
+        assert_eq!(
+            reason(refused(&[&feature, &trunk], &["main"])),
+            format!("main is no longer on {feature}")
+        );
+        assert_eq!(
+            reason(refused(&[&feature, &trunk], &["feature", "main"])),
+            format!("main is no longer on {feature}"),
+            "one bookmark that cannot move stops the ones that can"
+        );
+        assert_eq!(
+            reason(refused(&[&feature, &trunk], &["torn"])),
+            "bookmark \u{201c}torn\u{201d} is conflicted; repoint it before moving it onto a merge"
+        );
+        let missing = refused(&[&feature, &trunk], &["nowhere"]);
+        assert!(matches!(missing, BackendError::BookmarkMissing(_)), "got {missing:?}");
+    }
+
+    /// The tray reads the working copy's commit when it sets a merge up.
+    /// A file saved before Create makes the working copy another commit:
+    /// the merge is not made, and the save is not lost with it. The sync
+    /// that noticed has recorded it in the working copy's change.
+    #[test]
+    fn a_merge_set_up_before_the_working_copy_changed_is_not_made_and_the_save_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let before = backend.open(root).unwrap();
+        let wc = before.working_copy.clone();
+        let seen = node_with_id(&before, &wc).commit_id.clone();
+
+        std::fs::write(root.join("notes.txt"), "saved in the meantime\n").unwrap();
+        let parents = [feature.clone(), trunk.clone()];
+        let moved = ["feature".to_owned()];
+        let request = NewMergeRequest {
+            move_bookmarks: &moved,
+            working_copy: Some(&seen),
+            ..merge_of(&parents)
+        };
+        let err = backend.new_merge_change(root, &request).unwrap_err();
+        assert!(matches!(err, BackendError::MutationFailed(_)), "got {err:?}");
+        assert!(err.to_string().contains("the working copy has changed"), "{err}");
+        assert!(err.to_string().contains("no merge was made"), "{err}");
+
+        let after = backend.open(root).unwrap();
+        assert!(!after.nodes.iter().any(|n| n.parent_count > 1), "no merge");
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "feature").unwrap();
+        assert_eq!(bookmark.target, feature);
+        // The save: in the working copy's change, as its own operation.
+        assert_eq!(after.working_copy, wc);
+        assert_eq!(after.operations[0].description, "snapshot working copy");
+        assert_eq!(after.operations[1].id, before.operations[0].id);
+        let detail = backend.change_detail(root, &wc).unwrap();
+        let paths: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["notes.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "saved in the meantime\n"
+        );
+        assert_eq!(after.working_copy_stands_for, None, "it is work in progress now");
+
+        // Asked again about the working copy as it is, the merge is made.
+        // The work stays in its own change, off the branch's line, and its
+        // file leaves the disk with it.
+        let seen = node_with_id(&after, &wc).commit_id.clone();
+        let request = NewMergeRequest {
+            working_copy: Some(&seen),
+            ..request
+        };
+        let outcome = backend.new_merge_change(root, &request).unwrap();
+        let merge = outcome.target_change.unwrap();
+        let made = backend.open(root).unwrap();
+        assert_eq!(node_with_id(&made, &merge).parents, parents);
+        let work = node_with_id(&made, &wc);
+        assert_eq!(work.kind, NodeKind::Mutable);
+        assert!(!work.is_empty);
+        assert_eq!(work.parents, vec![feature.clone()]);
+        assert!(!root.join("notes.txt").exists());
+    }
+
+    /// jj abandons the working copy it leaves only when nothing rests on
+    /// it. Picked as a parent, the working copy has the merge on it by the
+    /// time jj looks, so it stays: with its edits, or as the empty
+    /// undescribed commit it was.
+    #[test]
+    fn a_working_copy_picked_as_a_parent_stays_under_the_merge() {
+        for edited in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = test_backend();
+            let root = dir.path();
+            let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+            if edited {
+                std::fs::write(root.join("wip.txt"), "work in progress\n").unwrap();
+            }
+            let wc = backend.refresh(root).unwrap().working_copy;
+
+            let parents = [wc.clone(), trunk.clone()];
+            let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+            let merge = outcome.target_change.unwrap();
+
+            let after = backend.open(root).unwrap();
+            assert_eq!(node_with_id(&after, &merge).parents, parents);
+            let kept = node_with_id(&after, &wc);
+            assert_eq!(kept.kind, NodeKind::Mutable);
+            assert_eq!(kept.is_empty, !edited);
+            assert!(kept.description.is_empty());
+            assert_eq!(kept.parents, vec![feature.clone()]);
+            assert_eq!(root.join("wip.txt").exists(), edited, "the merge holds what it held");
+            assert_eq!(node_with_id(&after, &after.working_copy).parents, vec![merge]);
+        }
+    }
+
+    /// A branch whose history already has a merge of trunk in it gets the
+    /// next one the same way, and stays one workstream.
+    #[test]
+    fn merging_trunk_a_second_time_keeps_the_branch_one_workstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let moved = ["feature".to_owned()];
+        let parents = [feature.clone(), trunk.clone()];
+        let request = NewMergeRequest {
+            move_bookmarks: &moved,
+            ..merge_of(&parents)
+        };
+        let first_merge = backend.new_merge_change(root, &request).unwrap().target_change.unwrap();
+
+        // Trunk moves on again.
+        let files = [("later.txt", "l\n")];
+        let (later, _) = record_change(root, &backend, &trunk, "trunk again", &files);
+        backend.move_bookmark(root, "main", &later).unwrap();
+        backend.new_change(root, &first_merge).unwrap();
+
+        let parents = [first_merge.clone(), later.clone()];
+        let request = NewMergeRequest {
+            move_bookmarks: &moved,
+            ..merge_of(&parents)
+        };
+        let second_merge = backend.new_merge_change(root, &request).unwrap().target_change.unwrap();
+
+        let after = backend.open(root).unwrap();
+        assert_eq!(node_with_id(&after, &second_merge).parents, parents);
+        // Neither merge is in trunk's history, so both are still the
+        // branch's own work: its line is one workstream, from the working
+        // copy down to the branch's first change, and it is level with
+        // trunk again.
+        let active = after.workstreams.iter().find(|w| w.is_active).unwrap();
+        assert_eq!(
+            active.node_ids,
+            [after.working_copy.clone(), second_merge.clone(), first_merge, feature]
+        );
+        assert_eq!(active.bookmark.as_deref(), Some("feature"));
+        assert_eq!(active.behind_trunk, 0);
+        let bookmark = after.bookmarks.iter().find(|b| b.name == "feature").unwrap();
+        assert_eq!(bookmark.target, second_merge);
+    }
+
+    /// In a colocated repository git's HEAD is the working copy's parent.
+    /// After a clean merge that is the merge, with nothing for git to
+    /// report as staged or changed; after a conflicted one, the merge is
+    /// the working copy and HEAD is its first parent.
+    #[test]
+    fn git_head_is_a_clean_merge_and_the_first_parent_of_a_conflicted_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        let parents = [feature.clone(), trunk.clone()];
+        let merge = backend
+            .new_merge_change(root, &merge_of(&parents))
+            .unwrap()
+            .target_change
+            .unwrap();
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), resolved_commit_id(root, &merge));
+        assert_eq!(git(root, &["rev-parse", "HEAD^1"]), resolved_commit_id(root, &feature));
+        assert_eq!(git(root, &["rev-parse", "HEAD^2"]), resolved_commit_id(root, &trunk));
+        assert_eq!(git(root, &["log", "-1", "--format=%s"]), MERGE_MESSAGE);
+        // (This fixture has no `.jj/.gitignore`, which the jj CLI writes.)
+        let status = git(root, &["status", "--porcelain"]);
+        let reported: Vec<&str> = status.lines().filter(|line| *line != "?? .jj/").collect();
+        assert!(reported.is_empty(), "git has something to report: {reported:?}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (feature, trunk) = branch_behind_trunk(
+            root,
+            &backend,
+            &[("notes.txt", "one\n")],
+            &[("notes.txt", "ours\n")],
+            &[("notes.txt", "theirs\n")],
+        );
+        let parents = [feature.clone(), trunk];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
+        assert!(outcome.summary.ends_with(", with conflicts"), "{}", outcome.summary);
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), resolved_commit_id(root, &feature));
+    }
+
+    /// The whole road to the remote, against a bare one: the branch is
+    /// published, trunk has moved, the merge is made with the bookmark on
+    /// it. Push refuses it while it has no description. Described, it is
+    /// pushed, and the remote's branch is a merge whose first parent is
+    /// the tip that was published before and whose second is trunk's
+    /// commit.
+    #[test]
+    fn a_described_merge_is_pushed_onto_the_tip_that_was_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
+        add_bare_origin(root, bare.path());
+        let names = ["main".to_owned(), "feature".to_owned()];
+        backend.push_bookmarks(root, &names, None).unwrap();
+        let published = bare_branch(bare.path(), "feature").unwrap();
+        let remote_trunk = bare_branch(bare.path(), "main").unwrap();
+        let feature_bookmark = || bookmark_named(root, &backend, "feature");
+
+        let parents = [feature.clone(), trunk.clone()];
+        let moved = ["feature".to_owned()];
+        let request = NewMergeRequest {
+            description: "",
+            move_bookmarks: &moved,
+            ..merge_of(&parents)
+        };
+        let merge = backend.new_merge_change(root, &request).unwrap().target_change.unwrap();
+        assert_eq!(feature_bookmark().sync, SyncState::Ahead, "the push is there to offer");
+        assert!(!feature_bookmark().remote_has_unmerged);
+
+        let err = backend
+            .push_bookmarks(root, &["feature".into()], None)
+            .unwrap_err();
+        assert!(err.to_string().contains("has no description"), "{err}");
+        assert_eq!(bare_branch(bare.path(), "feature").unwrap(), published);
+
+        backend.describe(root, &merge, MERGE_MESSAGE).unwrap();
+        backend.push_bookmarks(root, &["feature".into()], None).unwrap();
+        let pushed = bare_branch(bare.path(), "feature").unwrap();
+        assert_eq!(pushed, resolved_commit_id(root, &merge));
+        assert_eq!(git(bare.path(), &["rev-parse", "feature^1"]), published);
+        assert_eq!(git(bare.path(), &["rev-parse", "feature^2"]), remote_trunk);
+        assert_eq!(git(bare.path(), &["log", "-1", "--format=%s", "feature"]), MERGE_MESSAGE);
+        assert_eq!(feature_bookmark().sync, SyncState::Synced);
     }
 
     #[test]
