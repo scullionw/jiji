@@ -16,7 +16,7 @@ use super::{title_or_none, Tray};
 use crate::logic::inspect::find_node;
 use crate::logic::merge::{
     consequences, default_description, first_parent, movable_bookmarks, moves_by_default,
-    parent_name, parents_line, refusal, stood_in_note, trunk_to_merge,
+    parent_name, parents_line, stood_in_note, trunk_to_merge,
 };
 use crate::logic::picker::{chosen, row_labels};
 use crate::logic::text::short_id;
@@ -264,14 +264,6 @@ impl WorkbenchView {
             .map(|(name, _)| name)
             .collect();
         let description = self.header.merge.description.read(cx).text().to_owned();
-        // The working copy as this tray last saw it: what it says, and
-        // what it took the first parent from, was read off that commit.
-        // If a file saved since has made it another, the backend makes no
-        // merge and says so; its sync has kept the save, the refusal
-        // comes back with a fresh snapshot, and Create can be pressed
-        // again on what the tray then shows.
-        let working_copy = find_node(&self.snapshot, &self.snapshot.working_copy)
-            .map(|working_copy| working_copy.commit_id.clone());
         let task = self.app.update(cx, |model, cx| {
             model.mutate(cx, move |backend, path| {
                 backend.new_merge_change(
@@ -280,7 +272,6 @@ impl WorkbenchView {
                         parents: &parents,
                         description: &description,
                         move_bookmarks: &bookmarks,
-                        working_copy: working_copy.as_deref(),
                     },
                 )
             })
@@ -456,11 +447,6 @@ impl WorkbenchView {
             );
         }
         tray = tray.child(self.consequences(lines, cx));
-        // A refusal here is to be read and answered (the bookmark moved,
-        // the working copy changed: look again and press Create), so it
-        // is said in full, not in what the closing row has room for.
-        let refused = self.header.error.as_deref().map(refusal);
-        tray = tray.children(refused.map(|text| self.refusal(text, cx)));
 
         let hint = if ready {
             "↵ to create"
@@ -482,7 +468,7 @@ impl WorkbenchView {
                 .into_any_element(),
         ];
         Some(
-            tray.child(self.closing_row(hint.into(), None, buttons, cx))
+            tray.child(self.confirm_row(hint.into(), buttons, cx))
                 .into_any_element(),
         )
     }
@@ -1056,13 +1042,7 @@ mod tests {
             assert_eq!(view.header.tray, Tray::Merge);
             assert!(!view.header.acting);
         });
-        // The refusal came with a fresh snapshot: the tray now shows the
-        // repository it was refused in, where the bookmark is elsewhere
-        // and has no box here. Pressed again, Create makes the merge.
-        assert!(tray(&view, cx).boxes.is_empty());
         assert_eq!(done(&model, cx), None);
-        crate::testing::press(window.into(), "enter", cx);
-        assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1159,179 +1139,6 @@ mod tests {
             assert_eq!(view.header.merge.first.as_deref(), Some("ktpqsmxw"))
         });
         assert_eq!(tray(&view, cx).note, None);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_create_refused_because_the_working_copy_changed_leaves_the_tray_on_a_fresh_snapshot(
-        cx: &mut TestAppContext,
-    ) {
-        let (dir, model, window) = planted_behind("merge-wc-changed", TIP, cx);
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        let stale = snapshot(&model, cx);
-        // The working copy moves, in a terminal, and nothing has told
-        // the tray: it still shows the one with edits on the tip.
-        let moved = model.read_with(cx, |model, _| {
-            let path = std::path::PathBuf::from(&stale.repo_path);
-            let outcome = model.host.backend().new_change(&path, "mvkortsq").unwrap();
-            outcome.target_change.unwrap()
-        });
-        assert_eq!(snapshot(&model, cx).working_copy, stale.working_copy);
-
-        crate::testing::press(window.into(), "enter", cx);
-        // No merge: the refusal is in the tray, which is still open, on
-        // the first parent it had.
-        view.read_with(cx, |view, _| {
-            let error = view.header.error.as_deref().expect("the refusal is shown");
-            assert!(error.contains("the working copy has changed"), "{error}");
-            assert!(error.ends_with("no merge was made"), "{error}");
-            assert_eq!(view.header.tray, Tray::Merge);
-            assert_eq!(view.header.merge.first.as_deref(), Some(TIP));
-        });
-        assert_eq!(done(&model, cx), None);
-        // And it is on a fresh snapshot: the working copy is the new one.
-        let fresh = snapshot(&model, cx);
-        assert_eq!(fresh.working_copy, moved);
-        assert!(!fresh.nodes.iter().any(|node| node.parent_count > 1));
-
-        // Create again, on what the tray now shows, makes the merge.
-        crate::testing::press(window.into(), "enter", cx);
-        assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A refusal is there to be read and answered: Create again, on what
-    /// the tray now shows. So every word of it is on screen, wrapped, on
-    /// lines of its own above the buttons, and not on the one line the
-    /// closing row gives an error, where it was cut after "since t…".
-    #[gpui::test]
-    fn a_refusal_is_said_in_full_on_lines_of_its_own_above_the_buttons(
-        cx: &mut TestAppContext,
-    ) {
-        let (dir, model, window) = planted_behind("merge-refusal-in-full", TIP, cx);
-        let view = workbench(window, cx);
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
-        // The smallest window, where there is least room for it.
-        vcx.simulate_resize(gpui::size(px(980.), px(640.)));
-        send(&model, UiIntent::Merge, &mut vcx);
-        assert!(vcx.debug_bounds("tray-refusal").is_none());
-
-        let path = std::path::PathBuf::from(&snapshot(&model, &mut vcx).repo_path);
-        model.read_with(&vcx, |model, _| {
-            model.host.backend().new_change(&path, "mvkortsq").unwrap();
-        });
-        crate::testing::press(window.into(), "enter", &mut vcx);
-        let said = view.read_with(&vcx, |view, _| {
-            super::refusal(view.header.error.as_deref().expect("the refusal is shown"))
-        });
-        assert_eq!(
-            said,
-            "Could not create the merge: the working copy has changed since this merge \
-             was set up; no merge was made"
-        );
-
-        let refusal = vcx.debug_bounds("tray-refusal").expect("the refusal is drawn");
-        let create = vcx.debug_bounds("merge-create").expect("Create is drawn");
-        let list = vcx
-            .debug_bounds(Box::leak(format!("dest-row-{TRUNK}").into_boxed_str()))
-            .expect("trunk's row is drawn");
-        // It has the tray's width to itself, and more than one line of it.
-        assert!(refusal.size.width >= list.size.width, "{refusal:?} {list:?}");
-        assert!(refusal.size.height >= px(2. * 18.), "one line: {refusal:?}");
-        assert!(refusal.bottom() <= create.top(), "{refusal:?} {create:?}");
-        // The closing row does not say it again, cut short.
-        assert!(vcx.debug_bounds("tray-error").is_none());
-
-        // A second Create is not refused, and the line goes.
-        crate::testing::press(window.into(), "enter", &mut vcx);
-        assert_eq!(made(&model, &mut vcx).1, [TIP, TRUNK]);
-        assert!(vcx.debug_bounds("tray-refusal").is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// The same on a real repository, where the working copy changes the
-    /// way it does in life: a file is saved between the tray's last look
-    /// and Create.
-    #[gpui::test]
-    fn a_file_saved_before_create_is_kept_and_the_merge_is_made_on_a_second_look(
-        cx: &mut TestAppContext,
-    ) {
-        use jiji_core::RepoBackend as _;
-        use std::path::Path;
-
-        let dir = crate::testing::scratch("merge-saved-file");
-        let repo = crate::testing::jj_repo(&dir, "repo");
-        let root = Path::new(&repo);
-        let backend = jiji_core::JjBackend::default();
-        // base ── tip (feature) ── @ (empty), and `side` beside the tip.
-        let change = |on: Option<&str>, file: &str, title: &str| {
-            if let Some(on) = on {
-                backend.new_change(root, on).unwrap();
-            }
-            std::fs::write(root.join(file), title).unwrap();
-            let id = backend.refresh(root).unwrap().working_copy;
-            backend.describe(root, &id, title).unwrap();
-            id
-        };
-        let base = change(None, "base.txt", "base");
-        let side = change(Some(&base), "side.txt", "side");
-        let tip = change(Some(&base), "tip.txt", "tip");
-        backend.create_bookmark(root, "feature", &tip).unwrap();
-        backend.new_change(root, &tip).unwrap();
-        let shown = backend.refresh(root).unwrap();
-        let working_copy = shown.working_copy.clone();
-        assert_eq!(shown.working_copy_stands_for.as_deref(), Some(tip.as_str()));
-
-        let model = crate::testing::install(&dir, cx);
-        // Planted, so no watcher refreshes behind the test's back.
-        model.update(cx, |model, cx| model.plant_repo(shown, cx));
-        let window = cx.add_window(Shell::new);
-        cx.run_until_parked();
-        let view = workbench(window, cx);
-        send(&model, UiIntent::Merge, cx);
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.header.merge.first.as_deref(), Some(tip.as_str()))
-        });
-        // No trunk here: the other parent is picked by hand.
-        let mut vcx = VisualTestContext::from_window(window.into(), cx);
-        click_row(&side, false, &mut vcx);
-        assert_eq!(tray(&view, &mut vcx).others, [side.as_str()]);
-        assert!(lines(&view, &mut vcx)
-            .iter()
-            .all(|line| !line.starts_with("Your working copy")));
-
-        // The save, then Create before any refresh.
-        std::fs::write(root.join("saved.txt"), "saved in the meantime
-").unwrap();
-        crate::testing::press(window.into(), "enter", &mut vcx);
-        view.read_with(&vcx, |view, _| {
-            let error = view.header.error.as_deref().expect("the refusal is shown");
-            assert!(error.contains("the working copy has changed"), "{error}");
-            assert_eq!(view.header.tray, Tray::Merge);
-            assert_eq!(view.header.merge.first.as_deref(), Some(tip.as_str()));
-        });
-        // The tray is on the snapshot the refusal left: the save is in
-        // the working copy's change, which is work in progress now, and
-        // the tray says what happens to it.
-        let fresh = snapshot(&model, &mut vcx);
-        assert_eq!(fresh.working_copy, working_copy);
-        assert!(!find_node(&fresh, &working_copy).unwrap().is_empty);
-        assert_eq!(fresh.working_copy_stands_for, None);
-        assert!(!fresh.nodes.iter().any(|node| node.parent_count > 1));
-        assert!(lines(&view, &mut vcx)
-            .iter()
-            .any(|line| line.starts_with("Your working copy")));
-        assert_eq!(tray(&view, &mut vcx).others, [side.as_str()]);
-
-        // Pressed again, Create makes the merge of the same parents, and
-        // the saved file is where it was saved: in its own change.
-        crate::testing::press(window.into(), "enter", &mut vcx);
-        let (_, parents) = made(&model, &mut vcx);
-        assert_eq!(parents, [tip.clone(), side]);
-        let kept = backend.change_detail(root, &working_copy).unwrap();
-        let files: Vec<&str> = kept.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(files, ["saved.txt"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

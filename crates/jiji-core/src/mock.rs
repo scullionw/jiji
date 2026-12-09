@@ -87,7 +87,6 @@ pub enum MockMutation {
         parents: Vec<String>,
         description: String,
         move_bookmarks: Vec<String>,
-        working_copy: Option<String>,
     },
     Edit { id: String },
     Abandon { id: String },
@@ -286,19 +285,9 @@ pub fn mutation_outcome(
         MockMutation::NewMerge {
             parents,
             move_bookmarks,
-            working_copy,
             ..
         } => {
             let refused = |reason: String| Err(BackendError::MutationFailed(reason));
-            if let Some(expected) = working_copy {
-                if find(&snapshot.working_copy)?.commit_id != *expected {
-                    return refused(
-                        "the working copy has changed since this merge was set up; \
-                         no merge was made"
-                            .into(),
-                    );
-                }
-            }
             // Like New, no mutability gate: nothing is rewritten.
             for parent in parents {
                 find(parent)?;

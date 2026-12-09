@@ -1009,25 +1009,6 @@ impl RepoBackend for JjBackend {
         let repo = sync_workspace(&mut workspace, repo)?;
         let ws_name = workspace.workspace_name().to_owned();
 
-        // The caller chose its parents looking at one working copy. The
-        // sync above has just recorded whatever was saved since, as its
-        // own operation, and that stays; a merge planned around the
-        // working copy as it was is not made on the one it has become.
-        if let Some(expected) = request.working_copy {
-            let current = repo.view().get_wc_commit_id(&ws_name);
-            let unchanged = match (resolve_commit_id(&repo, expected)?, current) {
-                (Some(expected), Some(current)) => expected == *current,
-                _ => false,
-            };
-            if !unchanged {
-                return Err(BackendError::MutationFailed(
-                    "the working copy has changed since this merge was set up; \
-                     no merge was made"
-                        .into(),
-                ));
-            }
-        }
-
         // Deliberately no immutability gate, as in `new_change`: a merge
         // rewrites none of its parents, and trunk is the usual second one.
         let parents: Vec<Commit> = request
@@ -9059,7 +9040,6 @@ mod tests {
             parents,
             description: MERGE_MESSAGE,
             move_bookmarks: &[],
-            working_copy: None,
         }
     }
 
@@ -9435,67 +9415,31 @@ mod tests {
         assert!(matches!(missing, BackendError::BookmarkMissing(_)), "got {missing:?}");
     }
 
-    /// The tray reads the working copy's commit when it sets a merge up.
-    /// A file saved before Create makes the working copy another commit:
-    /// the merge is not made, and the save is not lost with it. The sync
-    /// that noticed has recorded it in the working copy's change.
+    /// A file saved just before the merge is made is not lost with the
+    /// working copy the merge leaves: the sync records it there first, and
+    /// work in progress stays in its own change, off the branch's line.
     #[test]
-    fn a_merge_set_up_before_the_working_copy_changed_is_not_made_and_the_save_is_kept() {
+    fn a_file_saved_just_before_the_merge_stays_in_its_own_change() {
         let dir = tempfile::tempdir().unwrap();
         let backend = test_backend();
         let root = dir.path();
         let (feature, trunk) = clean_branch_behind_trunk(root, &backend);
-        let before = backend.open(root).unwrap();
-        let wc = before.working_copy.clone();
-        let seen = node_with_id(&before, &wc).commit_id.clone();
+        let wc = backend.open(root).unwrap().working_copy;
 
         std::fs::write(root.join("notes.txt"), "saved in the meantime\n").unwrap();
-        let parents = [feature.clone(), trunk.clone()];
-        let moved = ["feature".to_owned()];
-        let request = NewMergeRequest {
-            move_bookmarks: &moved,
-            working_copy: Some(&seen),
-            ..merge_of(&parents)
-        };
-        let err = backend.new_merge_change(root, &request).unwrap_err();
-        assert!(matches!(err, BackendError::MutationFailed(_)), "got {err:?}");
-        assert!(err.to_string().contains("the working copy has changed"), "{err}");
-        assert!(err.to_string().contains("no merge was made"), "{err}");
-
-        let after = backend.open(root).unwrap();
-        assert!(!after.nodes.iter().any(|n| n.parent_count > 1), "no merge");
-        let bookmark = after.bookmarks.iter().find(|b| b.name == "feature").unwrap();
-        assert_eq!(bookmark.target, feature);
-        // The save: in the working copy's change, as its own operation.
-        assert_eq!(after.working_copy, wc);
-        assert_eq!(after.operations[0].description, "snapshot working copy");
-        assert_eq!(after.operations[1].id, before.operations[0].id);
-        let detail = backend.change_detail(root, &wc).unwrap();
-        let paths: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["notes.txt"]);
-        assert_eq!(
-            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
-            "saved in the meantime\n"
-        );
-        assert_eq!(after.working_copy_stands_for, None, "it is work in progress now");
-
-        // Asked again about the working copy as it is, the merge is made.
-        // The work stays in its own change, off the branch's line, and its
-        // file leaves the disk with it.
-        let seen = node_with_id(&after, &wc).commit_id.clone();
-        let request = NewMergeRequest {
-            working_copy: Some(&seen),
-            ..request
-        };
-        let outcome = backend.new_merge_change(root, &request).unwrap();
+        let parents = [feature.clone(), trunk];
+        let outcome = backend.new_merge_change(root, &merge_of(&parents)).unwrap();
         let merge = outcome.target_change.unwrap();
+
         let made = backend.open(root).unwrap();
         assert_eq!(node_with_id(&made, &merge).parents, parents);
         let work = node_with_id(&made, &wc);
         assert_eq!(work.kind, NodeKind::Mutable);
-        assert!(!work.is_empty);
-        assert_eq!(work.parents, vec![feature.clone()]);
-        assert!(!root.join("notes.txt").exists());
+        assert_eq!(work.parents, vec![feature]);
+        let detail = backend.change_detail(root, &wc).unwrap();
+        let paths: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["notes.txt"]);
+        assert!(!root.join("notes.txt").exists(), "it left the disk with its change");
     }
 
     /// jj abandons the working copy it leaves only when nothing rests on

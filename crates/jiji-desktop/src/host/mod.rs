@@ -412,47 +412,14 @@ impl Host {
     /// the operation breadcrumb. The path is pinned by the caller, so a
     /// mutation in flight when another tab takes the screen still lands in
     /// its own repo.
-    ///
-    /// A mutation that is refused refreshes too. Every mutation starts by
-    /// bringing the repository up to date (a file saved since the last
-    /// look is recorded in the working copy, as its own operation), and
-    /// some refuse because of what that found: the surface that asked
-    /// shows the refusal over the state it was refused in, not the one
-    /// before. Nothing else would bring that state where no watcher runs.
     pub fn mutate(
         &self,
         path: &str,
         action: impl FnOnce(&dyn RepoBackend, &Path) -> Result<MutationOutcome, BackendError>,
     ) -> HostResult<MutationOutcome> {
-        self.mutate_and_show(path, action).0
-    }
-
-    /// [`Host::mutate`], answering with the snapshot its refresh published
-    /// as well: whoever shows the outcome puts that snapshot on screen
-    /// first, whether the mutation ran or was refused. `None` only when
-    /// the refresh itself failed.
-    pub fn mutate_and_show(
-        &self,
-        path: &str,
-        action: impl FnOnce(&dyn RepoBackend, &Path) -> Result<MutationOutcome, BackendError>,
-    ) -> (HostResult<MutationOutcome>, Option<Arc<RepoSnapshot>>) {
-        match action(self.backend.as_ref(), Path::new(path)) {
-            Ok(outcome) => match self.load_and_publish(path) {
-                Ok(snapshot) => (Ok(outcome), Some(snapshot)),
-                Err(err) => (Err(err), None),
-            },
-            Err(refused) => {
-                // The refusal is the news; a refresh that fails as well
-                // has nothing to add to it.
-                let snapshot = self
-                    .load_and_publish(path)
-                    .inspect_err(|err| {
-                        log::warn!("could not refresh after a refused mutation: {err}")
-                    })
-                    .ok();
-                (Err(refused.into()), snapshot)
-            }
-        }
+        let outcome = action(self.backend.as_ref(), Path::new(path))?;
+        self.load_and_publish(path)?;
+        Ok(outcome)
     }
 
     pub(crate) fn push_and_publish(
@@ -670,66 +637,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A mutation's own sync can record an operation before the mutation
-    /// is refused (a file saved since the last look), and something else
-    /// may have changed the repository meanwhile. The refusal is told
-    /// over the repository as it now is: the session holds a fresh
-    /// snapshot, every surface is sent it, and the caller is handed it
-    /// with the refusal.
-    #[test]
-    fn a_refused_mutation_publishes_a_fresh_snapshot_too() {
-        let dir = scratch("refused");
-        std::fs::create_dir(dir.join(".jj")).unwrap();
-        let (host, mut events) = Host::with_backend(
-            Box::new(MockBackend::default()),
-            Box::new(forge::Offline),
-            dir.clone(),
-        );
-        let opened = host.open_repo(&display(&dir)).unwrap();
-        let path = opened.repo_path.clone();
-        let published = |events: &mut UnboundedReceiver<HostEvent>| {
-            let mut latest = None;
-            while let Ok(event) = events.try_recv() {
-                if let HostEvent::Snapshot(snapshot) = event {
-                    latest = Some(snapshot);
-                }
-            }
-            latest
-        };
-        published(&mut events);
-
-        // The repository moves on behind the session's back, as a jj
-        // command in a terminal moves it.
-        host.backend()
-            .describe(Path::new(&path), &opened.working_copy, "Described elsewhere")
-            .unwrap();
-        // A mutation that is refused: the change does not exist.
-        let (refused, shown) = host.mutate_and_show(&path, |backend, path| {
-            backend.edit_change(path, "nosuchchange")
-        });
-        assert_eq!(refused.unwrap_err().code, "change_missing");
-
-        let fresh = host.snapshot_for(&path).unwrap();
-        let described = |snapshot: &RepoSnapshot| {
-            let node = snapshot.nodes.iter().find(|n| n.id == opened.working_copy);
-            node.unwrap().description.clone()
-        };
-        assert_eq!(described(&fresh), "Described elsewhere");
-        assert!(Arc::ptr_eq(&fresh, &shown.expect("the refusal comes with the snapshot")));
-        let sent = published(&mut events).expect("the snapshot is published");
-        assert!(Arc::ptr_eq(&fresh, &sent));
-
-        // The plain form refreshes the same way.
-        host.backend()
-            .describe(Path::new(&path), &opened.working_copy, "And again")
-            .unwrap();
-        assert!(host
-            .mutate(&path, |backend, path| backend.edit_change(path, "nosuchchange"))
-            .is_err());
-        assert_eq!(described(&host.snapshot_for(&path).unwrap()), "And again");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     fn git(at: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -823,7 +730,6 @@ mod tests {
                         parents: &parents,
                         description: "Merge branch 'main' into feature-x",
                         move_bookmarks: &["feature-x".to_owned()],
-                        working_copy: None,
                     },
                 )
                 .unwrap()

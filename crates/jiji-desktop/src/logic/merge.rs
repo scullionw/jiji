@@ -6,7 +6,6 @@
 //! No UI types.
 
 use jiji_core::snapshot::{BookmarkState, ConflictKind, GraphNode, RepoSnapshot};
-use jiji_core::BackendError;
 
 use super::inspect::{find_node, is_ancestor};
 use super::picker::{bare_name, local_bookmarks_on, row_labels};
@@ -285,18 +284,6 @@ pub fn is_clean_merge(node: &GraphNode) -> bool {
 pub fn drawn_first_parent(node: &GraphNode) -> Option<&str> {
     let all_drawn = node.parents.len() == node.parent_count as usize;
     (all_drawn && node.parent_count > 1).then(|| node.parents[0].as_str())
-}
-
-/// A refusal as the tray says it. The backend leads every mutation it
-/// refuses with the same words, "Could not apply the change", which name
-/// nothing the user did here; the tray says what was not done, and keeps
-/// the reason as given. Any other error is said as it came.
-pub fn refusal(message: &str) -> String {
-    let generic = BackendError::MutationFailed(String::new()).to_string();
-    match message.strip_prefix(&generic) {
-        Some(reason) => format!("Could not create the merge: {reason}"),
-        None => message.to_owned(),
-    }
 }
 
 /// The line under the list: the parents as they stand, in order, the
@@ -725,19 +712,6 @@ mod tests {
         // Not a merge: there is nothing to compare that the diff does not
         // already show.
         assert_eq!(drawn_first_parent(&node("a", NodeKind::Mutable, &["p"])), None);
-    }
-
-    #[test]
-    fn a_refusal_says_the_merge_was_not_made_and_keeps_the_reason() {
-        let moved = BackendError::MutationFailed("feature-x is no longer on kxyz".into());
-        assert_eq!(moved.to_string(), "Could not apply the change: feature-x is no longer on kxyz");
-        assert_eq!(
-            refusal(&moved.to_string()),
-            "Could not create the merge: feature-x is no longer on kxyz"
-        );
-        // An error with words of its own is said as it came.
-        let gone = BackendError::ChangeMissing("kxyz".into());
-        assert_eq!(refusal(&gone.to_string()), "Change kxyz is not in the repository anymore");
     }
 
     #[test]

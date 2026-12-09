@@ -242,11 +242,9 @@ pub trait RepoBackend: Send + Sync {
     ///
     /// Refuses, with no merge made and no bookmark moved: fewer than two
     /// parents; the same commit twice (jj would quietly drop one); the
-    /// root commit; a bookmark that is conflicted or is not on the first
-    /// parent; and, when the request carries the working copy's commit, a
-    /// working copy that is another commit by now. What was snapshotted
-    /// from the working copy before a refusal stays recorded. Parents
-    /// that are in one another's history are kept, as jj keeps them.
+    /// root commit; and a bookmark that is conflicted or is not on the
+    /// first parent. Parents that are in one another's history are kept,
+    /// as jj keeps them.
     fn new_merge_change(
         &self,
         path: &Path,
@@ -1183,7 +1181,6 @@ impl RepoBackend for MockBackend {
                 parents: request.parents.to_vec(),
                 description: request.description.trim().to_owned(),
                 move_bookmarks,
-                working_copy: request.working_copy.map(str::to_owned),
             },
         )
     }
@@ -2031,7 +2028,6 @@ mod tests {
             parents: &parents,
             description: "Merge branch 'main' into diff-virtualization",
             move_bookmarks: &moved,
-            working_copy: None,
         };
         let merge = backend
             .new_merge_change(dir.path(), &request)
@@ -2066,8 +2062,6 @@ mod tests {
         let node = |snapshot: &RepoSnapshot, id: &str| {
             snapshot.nodes.iter().find(|n| n.id == id).unwrap().clone()
         };
-        let seen = node(&before, &before.working_copy).commit_id;
-
         // Two stacks that share nothing but trunk.
         let parents = ["lwnouzpy".to_owned(), "toznkvpq".to_owned()];
         // Named twice, moved once.
@@ -2076,7 +2070,6 @@ mod tests {
             parents: &parents,
             description: "Merge the palette work\n",
             move_bookmarks: &moved,
-            working_copy: Some(&seen),
         };
         let outcome = backend.new_merge_change(dir.path(), &request).unwrap();
         let merge = outcome.target_change.clone().unwrap();
@@ -2141,7 +2134,6 @@ mod tests {
             parents: &parents,
             description: "",
             move_bookmarks: &[],
-            working_copy: None,
         };
         let outcome = backend.new_merge_change(dir.path(), &request).unwrap();
         let merge = outcome.target_change.clone().unwrap();
@@ -2167,81 +2159,6 @@ mod tests {
         assert!(active.node_ids.contains(&merge));
         // The working copy it left had edits; it stays.
         assert!(after.nodes.iter().any(|n| n.id == "ktpqsmxw"));
-    }
-
-    /// What the real backend refuses, the fabricated one refuses in the
-    /// same words, remembering nothing.
-    #[test]
-    fn mock_new_merge_refuses_what_the_real_backend_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(".jj")).unwrap();
-        let backend = MockBackend::default();
-        let before = backend.open(dir.path()).unwrap();
-        let refused = |parents: &[&str], bookmarks: &[&str], working_copy: Option<&str>| {
-            let parents: Vec<String> = parents.iter().map(|p| (*p).to_owned()).collect();
-            let bookmarks: Vec<String> = bookmarks.iter().map(|b| (*b).to_owned()).collect();
-            let request = NewMergeRequest {
-                parents: &parents,
-                description: "merge",
-                move_bookmarks: &bookmarks,
-                working_copy,
-            };
-            let err = backend.new_merge_change(dir.path(), &request).unwrap_err();
-            assert_eq!(backend.open(dir.path()).unwrap(), before, "{err}: nothing remembered");
-            err
-        };
-        let reason = |err: BackendError| match err {
-            BackendError::MutationFailed(reason) => reason,
-            other => panic!("refused another way: {other:?}"),
-        };
-
-        assert_eq!(
-            reason(refused(&["lwnouzpy"], &[], None)),
-            "a merge needs at least two parents"
-        );
-        assert_eq!(
-            reason(refused(&["lwnouzpy", "toznkvpq", "lwnouzpy"], &[], None)),
-            "lwnouzpy is named twice; a merge takes each parent once"
-        );
-        let missing = refused(&["lwnouzpy", "zzzzzzzz"], &[], None);
-        assert!(matches!(missing, BackendError::ChangeMissing(_)), "got {missing:?}");
-
-        // Bookmarks: only from the first parent, never a conflicted one,
-        // never one that is only on the remote.
-        assert_eq!(
-            reason(refused(&["lwnouzpy", "toznkvpq"], &["diff-model"], None)),
-            "diff-model is no longer on lwnouzpy"
-        );
-        assert_eq!(
-            reason(refused(&["b41c77d0", "toznkvpq"], &["watcher-fix"], None)),
-            "bookmark \u{201c}watcher-fix\u{201d} is conflicted; repoint it before moving it \
-             onto a merge"
-        );
-        let missing = refused(&["uvkmrtpz", "toznkvpq"], &["graph-spike"], None);
-        assert!(matches!(missing, BackendError::BookmarkMissing(_)), "got {missing:?}");
-
-        // The working copy is not the commit the caller saw.
-        assert_eq!(
-            reason(refused(&["lwnouzpy", "toznkvpq"], &[], Some("00000000"))),
-            "the working copy has changed since this merge was set up; no merge was made"
-        );
-
-        // The first parent may be one another parent holds.
-        let parents = ["mvkortsq".to_owned(), "lwnouzpy".to_owned()];
-        let request = NewMergeRequest {
-            parents: &parents,
-            description: "merge",
-            move_bookmarks: &[],
-            working_copy: None,
-        };
-        let merge = backend
-            .new_merge_change(dir.path(), &request)
-            .unwrap()
-            .target_change
-            .unwrap();
-        let after = backend.open(dir.path()).unwrap();
-        let made = after.nodes.iter().find(|n| n.id == merge).unwrap();
-        assert_eq!(made.parents, parents);
     }
 
     /// The fabricated repository takes a teammate's branch over as the

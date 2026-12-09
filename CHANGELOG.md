@@ -33,8 +33,6 @@
   it. Typing in the filter makes its first match the row that Return acts
   on, and Return no longer acts on a row the filter has hidden. Tab
   reaches the list from the filter.
-- When an action is refused, the graph is brought up to date before the
-  refusal is shown, as it is after one that ran.
 - Publish's stack page is redesigned around landing. The stack is drawn as
   its line running down into trunk, a station per pull request, with each
   one's branch, checks and review in columns and what the next Land or

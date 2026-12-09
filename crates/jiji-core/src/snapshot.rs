@@ -130,9 +130,7 @@ pub struct TakeOverRequest<'a> {
 }
 
 /// What a new merge change is asked: its parents, what it is called, and
-/// what moves onto it. The last field is what the caller saw when it chose:
-/// the repository holds the working copy against it before it makes
-/// anything.
+/// what moves onto it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewMergeRequest<'a> {
     /// At least two, in order; the first is the first parent.
@@ -142,9 +140,6 @@ pub struct NewMergeRequest<'a> {
     pub description: &'a str,
     /// Local bookmarks to move from the first parent onto the merge.
     pub move_bookmarks: &'a [String],
-    /// The working copy's commit as the caller last saw it. Refused if
-    /// the working copy is another commit by now.
-    pub working_copy: Option<&'a str>,
 }
 
 impl TakenOver {
