@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 - 2026-12-10
+
+⌘Z undoes the last operation now, and Jiji can take alpha builds between
+releases.
 
 - ⌘Z undoes the last operation and ⇧⌘Z redoes it, as `jj undo` and
   `jj redo` do, and so do Undo and Redo in the Edit menu. Pressed again,
