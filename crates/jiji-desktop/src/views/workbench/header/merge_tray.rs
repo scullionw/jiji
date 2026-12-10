@@ -125,9 +125,10 @@ impl WorkbenchView {
         }
     }
 
-    /// The other parents as they stand, in order: the marked rows, or the
-    /// current row while it is in sight.
-    pub(super) fn merge_others(&self, cx: &App) -> Vec<String> {
+    /// What the open list has chosen, in order (a merge's other parents, a
+    /// rebase's destinations): the marked rows, or the current row while
+    /// it is in sight.
+    pub(super) fn chosen_dests(&self, cx: &App) -> Vec<String> {
         let current = self.current_dest(cx);
         chosen(current.as_deref(), &self.header.parents)
             .into_iter()
@@ -141,7 +142,7 @@ impl WorkbenchView {
         if self.header.tray != Tray::Merge || self.header.merge.description_touched {
             return;
         }
-        let others = self.merge_others(cx);
+        let others = self.chosen_dests(cx);
         let snapshot = &self.snapshot;
         let Some(first) = self
             .header
@@ -214,7 +215,7 @@ impl WorkbenchView {
     pub(super) fn merge_model(&self, cx: &App) -> Option<MergeModel> {
         let snapshot = &self.snapshot;
         let first = find_node(snapshot, self.header.merge.first.as_deref()?)?;
-        let other_ids = self.merge_others(cx);
+        let other_ids = self.chosen_dests(cx);
         let others: Vec<&GraphNode> = other_ids
             .iter()
             .filter_map(|id| find_node(snapshot, id))

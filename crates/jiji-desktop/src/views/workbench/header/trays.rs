@@ -9,7 +9,7 @@ use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
 use crate::logic::inspect::{
     bookmarks_at, combined_description, descendants_of, divergent_siblings, find_node,
-    move_direction, rebase_destinations, resolve_compare_from, sync_label, CompareMode,
+    move_direction, rebase_changes_nothing, resolve_compare_from, sync_label, CompareMode,
     MoveDirection,
 };
 use crate::logic::text::{counted, short_id};
@@ -652,12 +652,17 @@ impl WorkbenchView {
         let descendants = descendants_of(snapshot, &node.id);
         let count = descendants.len();
         let wc_above = descendants.iter().any(|d| d.id == snapshot.working_copy);
-        let dest = self.current_dest(cx);
-        let dest = dest.as_deref().and_then(|id| find_node(snapshot, id));
+        // The destinations chosen, in order; none of them counts while
+        // rebasing onto them would change nothing.
+        let chosen = self.chosen_dests(cx);
+        let unchanged = rebase_changes_nothing(snapshot, node, &chosen, !alone);
+        let dests: Vec<&GraphNode> = chosen
+            .iter()
+            .filter_map(|id| find_node(snapshot, id).filter(|_| !unchanged))
+            .collect();
         let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap();
         if count > 0 {
             let this = cx.entity().downgrade();
-            let id = node.id.clone();
             controls = controls.child(segmented(
                 "rebase-mode",
                 "Rebase scope",
@@ -673,14 +678,7 @@ impl WorkbenchView {
                         this.header.rebase_alone = alone;
                         // A destination the other mode excludes cannot stay
                         // picked.
-                        let still = this.header.dest.as_ref().is_some_and(|dest| {
-                            rebase_destinations(&this.snapshot, &id, !alone)
-                                .iter()
-                                .any(|candidate| &candidate.id == dest)
-                        });
-                        if !still {
-                            this.header.dest = None;
-                        }
+                        this.drop_gone_picks();
                         cx.notify();
                     });
                 },
@@ -689,11 +687,18 @@ impl WorkbenchView {
         controls = controls.children(self.dest_filter(window, cx));
 
         let mut items: Vec<(String, bool)> = Vec::new();
-        if let Some(dest) = dest {
-            let onto = format!(
-                "**{}** ~~\u{201c}{}\u{201d}~~",
-                short_id(&dest.id, 4),
-                title_or_none(&dest.description)
+        if !dests.is_empty() {
+            let onto = crate::logic::merge::list(
+                &dests
+                    .iter()
+                    .map(|dest| {
+                        format!(
+                            "**{}** ~~\u{201c}{}\u{201d}~~",
+                            short_id(&dest.id, 4),
+                            title_or_none(&dest.description)
+                        )
+                    })
+                    .collect::<Vec<_>>(),
             );
             if alone {
                 items.push((format!("Only this change moves onto {onto}."), false));
@@ -723,7 +728,7 @@ impl WorkbenchView {
             } else {
                 items.push((format!("This change moves onto {onto}."), false));
             }
-            if node.parents.len() > 1 {
+            if node.parents.len() > 1 && dests.len() == 1 {
                 items.push((
                     format!(
                         "Its {} parents are replaced by the destination — the merge is dissolved.",
@@ -748,7 +753,7 @@ impl WorkbenchView {
                 false,
             ));
         }
-        let has_dest = dest.is_some();
+        let has_dest = !dests.is_empty();
         let list = self.dest_list(
             "Rebase destination",
             "No matching destination",
@@ -781,17 +786,27 @@ impl WorkbenchView {
                 cx,
             ))
             .child(controls)
-            .child(self.label("Destination — the new parent", cx))
+            .child(self.label(
+                if chosen.len() > 1 {
+                    "Destinations — the new parents, in order"
+                } else {
+                    "Destination — the new parent"
+                },
+                cx,
+            ))
             .child(list);
         if !items.is_empty() {
             tray = tray.child(self.consequences(items, cx));
         }
         tray.child(self.confirm_row(
             if has_dest {
-                "↵ to confirm".into()
+                "↵ to confirm"
+            } else if unchanged {
+                "Already there, nothing to rebase — Space or ⌘-click adds a destination"
             } else {
-                "Pick the destination this change moves onto — ↑↓ or click".into()
-            },
+                "Pick the destination this change moves onto — ↑↓ or click; Space or ⌘-click for several"
+            }
+            .into(),
             buttons,
             cx,
         ))

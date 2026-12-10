@@ -427,6 +427,23 @@ pub trait RepoBackend: Send + Sync {
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Rebase a change onto `destinations`, which become its parents in
+    /// that order, with its descendants (`jj rebase -s <rev> -d A -d B`)
+    /// or without them (`-r`), in one operation. It is how a change
+    /// becomes a merge, and how a merge's parents change. One destination
+    /// is [`RepoBackend::rebase_change`] or [`RepoBackend::move_change`].
+    ///
+    /// Several are refused, with nothing written, as those two refuse
+    /// one, and also when the same commit is named twice or one is the
+    /// root commit, which no merge can have as a parent.
+    fn rebase_onto_destinations(
+        &self,
+        path: &Path,
+        change_id: &str,
+        destinations: &[String],
+        with_descendants: bool,
+    ) -> Result<MutationOutcome, BackendError>;
+
     /// Create a local bookmark pointing at a change (`jj bookmark create
     /// <name> -r <rev>`). The target may be immutable — a bookmark is a
     /// ref, nothing is rewritten. Refuses names that already exist.
@@ -1359,14 +1376,7 @@ impl RepoBackend for MockBackend {
         change_id: &str,
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
-            path,
-            crate::mock::MockMutation::Rebase {
-                id: change_id.to_owned(),
-                destination: destination_id.to_owned(),
-                with_descendants: true,
-            },
-        )
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], true)
     }
 
     fn rebase_onto_trunk(
@@ -1400,12 +1410,22 @@ impl RepoBackend for MockBackend {
         change_id: &str,
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
+    }
+
+    fn rebase_onto_destinations(
+        &self,
+        path: &Path,
+        change_id: &str,
+        destinations: &[String],
+        with_descendants: bool,
+    ) -> Result<MutationOutcome, BackendError> {
         self.mutate(
             path,
             crate::mock::MockMutation::Rebase {
                 id: change_id.to_owned(),
-                destination: destination_id.to_owned(),
-                with_descendants: false,
+                destinations: destinations.to_vec(),
+                with_descendants,
             },
         )
     }

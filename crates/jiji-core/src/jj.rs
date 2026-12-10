@@ -427,17 +427,25 @@ impl JjBackend {
         &self,
         path: &Path,
         change_id: &str,
-        destination_id: &str,
+        destination_ids: &[String],
         scope: RebaseScope,
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-        // No immutability gate on the destination: it is only pointed at,
+        // No immutability gate on a destination: it is only pointed at,
         // never rewritten — rebasing onto trunk is the canonical case.
-        let destination = resolve_change_commit_for_mutation(&repo, destination_id)?;
-        if destination.id() == commit.id() {
+        let destinations: Vec<Commit> = destination_ids
+            .iter()
+            .map(|id| resolve_change_commit_for_mutation(&repo, id))
+            .collect::<Result<_, _>>()?;
+        // Several destinations are the parents of a merge. One may be the
+        // root commit, as it always could.
+        if destinations.len() != 1 {
+            check_merge_parents(repo.as_ref(), destination_ids, &destinations)?;
+        }
+        if destinations.iter().any(|destination| destination.id() == commit.id()) {
             return Err(BackendError::MutationFailed(format!(
                 "cannot rebase {change_id} onto itself"
             )));
@@ -445,13 +453,17 @@ impl JjBackend {
         // A descendant destination is a cycle when descendants come along;
         // moving a lone change onto its descendant is fine (that is how two
         // adjacent changes swap order).
-        if scope == RebaseScope::WithDescendants
-            && is_ancestor(repo.as_ref(), commit.id(), destination.id())
+        if let Some(at) = destinations
+            .iter()
+            .position(|destination| is_ancestor(repo.as_ref(), commit.id(), destination.id()))
+            .filter(|_| scope == RebaseScope::WithDescendants)
         {
             return Err(BackendError::MutationFailed(format!(
-                "cannot rebase {change_id} onto its own descendant {destination_id}"
+                "cannot rebase {change_id} onto its own descendant {}",
+                destination_ids[at]
             )));
         }
+        let onto = name_list(destination_ids);
 
         let (target, op_description) = match scope {
             RebaseScope::WithDescendants => (
@@ -467,7 +479,7 @@ impl JjBackend {
         let stats = pollster::block_on(move_commits(
             tx.repo_mut(),
             &MoveCommitsLocation {
-                new_parent_ids: vec![destination.id().clone()],
+                new_parent_ids: destinations.iter().map(|d| d.id().clone()).collect(),
                 new_child_ids: vec![],
                 target,
             },
@@ -479,7 +491,7 @@ impl JjBackend {
             // Everything was already in place; like the CLI, record nothing.
             return Ok(MutationOutcome {
                 operation_id: None,
-                summary: format!("{change_id} is already on {destination_id}"),
+                summary: format!("{change_id} is already on {onto}"),
                 target_change: Some(change_id.to_owned()),
             });
         }
@@ -506,10 +518,10 @@ impl JjBackend {
             RebaseScope::WithDescendants => {
                 let descendants = stats.num_rebased_targets.saturating_sub(1);
                 if descendants == 0 {
-                    format!("Rebased {change_id} onto {destination_id}")
+                    format!("Rebased {change_id} onto {onto}")
                 } else {
                     format!(
-                        "Rebased {change_id} and {descendants} descendant{} onto {destination_id}",
+                        "Rebased {change_id} and {descendants} descendant{} onto {onto}",
                         if descendants == 1 { "" } else { "s" }
                     )
                 }
@@ -517,11 +529,11 @@ impl JjBackend {
             RebaseScope::Alone if stats.num_rebased_targets == 0 => {
                 let n = stats.num_rebased_descendants;
                 format!(
-                    "Moved {n} descendant{} of {change_id} onto {destination_id}",
+                    "Moved {n} descendant{} of {change_id} onto {onto}",
                     if n == 1 { "" } else { "s" }
                 )
             }
-            RebaseScope::Alone => format!("Moved {change_id} onto {destination_id}"),
+            RebaseScope::Alone => format!("Moved {change_id} onto {onto}"),
         };
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
@@ -1806,7 +1818,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto(path, change_id, destination_id, RebaseScope::WithDescendants)
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], true)
     }
 
     fn rebase_onto_trunk(
@@ -2001,7 +2013,22 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto(path, change_id, destination_id, RebaseScope::Alone)
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
+    }
+
+    fn rebase_onto_destinations(
+        &self,
+        path: &Path,
+        change_id: &str,
+        destinations: &[String],
+        with_descendants: bool,
+    ) -> Result<MutationOutcome, BackendError> {
+        let scope = if with_descendants {
+            RebaseScope::WithDescendants
+        } else {
+            RebaseScope::Alone
+        };
+        self.rebase_onto(path, change_id, destinations, scope)
     }
 
     fn create_bookmark(
@@ -11798,6 +11825,109 @@ mod tests {
         let outcome = backend.move_change(dir.path(), &feature_id, &trunk_id).unwrap();
         assert!(outcome.operation_id.is_none());
         assert_workspace_fresh(dir.path());
+    }
+
+    #[test]
+    fn several_destinations_become_the_parents_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        let backend = test_backend();
+        let before = backend.open(dir.path()).unwrap();
+        let wc_id = before.working_copy.clone();
+        let trunk_id = node_by_description(&before, "release: cut 1.0").id.clone();
+        let feature_id = node_by_description(&before, "feat: first change").id.clone();
+        let side_id = node_by_description(&before, "wip: side experiment").id.clone();
+        let rebase = |destinations: [&String; 2], with_descendants| {
+            backend
+                .rebase_onto_destinations(
+                    dir.path(),
+                    &feature_id,
+                    &destinations.map(String::clone),
+                    with_descendants,
+                )
+                .unwrap()
+        };
+        let parents = |id: &str| {
+            let snapshot = backend.open(dir.path()).unwrap();
+            (node_with_id(&snapshot, id).parents.clone(), snapshot.operations.len())
+        };
+
+        // The change keeps its parent and takes a second, in one
+        // operation: it is a merge, and its descendant is still on it.
+        let outcome = rebase([&trunk_id, &side_id], true);
+        assert_eq!(
+            outcome.summary,
+            format!("Rebased {feature_id} and 1 descendant onto {trunk_id} and {side_id}")
+        );
+        let (merged, operations) = parents(&feature_id);
+        assert_eq!(merged, [trunk_id.clone(), side_id.clone()]);
+        assert_eq!(operations, before.operations.len() + 1);
+        assert_eq!(parents(&wc_id).0, vec![feature_id.clone()]);
+
+        // The same parents in the same order: nothing to do, as in the
+        // CLI. In the other order it is another merge.
+        assert!(rebase([&trunk_id, &side_id], true).operation_id.is_none());
+        assert_eq!(parents(&feature_id).1, operations);
+        rebase([&side_id, &trunk_id], true);
+        assert_eq!(parents(&feature_id).0, [side_id.clone(), trunk_id.clone()]);
+
+        // Alone, the merge takes its new parents and its descendant stays
+        // behind on the ones it had.
+        let outcome = rebase([&trunk_id, &side_id], false);
+        assert_eq!(
+            outcome.summary,
+            format!("Moved {feature_id} onto {trunk_id} and {side_id}")
+        );
+        assert_eq!(parents(&feature_id).0, [trunk_id.clone(), side_id.clone()]);
+        assert_eq!(parents(&wc_id).0, [side_id, trunk_id]);
+        assert_workspace_fresh(dir.path());
+    }
+
+    #[test]
+    fn several_destinations_that_cannot_be_a_merge_s_parents_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        let backend = test_backend();
+        let before = backend.open(dir.path()).unwrap();
+        let wc_id = before.working_copy.clone();
+        let feature_id = node_by_description(&before, "feat: first change").id.clone();
+        let side_id = node_by_description(&before, "wip: side experiment").id.clone();
+        let root_id = {
+            let (_workspace, repo) = backend.load_repo_at_head(dir.path()).unwrap();
+            node_id(repo.as_ref(), &repo.store().root_commit())
+        };
+        let refused = |destinations: &[&String], with_descendants| {
+            let destinations: Vec<String> = destinations.iter().map(|d| (*d).clone()).collect();
+            let err = backend
+                .rebase_onto_destinations(dir.path(), &feature_id, &destinations, with_descendants)
+                .unwrap_err();
+            let after = backend.open(dir.path()).unwrap();
+            assert_eq!(after.operations[0].id, before.operations[0].id, "{err}: recorded nothing");
+            match err {
+                BackendError::MutationFailed(reason) => reason,
+                other => panic!("refused another way: {other:?}"),
+            }
+        };
+
+        assert_eq!(refused(&[], true), "a merge needs at least two parents");
+        assert_eq!(
+            refused(&[&side_id, &side_id], true),
+            format!("{side_id} is named twice; a merge takes each parent once")
+        );
+        // One destination may be the root; a merge's parent may not.
+        assert_eq!(
+            refused(&[&side_id, &root_id], true),
+            "the root commit cannot be a parent of a merge"
+        );
+        assert_eq!(
+            refused(&[&side_id, &feature_id], false),
+            format!("cannot rebase {feature_id} onto itself")
+        );
+        // The working copy is on the change: a cycle when it comes along.
+        assert_eq!(
+            refused(&[&side_id, &wc_id], true),
+            format!("cannot rebase {feature_id} onto its own descendant {wc_id}")
+        );
     }
 
     #[test]

@@ -163,29 +163,39 @@ pub fn action_availability(snapshot: &RepoSnapshot, node: &GraphNode) -> ChangeA
 /// Candidate destinations for rebasing one change, in the snapshot's graph
 /// order. Excluded: the change itself; its descendants when they come
 /// along (a cycle — but a lone move onto a descendant is how adjacent
-/// changes swap order, so they stay); and the sole current parent when
-/// landing there would change nothing.
+/// changes swap order, so they stay). Its parents are listed: kept, with
+/// another destination beside them, they make the change a merge.
 pub fn rebase_destinations<'a>(
     snapshot: &'a RepoSnapshot,
     id: &str,
     with_descendants: bool,
 ) -> Vec<&'a GraphNode> {
-    let Some(node) = find_node(snapshot, id) else {
+    if find_node(snapshot, id).is_none() {
         return Vec::new();
-    };
-    let mut excluded: HashSet<&str> = HashSet::from([id]);
-    let descendants = descendants_of(snapshot, id);
-    if with_descendants {
-        excluded.extend(descendants.iter().map(|d| d.id.as_str()));
     }
-    if node.parents.len() == 1 && (with_descendants || descendants.is_empty()) {
-        excluded.insert(node.parents[0].as_str());
+    let mut excluded: HashSet<&str> = HashSet::from([id]);
+    if with_descendants {
+        excluded.extend(descendants_of(snapshot, id).iter().map(|d| d.id.as_str()));
     }
     snapshot
         .nodes
         .iter()
         .filter(|n| !excluded.contains(n.id.as_str()))
         .collect()
+}
+
+/// Whether rebasing `node` onto `destinations` would change nothing: they
+/// are its parents, all of them and in order, and there is no descendant
+/// for a lone move to leave behind.
+pub fn rebase_changes_nothing(
+    snapshot: &RepoSnapshot,
+    node: &GraphNode,
+    destinations: &[String],
+    with_descendants: bool,
+) -> bool {
+    node.parents == destinations
+        && node.parent_count as usize == node.parents.len()
+        && (with_descendants || descendants_of(snapshot, &node.id).is_empty())
 }
 
 /// Candidate destinations for moving files out of one change (`jj squash
@@ -630,19 +640,38 @@ mod tests {
     }
 
     #[test]
-    fn rebase_destinations_leave_out_the_change_its_stack_and_its_parent() {
+    fn rebase_destinations_leave_out_the_change_and_its_stack_and_keep_its_parent() {
         let snapshot = stack_and_sibling();
         let to = |id, descendants| ids(rebase_destinations(&snapshot, id, descendants));
-        // Taking its descendants along: not itself, not them, not the
-        // parent it already sits on.
-        assert_eq!(to("mid", true), ["side"]);
-        // Alone: its descendants stay destinations (how neighbours swap),
-        // and the parent too, since there is a descendant to extract.
+        // Taking its descendants along: not itself, not them. The parent
+        // it sits on stays, to be kept beside another destination.
+        assert_eq!(to("mid", true), ["side", "base"]);
+        // Alone: its descendants stay destinations (how neighbours swap).
         assert_eq!(to("mid", false), ["top", "side", "base"]);
-        // With nothing to extract the sole parent is no move at all.
-        assert_eq!(to("top", false), ["side", "base"]);
-        assert_eq!(to("top", true), ["side", "base"]);
         assert!(to("gone", true).is_empty());
+    }
+
+    #[test]
+    fn a_rebase_onto_the_parents_a_change_has_changes_nothing() {
+        let mut snapshot = stack_and_sibling();
+        let nothing = |snapshot: &RepoSnapshot, id, onto: &[&str], descendants| {
+            let onto: Vec<String> = onto.iter().map(|d| (*d).to_owned()).collect();
+            rebase_changes_nothing(snapshot, find_node(snapshot, id).unwrap(), &onto, descendants)
+        };
+        assert!(nothing(&snapshot, "mid", &["base"], true));
+        assert!(!nothing(&snapshot, "mid", &["base", "side"], true));
+        // Alone there is a descendant to leave behind: a move. With none
+        // to leave it is no move at all.
+        assert!(!nothing(&snapshot, "mid", &["base"], false));
+        assert!(nothing(&snapshot, "top", &["mid"], false));
+
+        // A merge's parents in another order are another merge, and a
+        // parent out of view is one the destinations do not name.
+        snapshot.nodes[0] = node("top", NodeKind::WorkingCopy, &["mid", "side"]);
+        assert!(nothing(&snapshot, "top", &["mid", "side"], true));
+        assert!(!nothing(&snapshot, "top", &["side", "mid"], true));
+        snapshot.nodes[0].parent_count = 3;
+        assert!(!nothing(&snapshot, "top", &["mid", "side"], true));
     }
 
     #[test]

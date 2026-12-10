@@ -24,8 +24,8 @@ use super::WorkbenchView;
 use crate::app::UiIntent;
 use crate::host::HostResult;
 use crate::logic::inspect::{
-    action_availability, descendants_of, find_node, rebase_destinations, squash_destinations,
-    summary_of, CompareMode,
+    action_availability, descendants_of, find_node, rebase_changes_nothing, rebase_destinations,
+    squash_destinations, summary_of, CompareMode,
 };
 use crate::logic::merge::{can_merge, merge_candidates};
 use crate::logic::picker::{chosen, matches_filter, toggle_mark};
@@ -351,7 +351,19 @@ impl WorkbenchView {
                     input.focus(window, cx);
                 });
             }
-            Tray::Rebase | Tray::Compare => self.focus_filter_or_list(window, cx),
+            Tray::Rebase => {
+                // Rebase takes several destinations. A merge starts with
+                // its parents marked, when all of them are in the list:
+                // the rebase is then whatever the user changes in them.
+                self.header.multi = true;
+                if let Some(node) = self.header_node().filter(|node| {
+                    node.parents.len() > 1 && node.parent_count as usize == node.parents.len()
+                }) {
+                    self.header.parents = node.parents.clone();
+                }
+                self.focus_filter_or_list(window, cx)
+            }
+            Tray::Compare => self.focus_filter_or_list(window, cx),
             Tray::Merge => self.open_merge(window, cx),
             Tray::Split => {
                 self.header.split_desc.update(cx, |input, cx| {
@@ -678,16 +690,16 @@ impl WorkbenchView {
     }
 
     fn submit_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dest) = self.current_dest(cx) else {
+        let dests = self.chosen_dests(cx);
+        let with_descendants = !self.header.rebase_alone;
+        let unchanged = self.header_node().is_none_or(|node| {
+            rebase_changes_nothing(&self.snapshot, node, &dests, with_descendants)
+        });
+        if dests.is_empty() || unchanged {
             return;
-        };
-        let alone = self.header.rebase_alone;
+        }
         self.mutate_node(window, cx, move |backend, path, id| {
-            if alone {
-                backend.move_change(path, id, &dest)
-            } else {
-                backend.rebase_change(path, id, &dest)
-            }
+            backend.rebase_onto_destinations(path, id, &dests, with_descendants)
         });
     }
 
@@ -844,7 +856,15 @@ impl WorkbenchView {
                 } else {
                     with_descendants(&node.id)
                 };
-                Some((moving.into_iter().collect(), one(picked())))
+                // Every marked destination, and the row a click would
+                // choose or add.
+                let mut onto = if header.parents.is_empty() {
+                    one(picked())
+                } else {
+                    header.parents.clone()
+                };
+                onto.extend(header.dest_hover.clone().filter(|id| !onto.contains(id)));
+                Some((moving.into_iter().collect(), onto))
             }
             Tray::Merge => {
                 // The first parent too, where it is not the selected row:

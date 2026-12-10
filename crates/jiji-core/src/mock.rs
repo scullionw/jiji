@@ -94,7 +94,8 @@ pub enum MockMutation {
     Squash { id: String },
     Split { id: String, selection: Vec<SplitSelection>, description: String },
     SquashInto { id: String, selection: Vec<SplitSelection>, destination: String },
-    Rebase { id: String, destination: String, with_descendants: bool },
+    /// Onto `destinations`, the new parents in order.
+    Rebase { id: String, destinations: Vec<String>, with_descendants: bool },
     CreateBookmark { name: String, target: String },
     MoveBookmark { name: String, target: String },
     RenameBookmark { old: String, new: String },
@@ -482,47 +483,60 @@ pub fn mutation_outcome(
         }
         MockMutation::Rebase {
             id,
-            destination,
+            destinations,
             with_descendants,
         } => {
             let node = find(id)?;
             require_mutable(node)?;
-            find(destination)?;
-            if id == destination {
-                return Err(BackendError::MutationFailed(format!(
-                    "cannot rebase {id} onto itself"
-                )));
+            if destinations.is_empty() {
+                return Err(BackendError::MutationFailed(
+                    "a merge needs at least two parents".into(),
+                ));
             }
-            if *with_descendants && is_mock_ancestor(snapshot, id, destination) {
-                return Err(BackendError::MutationFailed(format!(
-                    "cannot rebase {id} onto its own descendant {destination}"
-                )));
+            for (at, destination) in destinations.iter().enumerate() {
+                find(destination)?;
+                if destinations[..at].contains(destination) {
+                    return Err(BackendError::MutationFailed(format!(
+                        "{destination} is named twice; a merge takes each parent once"
+                    )));
+                }
+                if id == destination {
+                    return Err(BackendError::MutationFailed(format!(
+                        "cannot rebase {id} onto itself"
+                    )));
+                }
+                if *with_descendants && is_mock_ancestor(snapshot, id, destination) {
+                    return Err(BackendError::MutationFailed(format!(
+                        "cannot rebase {id} onto its own descendant {destination}"
+                    )));
+                }
             }
-            let already_in_place = node.parents.as_slice() == [destination.clone()];
+            let onto = crate::jj::name_list(destinations);
+            let already_in_place = node.parents == *destinations;
             let descendants = mock_descendant_count(snapshot, id);
             if already_in_place && (*with_descendants || descendants == 0) {
                 return Ok(MutationOutcome {
                     operation_id: None,
-                    summary: format!("{id} is already on {destination}"),
+                    summary: format!("{id} is already on {onto}"),
                     target_change: Some(id.clone()),
                 });
             }
             let summary = if *with_descendants {
                 if descendants == 0 {
-                    format!("Rebased {id} onto {destination}")
+                    format!("Rebased {id} onto {onto}")
                 } else {
                     format!(
-                        "Rebased {id} and {descendants} descendant{} onto {destination}",
+                        "Rebased {id} and {descendants} descendant{} onto {onto}",
                         if descendants == 1 { "" } else { "s" }
                     )
                 }
             } else if already_in_place {
                 format!(
-                    "Moved {descendants} descendant{} of {id} onto {destination}",
+                    "Moved {descendants} descendant{} of {id} onto {onto}",
                     if descendants == 1 { "" } else { "s" }
                 )
             } else {
-                format!("Moved {id} onto {destination}")
+                format!("Moved {id} onto {onto}")
             };
             Ok(recorded(summary, id))
         }
@@ -1422,7 +1436,7 @@ pub fn apply_mutation(
         }
         MockMutation::Rebase {
             id,
-            destination,
+            destinations,
             with_descendants,
         } => {
             // A rebase rewrites commits in place at change granularity:
@@ -1439,7 +1453,8 @@ pub fn apply_mutation(
                 let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else {
                     return;
                 };
-                node.parents = vec![destination.clone()];
+                node.parents = destinations.clone();
+                node.parent_count = destinations.len() as u32;
                 node.commit_id.clone()
             };
             let suffix = if *with_descendants { " and descendants" } else { "" };

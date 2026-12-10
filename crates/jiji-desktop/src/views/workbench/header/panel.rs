@@ -397,8 +397,9 @@ impl WorkbenchView {
                             continue;
                         };
                         let is_current = current.as_deref() == Some(id.as_str());
-                        // The first parent is not in the list: the first
-                        // row chosen here is the second.
+                        // A merge's first parent is not in the list: the
+                        // first row chosen there is the second.
+                        let first = if this.header.tray == Tray::Merge { 2 } else { 1 };
                         let place = picked.iter().position(|pick| *pick == id);
                         let hover_id = id.clone();
                         let selector = format!("dest-row-{id}");
@@ -410,7 +411,7 @@ impl WorkbenchView {
                                 chosen: place.is_some(),
                                 cursor: is_current && place.is_none(),
                                 ringed: ringed && is_current,
-                                place: place.filter(|_| multi).map(|at| at + 2),
+                                place: place.filter(|_| multi).map(|at| at + first),
                                 multi,
                             },
                             &t,
@@ -479,7 +480,7 @@ mod tests {
     use crate::app::UiIntent;
     use crate::logic::inspect::{find_node, CompareMode};
     use crate::views::workbench::header::testing::{
-        current, done, picks, planted, retype, send, workbench,
+        click_row, current, done, picks, planted, retype, send, workbench,
     };
     use crate::views::workbench::header::Tray;
     use crate::views::workbench::WorkbenchView;
@@ -627,6 +628,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn rebase_takes_several_destinations_and_opens_on_a_merge_s_parents(cx: &mut TestAppContext) {
+        let (dir, model, window) = planted("rebase-several", WC, |_| {}, cx);
+        let view = workbench(window, cx);
+        let (parent, other) = ("lwnouzpy", "qvlxnsry");
+        let parents = |cx: &mut VisualTestContext| {
+            let snapshot = model.read_with(cx, |model, _| model.snapshot().unwrap().clone());
+            find_node(&snapshot, WC).unwrap().parents.clone()
+        };
+        send(&model, UiIntent::Rebase, cx);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+
+        // The parent the change is on is listed. Alone it is no rebase,
+        // and Return does nothing.
+        click_row(parent, false, &mut cx);
+        crate::testing::press(window.into(), "enter", &mut cx);
+        assert_eq!(picks(&view, &mut cx), (Some(parent.into()), vec![], Tray::Rebase));
+        // ⌘-click adds a destination and keeps the first: the graph marks
+        // both, and the change becomes a merge of them in that order.
+        click_row(other, true, &mut cx);
+        let preview = view.read_with(&cx, |view, _| view.rewrite_preview().unwrap());
+        assert_eq!(preview.1, [parent, other]);
+        crate::testing::press(window.into(), "enter", &mut cx);
+        assert_eq!(
+            done(&model, &mut cx).as_deref(),
+            Some("Rebased ktpqsmxw onto lwnouzpy and qvlxnsry")
+        );
+        assert_eq!(parents(&mut cx), [parent, other]);
+
+        // On a merge the tray opens with its parents marked, in order: as
+        // they stand there is nothing to rebase.
+        send(&model, UiIntent::Rebase, &mut cx);
+        let marked = vec![parent.to_owned(), other.to_owned()];
+        assert_eq!(picks(&view, &mut cx), (None, marked, Tray::Rebase));
+        crate::testing::press(window.into(), "enter", &mut cx);
+        assert_eq!(picks(&view, &mut cx).2, Tray::Rebase);
+        // Unmarked and marked again, the first parent is the second.
+        click_row(parent, true, &mut cx);
+        click_row(parent, true, &mut cx);
+        crate::testing::press(window.into(), "enter", &mut cx);
+        assert_eq!(parents(&mut cx), [other, parent]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The mock repository cut down to one stack on trunk: a list short
     /// enough to have no filter.
     fn one_stack(snapshot: &mut RepoSnapshot) {
@@ -673,7 +718,8 @@ mod tests {
         send(&model, UiIntent::Rebase, cx);
         let on = window.update(cx, |_, window, cx| window.focused(cx)).unwrap();
         assert_eq!(on, Some(list));
-        crate::testing::press(window.into(), "down enter", cx);
+        // The first row is the parent the change is on already.
+        crate::testing::press(window.into(), "down down enter", cx);
         assert_eq!(
             done(&model, cx).as_deref(),
             Some("Rebased ktpqsmxw onto mvkortsq")
@@ -687,7 +733,6 @@ mod tests {
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
         view.update(cx, |view, cx| {
-            view.header.multi = true;
             view.header.dest = Some("swkmlnxu".into());
             view.header.parents = vec!["toznkvpq".into(), "swkmlnxu".into(), "uvkmrtpz".into()];
             cx.notify();

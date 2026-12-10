@@ -124,7 +124,7 @@ pub fn branch_name(snapshot: &RepoSnapshot, node: &GraphNode) -> Option<String> 
 }
 
 /// "a", "a and b", "a, b and c".
-fn list(names: &[String]) -> String {
+pub fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),

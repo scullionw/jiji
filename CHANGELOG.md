@@ -16,12 +16,19 @@
   with conflicts becomes the working copy, to resolve there. It is one
   operation, undone from the status bar. An empty working copy stands for
   the change it sits on, so starting from it merges into the branch and
-  not into an empty change. Push the merge from Bookmarks. Two limits:
+  not into an empty change. Push the merge from Bookmarks. One limit:
   Publish pushes the merge along with a branch's other commits, but not
   one that is the only change it would publish under a bookmark, as when
   the commits under it are immutable (Publish and Land then say so, and
-  point to Push in Bookmarks); and a merge's parents cannot be edited
-  afterwards, since Rebase gives a change one parent in place of them all.
+  point to Push in Bookmarks).
+- Rebase… takes several destinations, as `jj rebase -d A -d B` does. Mark
+  rows with Space or ⌘-click and they become the change's parents, in the
+  order marked. The list now has the parents the change is on, so keeping
+  one and marking another turns a change into a merge. Opened on a merge,
+  the tray has its parents marked: add one, drop one or mark them in
+  another order, and the merge is rebased without being dissolved. The
+  button stays off while the choice is the parents the change has already.
+  Dragging a change in the graph still gives it one parent.
 - A merge that went cleanly says so. Its own diff is empty, which read as
   "No file changes"; the diff pane now says "Clean merge" and offers the
   comparison with its first parent, which is what the merge brought in.
