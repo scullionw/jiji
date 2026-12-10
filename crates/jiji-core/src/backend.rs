@@ -872,6 +872,31 @@ pub trait RepoBackend: Send + Sync {
     fn restore_operation(&self, path: &Path, op_id: &str)
         -> Result<MutationOutcome, BackendError>;
 
+    /// Undo the last operation, as `jj undo` does: restore the state before
+    /// it, and after an undo, the state before the operation that undo went
+    /// back to, so each undo steps further back. Edits on disk are
+    /// snapshotted first, so an undo right after them takes them back.
+    /// Recorded with the CLI's own description, so this and `jj undo` in a
+    /// terminal share one stack. Git-tracking state stays current, as in
+    /// `restore_operation`. With nothing left to undo it records nothing;
+    /// a merge of concurrent operations is not undone. The mock refuses.
+    fn undo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
+        let _ = path;
+        Err(BackendError::MutationFailed(
+            "this backend cannot undo operations".into(),
+        ))
+    }
+
+    /// Redo what the last undo undid, as `jj redo` does, stepping forward
+    /// again through repeated undos. Without an undo to redo it records
+    /// nothing. The mock refuses.
+    fn redo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
+        let _ = path;
+        Err(BackendError::MutationFailed(
+            "this backend cannot redo operations".into(),
+        ))
+    }
+
     /// Resolve one conflicted file by launching the configured external
     /// 3-way merge tool and waiting for it to exit (`jj resolve <path> -r
     /// <rev>` with `ui.merge-editor` semantics; Sublime Merge is the

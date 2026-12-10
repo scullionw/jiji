@@ -2979,6 +2979,59 @@ impl RepoBackend for JjBackend {
         })
     }
 
+    fn undo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        // The CLI's `jj undo`. After an undo, the operation it went back
+        // to is the one undone, so each undo steps further back; and an
+        // undo never goes back to an undo, only to where that one went.
+        let current = repo.operation().clone();
+        let target = restored_by(&repo, &current, &[UNDO_PREFIX])?.unwrap_or(current);
+        let mut parents = pollster::block_on(target.parents())
+            .map_err(mutation_err)?
+            .into_iter();
+        let Some(parent) = parents.next() else {
+            return Ok(MutationOutcome {
+                operation_id: None,
+                summary: "Nothing to undo".into(),
+                target_change: None,
+            });
+        };
+        if parents.next().is_some() {
+            return Err(BackendError::MutationFailed(format!(
+                "operation {} merges concurrent operations and cannot be undone; restore \
+                 an earlier operation instead",
+                short_operation_id(target.id())
+            )));
+        }
+        let parent = restored_by(&repo, &parent, &[UNDO_PREFIX])?.unwrap_or(parent);
+        let summary = format!("Undid {}", stack_label(&repo, target));
+        restore_for_stack(&mut workspace, &repo, &parent, UNDO_PREFIX, summary)
+    }
+
+    fn redo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        // The CLI's `jj redo`, its stack kept like the undo stack: only an
+        // undo can be redone, by going back to the state it was made in.
+        let current = repo.operation().clone();
+        let target = restored_by(&repo, &current, &[REDO_PREFIX])?.unwrap_or(current);
+        if !target.metadata().description.starts_with(UNDO_PREFIX) {
+            return Ok(MutationOutcome {
+                operation_id: None,
+                summary: "Nothing to redo".into(),
+                target_change: None,
+            });
+        }
+        let parents = pollster::block_on(target.parents()).map_err(mutation_err)?;
+        let Ok([parent]) = <[Operation; 1]>::try_from(parents) else {
+            return Err(mutation_err("an undo operation has more than one parent"));
+        };
+        let parent = restored_by(&repo, &parent, &[REDO_PREFIX])?.unwrap_or(parent);
+        let summary = format!("Redid {}", stack_label(&repo, parent.clone()));
+        restore_for_stack(&mut workspace, &repo, &parent, REDO_PREFIX, summary)
+    }
+
     fn resolve_conflict(
         &self,
         path: &Path,
@@ -3379,6 +3432,63 @@ fn working_copy_change(
         .get_wc_commit_id(workspace.workspace_name())
         .map(|id| display_id_of(repo.as_ref(), id))
         .transpose()
+}
+
+/// How `jj undo` and `jj redo` describe their operations, followed by the
+/// full id of the operation they went back to. Both read their stacks back
+/// from these words, so Jiji writes the CLI's own.
+const UNDO_PREFIX: &str = "undo: restore to operation ";
+const REDO_PREFIX: &str = "redo: restore to operation ";
+
+/// The operation `op` went back to, when it is an undo or redo described
+/// by one of `prefixes`.
+fn restored_by(
+    repo: &ReadonlyRepo,
+    op: &Operation,
+    prefixes: &[&str],
+) -> Result<Option<Operation>, BackendError> {
+    let description = &op.metadata().description;
+    let Some(hex) = prefixes.iter().find_map(|p| description.strip_prefix(p)) else {
+        return Ok(None);
+    };
+    let id = OperationId::try_from_hex(hex)
+        .ok_or_else(|| mutation_err(format!("\u{201c}{description}\u{201d} names no operation")))?;
+    pollster::block_on(repo.loader().load_operation(&id))
+        .map(Some)
+        .map_err(mutation_err)
+}
+
+/// How undo and redo summaries name an operation: by the one whose state
+/// it holds, past any undos and redos that went back to it, so undoing a
+/// redo names what was redone rather than the redo. Only a name: where an
+/// operation on the way is gone, it stops there.
+fn stack_label(repo: &ReadonlyRepo, mut op: Operation) -> String {
+    while let Ok(Some(restored)) = restored_by(repo, &op, &[UNDO_PREFIX, REDO_PREFIX]) {
+        op = restored;
+    }
+    op_label(&op)
+}
+
+/// The tail `undo` and `redo` share: go back to `restored`'s view as the
+/// CLI does, recorded with the description the next undo or redo reads.
+fn restore_for_stack(
+    workspace: &mut Workspace,
+    repo: &Arc<ReadonlyRepo>,
+    restored: &Operation,
+    prefix: &str,
+    summary: String,
+) -> Result<MutationOutcome, BackendError> {
+    let view = pollster::block_on(restored.view()).map_err(mutation_err)?;
+    let view = view_with_git_state_kept(view.store_view(), repo.view().store_view());
+    let mut tx = repo.start_transaction();
+    tx.repo_mut().set_view(view);
+    let description = format!("{prefix}{}", restored.id().hex());
+    let new_repo = finish_mutation(workspace, repo, tx, description)?;
+    Ok(MutationOutcome {
+        operation_id: Some(short_operation_id(new_repo.op_id())),
+        summary,
+        target_change: working_copy_change(workspace, &new_repo)?,
+    })
 }
 
 fn snapshot_err(err: impl std::fmt::Display) -> BackendError {
@@ -12220,6 +12330,54 @@ mod tests {
             .restore_operation(dir.path(), "feedfacefeed")
             .unwrap_err();
         assert!(matches!(err, BackendError::OperationMissing(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn undo_and_redo_walk_the_clis_stacks() {
+        let dir = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        let backend = test_backend();
+        let wc_id = backend.open(dir.path()).unwrap().working_copy;
+        // The head operation's id and description, as the CLI reads them.
+        let head = || {
+            let (_, repo) = backend.load_repo_at_head(dir.path()).unwrap();
+            let description = repo.operation().metadata().description.clone();
+            (repo.op_id().hex(), description)
+        };
+        let wc_description = || {
+            let snapshot = backend.open(dir.path()).unwrap();
+            let wc = snapshot.nodes.iter().find(|n| n.id == wc_id).unwrap();
+            wc.description.clone()
+        };
+        let (start, _) = head();
+        backend.describe(dir.path(), &wc_id, "one").unwrap();
+        let (one, one_label) = head();
+        backend.describe(dir.path(), &wc_id, "two").unwrap();
+        let (two, two_label) = head();
+
+        // Each undo goes one further back.
+        let undone = backend.undo(dir.path()).unwrap();
+        assert_eq!(undone.summary, format!("Undid \u{201c}{two_label}\u{201d}"));
+        assert_eq!(wc_description(), "one");
+        let (first_undo, recorded) = head();
+        assert_eq!(recorded, format!("undo: restore to operation {one}"));
+        backend.undo(dir.path()).unwrap();
+        assert_eq!(wc_description(), "");
+        assert_eq!(head().1, format!("undo: restore to operation {start}"));
+
+        // Redo comes forward the same way, one undo at a time, and then
+        // has nothing left.
+        let redone = backend.redo(dir.path()).unwrap();
+        assert_eq!(redone.summary, format!("Redid \u{201c}{one_label}\u{201d}"));
+        assert_eq!(wc_description(), "one");
+        assert_eq!(head().1, format!("redo: restore to operation {first_undo}"));
+        backend.redo(dir.path()).unwrap();
+        assert_eq!(wc_description(), "two");
+        assert_eq!(head().1, format!("redo: restore to operation {two}"));
+        let nothing = backend.redo(dir.path()).unwrap();
+        assert_eq!(nothing.operation_id, None);
+        assert_eq!(nothing.summary, "Nothing to redo");
+        assert_workspace_fresh(dir.path());
     }
 
     #[test]

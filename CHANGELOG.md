@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- ⌘Z undoes the last operation and ⇧⌘Z redoes it, as `jj undo` and
+  `jj redo` do, and so do Undo and Redo in the Edit menu. Pressed again,
+  ⌘Z goes further back. Jiji and the jj CLI share one undo stack: after a
+  `jj undo` in a terminal, ⌘Z goes one operation further back, and
+  `jj redo` redoes what ⌘Z undid. In a text field the keys still undo and
+  redo typing.
+
 ## 0.7.0 - 2026-12-10
 
 Jiji makes merges now: New Merge Change… starts a change with two or more

@@ -2143,6 +2143,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn cmd_z_is_a_fields_own_undo_and_jj_undo_everywhere_else(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("undo-keys", cx);
+        let keys = window.into();
+        // Keys land in the key window, which the shell checks for.
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let error =
+            |cx: &mut TestAppContext| model.read_with(cx, |model, _| model.ui().error.clone());
+        // Out of a field the keys reach `jj undo` and `jj redo`, which the
+        // mock refuses: its refusal is how this test sees them arrive.
+        for (key, verb) in [("cmd-z", "undo"), ("cmd-shift-z", "redo")] {
+            crate::testing::press(keys, key, cx);
+            assert!(error(cx).is_some_and(|error| error.contains(verb)), "{key}");
+            model.update(cx, |model, cx| model.dismiss_error(cx));
+        }
+        // In a field they take typing back and forth, and nothing further
+        // when its own history runs out.
+        let view = workbench(window, cx);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| view.open_editor(window, cx))
+            })
+            .unwrap();
+        let text = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| view.header.editor.read(cx).text().to_owned())
+        };
+        let before = text(cx);
+        cx.simulate_input(keys, "x");
+        crate::testing::press(keys, "cmd-z cmd-z", cx);
+        assert_eq!(text(cx), before);
+        crate::testing::press(keys, "cmd-shift-z cmd-shift-z", cx);
+        assert_eq!(text(cx), format!("{before}x"));
+        assert_eq!(error(cx), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The mock repository behind trunk, with a merge of `first` and
     /// `other` just made from the tray. The selection is on the merge, as
     /// after any Create. Answers the merge's id. Only a merge with trunk

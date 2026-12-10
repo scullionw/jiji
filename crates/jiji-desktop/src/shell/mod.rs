@@ -21,7 +21,7 @@ use gpui::{
 use crate::app::{app, AppEvent, AppModel, Section, UiIntent, SECTIONS};
 use crate::theme::{theme, FONT_UI, RADIUS_M, RAIL_W, TEXT_M};
 use crate::ui::focus::{FocusNext, FocusPrev, Return, Trap};
-use crate::ui::{icon, popover, tooltip, v_flex, IconName, PopoverState, Tabbable as _};
+use crate::ui::{icon, input, popover, tooltip, v_flex, IconName, PopoverState, Tabbable as _};
 
 actions!(
     jiji,
@@ -76,6 +76,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", FindInDiff, Some("!TextInput")),
         KeyBinding::new("cmd-f", FindInDiff, Some("FindBar")),
         KeyBinding::new("cmd-shift-f", SearchHistory, None),
+        // ⌘Z and ⇧⌘Z are a text field's own undo and redo while one has
+        // the keys; anywhere else the shell takes them as `jj undo` and
+        // `jj redo`.
+        KeyBinding::new("cmd-z", input::Undo, None),
+        KeyBinding::new("cmd-shift-z", input::Redo, None),
         KeyBinding::new("cmd-r", Refresh, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         // ⌘⇧B pairs with ⌘B: the graph pane joins the rail out of the
@@ -126,7 +131,6 @@ pub fn register_app_actions(cx: &mut App) {
 /// shortcuts; the full-screen item names what it will do, as AppKit's own
 /// does.
 pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
-    use crate::ui::input;
     use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
     vec![
         Menu {
@@ -686,6 +690,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let content = self.content.as_ref().map(|(_, view)| view.clone());
+        let repo_open = self.app.read(cx).repo_path().is_some();
         div()
             .id("shell")
             .key_context("Shell")
@@ -712,6 +717,28 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.app.update(cx, |model, cx| model.refresh_snapshot(cx));
             }))
+            // Undo and Redo that no text field took, from the keys or the
+            // Edit menu: `jj undo` and `jj redo` on the repo on screen. Only
+            // with a repo open, so the menu greys them without one, and only
+            // while this window has the keys: the menu sends them here even
+            // from a panel or sheet in front of it, such as the Open panel.
+            .when(repo_open, |shell| {
+                shell
+                    .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
+                        if window.is_window_active() {
+                            this.app.update(cx, |model, cx| {
+                                model.mutate_quiet(cx, |backend, path| backend.undo(path))
+                            });
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &input::Redo, window, cx| {
+                        if window.is_window_active() {
+                            this.app.update(cx, |model, cx| {
+                                model.mutate_quiet(cx, |backend, path| backend.redo(path))
+                            });
+                        }
+                    }))
+            })
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.app.update(cx, |model, cx| model.toggle_sidebar(cx));
             }))
