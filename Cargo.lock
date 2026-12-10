@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "jiji-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "gix",
@@ -3897,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "jiji-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3916,7 +3916,7 @@ dependencies = [
 
 [[package]]
 name = "jiji-desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3952,7 +3952,7 @@ dependencies = [
 
 [[package]]
 name = "jiji-forge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "jiji-core",

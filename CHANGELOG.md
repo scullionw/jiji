@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 - 2026-12-10
+
+Jiji makes merges now: New Merge Change… starts a change with two or more
+parents, and Rebase… takes several destinations, so a shared branch can
+take in trunk without being rewritten. Publish's stack page is redesigned
+around landing, and per-folder jj config applies as it does in the jj CLI.
 
 - New Merge Change… starts a change with two or more parents, as
   `jj new A B` does. It is in a change's right-click menu, in More and in
