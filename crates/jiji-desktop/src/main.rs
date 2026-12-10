@@ -183,14 +183,22 @@ fn main() {
             show: !headless,
             ..Default::default()
         };
-        let window = cx
-            .open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)))
-            .expect("the main window opens");
-        if headless {
-            headless::pump_frames(window.into(), cx);
-        } else {
-            cx.activate(true);
-        }
+        // The window opens on the next turn of the main thread, not here.
+        let opening = cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)));
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("the main window opens");
+            cx.update(|cx| {
+                if headless {
+                    headless::pump_frames(window.into(), cx);
+                } else {
+                    cx.activate(true);
+                }
+                if !script.is_empty() {
+                    script::run(script, window.into(), headless, cx);
+                }
+            });
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -223,10 +231,6 @@ fn main() {
                 .await;
         })
         .detach();
-
-        if !script.is_empty() {
-            script::run(script, window.into(), headless, cx);
-        }
     });
 }
 

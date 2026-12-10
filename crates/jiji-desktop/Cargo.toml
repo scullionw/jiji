@@ -17,15 +17,13 @@ jiji-core = { path = "../jiji-core" }
 jiji-forge = { path = "../jiji-forge" }
 jiji-cli = { path = "../jiji-cli" }
 
-# gpui-pre is a weekly crates.io snapshot of Zed's main branch (the official
-# `gpui` crate has not been published since 0.2.2, October 2025). The library
-# names stay `gpui` and `gpui_platform`. Snapshots can break API from one to
-# the next; Cargo.lock holds the one in use until `cargo update` moves it.
-gpui = { package = "gpui-pre", version = "0.3.13" }
+# GPUI's own releases, from github.com/zed-industries/gpui. It is pre-1.0,
+# so a minor release can break API; Cargo.lock holds the release in use.
+gpui = "0.3.0"
 # font-kit: the macOS glyph rasterizer; without it text lays out but never
 # draws. runtime_shaders: compile the Metal shaders at startup instead of at
 # build time, so building needs no Xcode Metal Toolchain component.
-gpui_platform = { package = "gpui-pre-platform", version = "0.3.13", features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 
 base64.workspace = true
 chrono.workspace = true
@@ -64,4 +62,4 @@ core-foundation = "0.10"
 [dev-dependencies]
 # Tests that drive the model or a window run on GPUI's test context: the
 # app with a deterministic scheduler and windows that exist only in memory.
-gpui = { package = "gpui-pre", version = "0.3.13", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }

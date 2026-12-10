@@ -17,14 +17,16 @@ megabyte with the part before it in `Jiji.old.log`.
 
 ## GPUI version
 
-`gpui` here is [`gpui-pre`](https://crates.io/crates/gpui-pre), a weekly
-crates.io snapshot of Zed's main branch: Zed has not published the `gpui`
-crate itself since 0.2.2 (October 2025). It tracks Zed's compiler too, so
-it wants a recent stable Rust. `Cargo.lock` holds the snapshot in use;
-`cargo update -p gpui-pre -p gpui-pre-platform` moves both to the newest.
-A snapshot may break API: fix what the compiler reports, then run the same
-scripted tour on the build from before and the build from after and
-compare the screenshots.
+`gpui` and `gpui_platform` are GPUI's own releases on crates.io, made from
+[zed-industries/gpui](https://github.com/zed-industries/gpui) since GPUI
+moved out of Zed's repository (December 2026). GPUI is pre-1.0, so a minor
+release can break API, and it tracks the latest stable Rust. `Cargo.lock`
+holds the release in use: `cargo update -p gpui -p gpui_platform` moves
+both to the newest 0.3 release, and a 0.4 needs the requirements in
+`Cargo.toml` raised. What each release breaks is in that repository's
+`RELEASE_NOTES.md`. After a move, fix what the compiler reports, then run
+the same scripted tour on the build from before and the build from after
+and compare the screenshots.
 
 ## Run
 
