@@ -1,9 +1,18 @@
 name: release-macos
 
+# A release: an `app-v*` tag builds that version and drafts its release.
+# An alpha: running this by hand on main (`just alpha`) builds main and
+# replaces the files of the one Alpha release. RELEASING.md has both.
 on:
   push:
     tags:
       - "app-v*"
+  workflow_dispatch:
+
+# Alphas wait for each other, since each replaces the Alpha release's
+# files; a release never waits behind one.
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   release-macos:
@@ -14,12 +23,13 @@ jobs:
 
     env:
       APP: target/release/bundle/Jiji.app
-      DMG: dist/Jiji_darwin_aarch64.dmg
-      ARCHIVE: dist/Jiji_darwin_aarch64.app.tar.gz
       NOTES: dist/notes.md
 
     steps:
+      # The whole history: an alpha's number counts commits since a release.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,26 +41,68 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: check tag matches app version
+      # Everything a release and an alpha name differently, decided once.
+      # A release builds the version its tag names. An alpha builds main as
+      # a pre-release of the next patch, numbered by the commits since the
+      # release main names (12 commits past 0.7.0 is 0.7.1-alpha.12), and
+      # gives each file a name no release file has: should the Alpha
+      # release ever lose its pre-release mark, the latest-release links
+      # find nothing rather than an alpha.
+      - name: the version, and the names of its files
         run: |
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          test "$VERSION" = "${GITHUB_REF_NAME#app-v}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$VERSION" = "${GITHUB_REF_NAME#app-v}"
+            TAG="$GITHUB_REF_NAME"
+            SECTION="$VERSION"
+            DMG=dist/Jiji_darwin_aarch64.dmg
+            ARCHIVE=dist/Jiji_darwin_aarch64.app.tar.gz
+            MANIFEST=dist/latest.json
+          else
+            test "$GITHUB_REF" = refs/heads/main || { echo "Alphas are built from main."; exit 1; }
+            COUNT="$(git rev-list --count "app-v$VERSION..HEAD")"
+            test "$COUNT" -gt 0 || { echo "main is app-v$VERSION: nothing new to build."; exit 1; }
+            IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+            VERSION="$MAJOR.$MINOR.$((PATCH + 1))-alpha.$COUNT"
+            # The crates, the Info.plist and the jiji command all take it
+            # from here; main keeps its own version.
+            sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+            TAG=alpha
+            SECTION=Unreleased
+            DMG=dist/Jiji_alpha_darwin_aarch64.dmg
+            ARCHIVE="dist/Jiji_${VERSION}_darwin_aarch64.app.tar.gz"
+            MANIFEST=dist/alpha.json
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "TAG=$TAG"
+            echo "SECTION=$SECTION"
+            echo "DMG=$DMG"
+            echo "ARCHIVE=$ARCHIVE"
+            echo "MANIFEST=$MANIFEST"
+          } >> "$GITHUB_ENV"
           mkdir -p dist
 
       - name: release notes from the changelog
         run: |
-          awk -v heading="## $VERSION" '
+          awk -v heading="## $SECTION" '
             index($0, heading) == 1 { found = 1; next }
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md > "$NOTES"
-          # A tag without its own changelog section is a release mistake.
-          test -s "$NOTES"
-          {
-            echo
-            echo "Download the DMG below: for Apple Silicon Macs, signed and notarized. Existing installs update in place."
-          } >> "$NOTES"
+          if [ "$TAG" = alpha ]; then
+            {
+              echo
+              echo "An alpha, built from main at $GITHUB_SHA. A copy gets alphas when Settings → App updates is on Alpha."
+            } >> "$NOTES"
+          else
+            # A tag without its own changelog section is a release mistake.
+            test -s "$NOTES"
+            {
+              echo
+              echo "Download the DMG below: for Apple Silicon Macs, signed and notarized. Existing installs update in place."
+            } >> "$NOTES"
+          fi
 
       # Apple refuses notarization while the developer account has an
       # agreement to accept or a lapsed membership. Asking for the
@@ -94,6 +146,14 @@ jobs:
 
       - name: build and sign Jiji.app
         run: JIJI_TARGET=aarch64-apple-darwin scripts/bundle.sh
+
+      # The manifest offers the build as this version: a build that named
+      # another would be offered to itself again and again.
+      - name: check the app names its version
+        run: |
+          NAMED="$("$APP/Contents/MacOS/jiji-desktop" --version)"
+          echo "$NAMED"
+          test "$NAMED" = "jiji $VERSION"
 
       # Apple Silicon and nothing else: the download stays small, and a
       # build for another architecture would be its own file. The system
@@ -169,18 +229,45 @@ jobs:
             --rawfile notes "$NOTES" \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg signature "$(cat "$ARCHIVE.sig")" \
-            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$(basename "$ARCHIVE")" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$ARCHIVE")" \
             '{ version: $version, notes: $notes, pub_date: $pub_date,
                platforms: { "darwin-aarch64": { signature: $signature, url: $url } } }' \
-            > dist/latest.json
+            > "$MANIFEST"
 
       # A draft: installed copies and the download link keep getting the
       # previous release until someone has opened this build and published
       # it (RELEASING.md).
       - name: draft the release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
             --title "Jiji v$VERSION" --notes-file "$NOTES" \
-            "$DMG" "$ARCHIVE" "$ARCHIVE.sig" dist/latest.json
+            "$DMG" "$ARCHIVE" "$ARCHIVE.sig" "$MANIFEST"
+
+      # An alpha goes out at once, into the one Alpha release: a
+      # pre-release, made once on its first run, whose tag never moves.
+      # The archive goes up before the manifest that names it, and the
+      # archives no manifest names any more go last. The manifest carries
+      # the archive's signature, so no .sig file goes up.
+      - name: publish the alpha
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view alpha > /dev/null 2>&1 ||
+            gh release create alpha --prerelease --target "$GITHUB_SHA" \
+              --title "Jiji $VERSION" --notes-file "$NOTES"
+          OLD="$(gh release view alpha --json assets --jq '.assets[].name')"
+          gh release upload alpha "$ARCHIVE" --clobber
+          gh release upload alpha "$MANIFEST" "$DMG" --clobber
+          gh release edit alpha --prerelease --title "Jiji $VERSION" --notes-file "$NOTES"
+          for NAME in $OLD; do
+            case "$NAME" in
+              *.app.tar.gz)
+                test "$NAME" = "$(basename "$ARCHIVE")" ||
+                  gh release delete-asset alpha "$NAME" --yes
+                ;;
+            esac
+          done

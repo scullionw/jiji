@@ -156,20 +156,28 @@ impl CliUi {
     }
 }
 
-/// App updates: the downloaded one waiting for a restart, if any.
+/// The preference that puts this copy on the alpha channel.
+const ALPHA_CHANNEL: &str = "updates.alpha";
+
+/// App updates: which builds this copy takes, and the downloaded one
+/// waiting for a restart, if any.
 pub struct UpdateUi {
     pub version: Option<String>,
     pub installing: bool,
+    /// On the alpha channel: alphas as well as releases, whichever is
+    /// newer (Settings → App updates).
+    pub alpha: bool,
     staged: Option<Staged>,
     checking: bool,
     feed: Arc<dyn Updates>,
 }
 
-impl Default for UpdateUi {
-    fn default() -> Self {
+impl UpdateUi {
+    pub fn new(store: &Store) -> Self {
         Self {
             version: None,
             installing: false,
+            alpha: store.flag(ALPHA_CHANNEL),
             staged: None,
             checking: false,
             feed: Arc::new(update::ReleaseFeed),
@@ -533,15 +541,36 @@ impl AppModel {
         .detach();
     }
 
+    /// Settings' App updates choice. A switch starts over on the new
+    /// channel: what the other one downloaded is dropped, and the new one
+    /// is checked right away. Nothing goes back a version, so a copy on an
+    /// alpha that switches to Stable stays on it until a release is newer.
+    pub fn set_update_alpha(&mut self, alpha: bool, cx: &mut Context<Self>) {
+        if self.update.alpha == alpha {
+            return;
+        }
+        self.update.alpha = alpha;
+        self.store.set_pref(ALPHA_CHANNEL, &alpha);
+        if let Some(staged) = self.update.staged.take() {
+            let _ = std::fs::remove_file(&staged.archive);
+            self.update.version = None;
+        }
+        if self.update.feed.supported() {
+            self.check_update_quietly(cx).detach();
+        }
+        cx.notify();
+    }
+
     fn check_update_quietly(&mut self, cx: &mut Context<Self>) -> Task<()> {
         if self.update.staged.is_some() || self.update.checking {
             return Task::ready(());
         }
         self.update.checking = true;
+        let alpha = self.update.alpha;
         let dir = self.store.dir().to_path_buf();
         let feed = self.update.feed.clone();
         let staged = cx.background_spawn(async move {
-            match feed.check() {
+            match feed.check(alpha) {
                 Ok(Some(found)) => feed.download(&found, &dir).map(Some),
                 Ok(None) => Ok(None),
                 Err(err) => Err(err),
@@ -551,6 +580,15 @@ impl AppModel {
             let result = staged.await;
             let _ = this.update(cx, |this, cx| {
                 this.update.checking = false;
+                // The channel changed while this ran: what it found is the
+                // other channel's, so the new one is checked instead.
+                if this.update.alpha != alpha {
+                    if let Ok(Some(staged)) = &result {
+                        let _ = std::fs::remove_file(&staged.archive);
+                    }
+                    this.check_update_quietly(cx).detach();
+                    return;
+                }
                 match result {
                     Ok(Some(staged)) => {
                         this.update.version = Some(staged.version.clone());
@@ -651,9 +689,10 @@ impl AppModel {
         }
         let dir = self.store.dir().to_path_buf();
         let feed = self.update.feed.clone();
+        let alpha = self.update.alpha;
         let checked = cx.background_spawn({
             let feed = feed.clone();
-            async move { feed.check() }
+            async move { feed.check(alpha) }
         });
         cx.spawn(async move |this, cx| {
             let found = match checked.await {
@@ -871,8 +910,9 @@ mod tests {
             true
         }
 
-        fn check(&self) -> Result<Option<Available>, String> {
-            self.asked.lock().unwrap().push("check");
+        fn check(&self, alpha: bool) -> Result<Option<Available>, String> {
+            let asked = if alpha { "check alpha" } else { "check" };
+            self.asked.lock().unwrap().push(asked);
             Ok(self.offer.map(|version| Available {
                 version: version.into(),
                 url: String::new(),
@@ -940,6 +980,37 @@ mod tests {
         model.update(cx, |model, cx| model.restart_to_update(cx));
         cx.run_until_parked();
         assert_eq!(*feed.asked.lock().unwrap(), ["check"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A switch of channel starts over on the new one: a check still
+    /// running for the old channel keeps nothing it finds, and what the
+    /// old channel downloaded is dropped.
+    #[gpui::test]
+    fn a_switch_of_channel_starts_over_on_the_new_one(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("update-channel");
+        let model = crate::testing::install(&dir, cx);
+        let feed = Arc::new(Feed {
+            offer: Some("9.9.9"),
+            asked: Mutex::new(Vec::new()),
+        });
+        // Alpha, chosen while Stable's check runs.
+        model.update(cx, |model, cx| {
+            model.update.feed = feed.clone();
+            model.check_update_quietly(cx).detach();
+            model.set_update_alpha(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *feed.asked.lock().unwrap(),
+            ["check", "download", "check alpha", "download"]
+        );
+        model.read_with(cx, |model, _| assert!(model.store.flag(ALPHA_CHANNEL)));
+
+        // Back on Stable, the alpha's download goes and Stable is asked.
+        model.update(cx, |model, cx| model.set_update_alpha(false, cx));
+        cx.run_until_parked();
+        assert_eq!(feed.asked.lock().unwrap()[4..], ["check", "download"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

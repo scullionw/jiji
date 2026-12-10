@@ -8,6 +8,10 @@
   `jj undo` in a terminal, ⌘Z goes one operation further back, and
   `jj redo` redoes what ⌘Z undid. In a text field the keys still undo and
   redo typing.
+- Settings has App updates: Stable, or Alpha for builds of main between
+  releases. A copy on Alpha takes the newer of the latest alpha and the
+  latest release. Switched back to Stable, it keeps its alpha until the
+  next release.
 
 ## 0.7.0 - 2026-12-10
 

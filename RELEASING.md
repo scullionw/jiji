@@ -56,6 +56,30 @@ It publishes, tags and changes nothing; the build is the only thing it writes, a
 
 One thing it cannot see is whether Apple will notarize: the key for that lives only in the repository's secrets. `gh workflow run notary-check && gh run watch` asks Apple in a few seconds. A refusal with `HTTP status code: 403. A required agreement is missing or has expired` means the Apple Developer account has an agreement to accept, or its membership has lapsed: the Account Holder signs in at [developer.apple.com/account](https://developer.apple.com/account) and clears it. The release workflow asks the same question before it builds; if it stopped there, re-run it once the account is in order (`gh run rerun <run id>`). The tag stays where it is.
 
+## Alpha builds
+
+An alpha is `main` as GitHub has it, built, signed and notarized as a release is, and out at once, with no draft. Copies get alphas when Settings → App updates is on Alpha, and take a release too when it is newer than their alpha. Nothing goes back a version: a copy switched back to Stable stays on its alpha until the next release.
+
+```bash
+git push origin main
+just alpha        # gh workflow run release-macos.yml --ref main
+gh run watch
+```
+
+The run builds the next patch's pre-release, numbered by the commits since the release `main` names: with `main` at 0.7.0, twelve commits past `app-v0.7.0` build `0.7.1-alpha.12`. It writes that version into its own checkout only. It stops when `main` is that release itself, and when the version `main` names has no tag yet: cut alphas once a release is tagged and published, which is when `main` is pushed anyway.
+
+Every alpha replaces the files of one release, tagged `alpha` and always a pre-release. The first run makes it, and its tag never moves.
+
+| Asset | |
+|---|---|
+| `alpha.json` | The alpha feed, in `latest.json`'s form, read by copies on Alpha. |
+| `Jiji_<version>_darwin_aarch64.app.tar.gz` | The update archive it names. The run deletes the older ones. |
+| `Jiji_alpha_darwin_aarch64.dmg` | The current alpha as a download: `https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_darwin_aarch64.dmg`. |
+
+GitHub never makes a pre-release the latest release, and no alpha file has a release file's name, so copies on Stable and the download link never see an alpha. Keep the Alpha release a pre-release, and keep the repository's immutable releases off: each alpha replaces the release's files.
+
+To pull a bad alpha, delete its manifest (`gh release delete-asset alpha alpha.json --yes`): copies stop finding it, and the next alpha puts one back. A copy that already took it comes back through the latest release's DMG.
+
 ## Secrets
 
 ```txt

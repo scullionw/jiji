@@ -14,6 +14,11 @@
 //! The manifest, the archive layout and the signature encoding are the
 //! Tauri updater's, which the first releases shipped with: installs from
 //! then read this same feed, so its format is fixed.
+//!
+//! A copy on the alpha channel (Settings → App updates) also reads the
+//! alpha feed, a manifest of the same form for builds of main between
+//! releases, and takes the newer of the two: the alphas, then the release
+//! once it is newer than they are.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -23,6 +28,12 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 const ENDPOINT: &str = "https://github.com/scullionw/jiji/releases/latest/download/latest.json";
+
+/// The alpha feed, on the one Alpha release. That release is a
+/// pre-release, which GitHub never makes the latest, and none of its
+/// files has a release file's name: a copy reading the stable feed never
+/// meets an alpha.
+const ALPHA_ENDPOINT: &str = "https://github.com/scullionw/jiji/releases/download/alpha/alpha.json";
 
 /// The release signing key (minisign, base64 of the key file's text).
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM2OEQ2QkI3QTIwNTQ0NkUKUldSdVJBV2l0MnVOTmtEeVgvVVFOdEhvM0JUWVdlNHpMd0V0Tm1uKzdhQXMrTE9UTGFGYndtelEK";
@@ -206,6 +217,11 @@ fn is_newer(candidate: &str, current: &str) -> Option<bool> {
     Some(Version::parse(candidate)? > Version::parse(current)?)
 }
 
+/// Whether `version` is a pre-release, as an alpha is.
+pub fn is_prerelease(version: &str) -> bool {
+    Version::parse(version).is_some_and(|version| !version.pre.is_empty())
+}
+
 fn client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent("jiji-updater")
@@ -214,17 +230,48 @@ fn client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|err| err.to_string())
 }
 
-/// Ask the release feed whether a newer version exists for this machine.
-pub fn check() -> Result<Option<Available>, String> {
-    let manifest: Manifest = client()?
-        .get(ENDPOINT)
+fn fetch(url: &str) -> Result<Manifest, String> {
+    client()?
+        .get(url)
         .header("accept", "application/json")
         .send()
         .and_then(|response| response.error_for_status())
         .map_err(|err| err.to_string())?
         .json()
-        .map_err(|err| err.to_string())?;
-    release_in(manifest, CURRENT_VERSION)
+        .map_err(|err| err.to_string())
+}
+
+/// Ask the release feed whether a newer version exists for this machine,
+/// and on the alpha channel the alpha feed as well.
+pub fn check(alpha: bool) -> Result<Option<Available>, String> {
+    let offer = |url: &str| fetch(url).and_then(|manifest| release_in(manifest, CURRENT_VERSION));
+    let stable = offer(ENDPOINT);
+    if alpha {
+        newer(stable, offer(ALPHA_ENDPOINT))
+    } else {
+        stable
+    }
+}
+
+/// The newer of what two feeds offer. A feed that failed is reported only
+/// when the other offers nothing, so a broken feed never reads as being up
+/// to date.
+fn newer(
+    one: Result<Option<Available>, String>,
+    other: Result<Option<Available>, String>,
+) -> Result<Option<Available>, String> {
+    match (one, other) {
+        (Ok(Some(one)), Ok(Some(other))) => Ok(Some(
+            if is_newer(&other.version, &one.version) == Some(true) {
+                other
+            } else {
+                one
+            },
+        )),
+        (Ok(Some(found)), _) | (_, Ok(Some(found))) => Ok(Some(found)),
+        (Err(err), _) | (_, Err(err)) => Err(err),
+        (Ok(None), Ok(None)) => Ok(None),
+    }
 }
 
 /// What a manifest offers a build at `current`. A feed naming something
@@ -289,7 +336,8 @@ pub fn download(update: &Available, cache_dir: &Path) -> Result<Staged, String> 
 pub trait Updates: Send + Sync {
     /// Whether this build replaces itself at all (see [`supported`]).
     fn supported(&self) -> bool;
-    fn check(&self) -> Result<Option<Available>, String>;
+    /// What is newer than this build; with `alpha`, the alphas too.
+    fn check(&self, alpha: bool) -> Result<Option<Available>, String>;
     fn download(&self, update: &Available, cache_dir: &Path) -> Result<Staged, String>;
     fn install_and_relaunch(&self, staged: &Staged) -> Result<(), InstallError>;
 }
@@ -302,8 +350,8 @@ impl Updates for ReleaseFeed {
         supported()
     }
 
-    fn check(&self) -> Result<Option<Available>, String> {
-        check()
+    fn check(&self, alpha: bool) -> Result<Option<Available>, String> {
+        check(alpha)
     }
 
     fn download(&self, update: &Available, cache_dir: &Path) -> Result<Staged, String> {
@@ -529,6 +577,36 @@ mod tests {
         assert_eq!(release_in(manifest("0.5.0+build.2"), "0.5.0"), Ok(None));
         let broken = release_in(manifest("0.5.0.1"), "0.5.0").unwrap_err();
         assert!(broken.contains("0.5.0.1"), "{broken}");
+    }
+
+    /// The alpha channel reads two feeds and takes the newer offer; a feed
+    /// that failed counts only when the other offers nothing.
+    #[test]
+    fn the_alpha_channel_takes_the_newer_of_two_feeds() {
+        let offer = |version: &str| {
+            Ok(Some(Available {
+                version: version.into(),
+                url: String::new(),
+                signature: String::new(),
+            }))
+        };
+        let failed = || Err::<Option<Available>, _>("the feed did not answer".to_owned());
+        let offered = |result: Result<Option<Available>, String>| {
+            result.map(|found| found.map(|found| found.version))
+        };
+        let alpha = || offer("0.7.1-alpha.12");
+        let picked = |version: &str| Ok(Some(version.to_owned()));
+        assert_eq!(
+            offered(newer(offer("0.7.0"), alpha())),
+            picked("0.7.1-alpha.12")
+        );
+        assert_eq!(offered(newer(offer("0.7.1"), alpha())), picked("0.7.1"));
+        assert_eq!(offered(newer(failed(), alpha())), picked("0.7.1-alpha.12"));
+        assert_eq!(
+            offered(newer(Ok(None), failed())),
+            Err("the feed did not answer".to_owned())
+        );
+        assert_eq!(offered(newer(Ok(None), Ok(None))), Ok(None));
     }
 
     /// Releases are built for one architecture. A copy on another finds

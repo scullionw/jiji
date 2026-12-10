@@ -708,8 +708,8 @@ impl Shell {
 
     /// Everything the app remembers per device, in one panel: how it looks,
     /// what its menus launch, how often it checks upstream, whether a
-    /// publish links new stacks as GitHub stacks, the `jiji` command, and
-    /// the licence.
+    /// publish links new stacks as GitHub stacks, the `jiji` command, which
+    /// builds it updates to, and the licence.
     fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let open = self.settings_menu.is_open();
@@ -754,6 +754,7 @@ impl Shell {
         let link_new_stacks = model.link_new_stacks();
         let cli = model.cli.status.clone();
         let installing = model.cli.installing;
+        let update_alpha = model.update.alpha;
         let (registered, plan, display_key) = (
             model.license.registered,
             model.license.plan.clone(),
@@ -965,12 +966,40 @@ impl Shell {
                 );
             }
         }
+        // Which builds this copy takes. Back on Stable, a copy on an alpha
+        // keeps it until the next release: nothing goes back a version.
+        let app = self.app.clone();
+        let running_alpha =
+            crate::host::update::is_prerelease(crate::host::update::CURRENT_VERSION);
+        let channel_note = if running_alpha && !update_alpha {
+            "This copy is an alpha. On Stable it stays on this build until the next stable release."
+        } else {
+            "Alpha builds come straight from main: new features first, and sometimes new bugs."
+        };
+        machine = machine
+            .child(menu_label("App updates", cx))
+            .child(div().px(px(8.)).pb(px(6.)).child(segmented(
+                "update-channel",
+                "App updates",
+                vec![Segment::text(false, "Stable"), Segment::text(true, "Alpha")],
+                &update_alpha,
+                cx,
+                move |alpha, _, cx| {
+                    let alpha = *alpha;
+                    app.update(cx, |m, cx| m.set_update_alpha(alpha, cx));
+                },
+            )))
+            .child(note(channel_note.into()));
         panel = panel.child(machine);
 
-        // The footer: who this copy belongs to, and which build it is.
+        // The footer: who this copy belongs to, and which build it is. An
+        // alpha's longer version takes a line of its own when the licence
+        // leaves it no room.
         let mut footer = h_flex()
+            .flex_wrap()
             .gap(px(6.))
-            .h(px(34.))
+            .min_h(px(34.))
+            .py(px(8.))
             .px(px(12.))
             .border_t_1()
             .border_color(t.border2)
@@ -1007,8 +1036,8 @@ impl Shell {
                         })),
                 );
         }
-        footer = footer.child(div().flex_1()).child(
-            h_flex().gap(px(4.)).child("Jiji").child(
+        footer = footer.child(
+            h_flex().ml_auto().gap(px(4.)).child("Jiji").child(
                 div()
                     .font_family(t.mono.clone())
                     .child(crate::host::update::CURRENT_VERSION),

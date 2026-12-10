@@ -185,7 +185,8 @@ One look, stated once so new surfaces keep it. The tokens are in
   palette and history search open out of it, their search line where the
   field was. Beside it, trunk's state and the fetch age read quietly, and
   one Settings control holds appearance, integrations, whether a publish
-  links new stacks as GitHub stacks, and the licence.
+  links new stacks as GitHub stacks, which builds the app updates to, and
+  the licence.
   An unregistered copy adds a single Register control. Nothing else.
 - **Hue is identity.** Every color names something: a line (lanes), a
   section (`Section::hue`, its rail tile and page mark), a repository or
