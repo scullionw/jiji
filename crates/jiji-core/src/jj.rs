@@ -12772,6 +12772,53 @@ mod tests {
     }
 
     #[test]
+    fn conditional_user_config_applies_only_where_it_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        build_test_repo(other.path());
+        // A scope names the repo's folder canonically, as the CLI matches it
+        // (a macOS tempdir is behind the /var symlink); a second file's own
+        // `--when` names a folder that holds neither repo.
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("config.toml");
+        let elsewhere_path = config_dir.path().join("elsewhere.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "user.name = \"Config User\"\nuser.email = \"config@example.com\"\n\
+                 [[--scope]]\n--when.repositories = [{:?}]\nuser.email = \"scoped@example.com\"\n",
+                dir.path().canonicalize().unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &elsewhere_path,
+            "--when.repositories = [\"/elsewhere\"]\nuser.email = \"elsewhere@example.com\"\n",
+        )
+        .unwrap();
+        let backend =
+            JjBackend::with_user_config(UserConfigSource::Paths(vec![config_path, elsewhere_path]));
+
+        // The committer of the working copy a mutation rewrites.
+        let committer_email = |root: &Path| {
+            let snapshot = backend.open(root).unwrap();
+            backend
+                .describe(root, &snapshot.working_copy, "wip: work")
+                .unwrap();
+            let (_, repo) = backend.load_repo_at_head(root).unwrap();
+            let wc_id = repo
+                .view()
+                .get_wc_commit_id(WorkspaceName::DEFAULT)
+                .unwrap();
+            let commit = repo.store().get_commit(wc_id).unwrap();
+            commit.committer().email.clone()
+        };
+        assert_eq!(committer_email(dir.path()), "scoped@example.com");
+        assert_eq!(committer_email(other.path()), "config@example.com");
+    }
+
+    #[test]
     fn broken_immutable_heads_alias_is_a_hard_error() {
         let dir = tempfile::tempdir().unwrap();
         build_test_repo(dir.path());

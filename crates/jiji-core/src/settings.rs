@@ -10,9 +10,10 @@
 //! config does not load cannot run `jj` either, and silently falling back to
 //! defaults would make Jiji disagree with the CLI about what is immutable.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
+use jj_lib::config::{ConfigLayer, ConfigResolutionContext, ConfigSource, StackedConfig};
 use jj_lib::revset::RevsetAliasesMap;
 use jj_lib::settings::UserSettings;
 use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkspaceLoaderFactory as _};
@@ -113,9 +114,13 @@ pub(crate) fn load_settings(
     let mut config = user_level_config(user_config)?;
 
     // `.jj/repo` may live outside the workspace (non-default workspaces);
-    // the loader resolves it without needing settings first.
+    // the loader resolves it without needing settings first. A canonical
+    // root gives canonical paths, which `--when` matches by prefix.
+    let workspace_root = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_owned());
     let loader = DefaultWorkspaceLoaderFactory
-        .create(workspace_root)
+        .create(&workspace_root)
         .map_err(|err| BackendError::OpenFailed(err.to_string()))?;
     let scope_roots = scoped_config_roots(user_config);
     if let Some(path) = scoped_config_path(
@@ -139,7 +144,11 @@ pub(crate) fn load_settings(
             .map_err(config_err)?;
     }
 
-    UserSettings::from_config(config).map_err(config_err)
+    resolved_settings(
+        &config,
+        Some(loader.repo_path()),
+        Some(loader.workspace_root()),
+    )
 }
 
 /// Settings for creating a repo that does not exist yet: defaults and user
@@ -147,7 +156,33 @@ pub(crate) fn load_settings(
 pub(crate) fn load_user_settings(
     user_config: &UserConfigSource,
 ) -> Result<UserSettings, BackendError> {
-    UserSettings::from_config(user_level_config(user_config)?).map_err(config_err)
+    resolved_settings(&user_level_config(user_config)?, None, None)
+}
+
+/// Applies `[[--scope]]` tables and file-level `--when` conditions as the jj
+/// CLI does, then builds the settings. Jiji runs no jj subcommand, so a scope
+/// conditioned on commands does not apply.
+fn resolved_settings(
+    config: &StackedConfig,
+    repo_path: Option<&Path>,
+    workspace_path: Option<&Path>,
+) -> Result<UserSettings, BackendError> {
+    // Canonical like the workspace paths: `~` in `--when` expands to it.
+    let home_dir = std::env::home_dir().map(|home| home.canonicalize().unwrap_or(home));
+    let hostname = whoami::fallible::hostname().unwrap_or_default();
+    let environment: HashMap<String, String> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    let context = ConfigResolutionContext {
+        home_dir: home_dir.as_deref(),
+        repo_path,
+        workspace_path,
+        command: None,
+        hostname: &hostname,
+        environment: &environment,
+    };
+    let config = jj_lib::config::resolve(config, &context).map_err(config_err)?;
+    UserSettings::from_config(config).map_err(config_err)
 }
 
 fn user_level_config(user_config: &UserConfigSource) -> Result<StackedConfig, BackendError> {

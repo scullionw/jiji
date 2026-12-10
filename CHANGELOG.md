@@ -50,6 +50,11 @@
   step of the round, the merge rules and the notes sit under the line,
   unfolded. The stack list shows a block per pull request in its state's
   color.
+- Jiji now applies jj's conditional config (`[[--scope]]` tables and config
+  files with `--when`) as the jj CLI does. A per-folder identity or signing
+  key applies to the changes Jiji writes, and a conditional file no longer
+  applies everywhere. Jiji opened from Finder or the Dock does not see
+  variables set in a shell startup file, such as `JJ_CONFIG`.
 
 ## 0.6.0 - 2026-11-28
 
