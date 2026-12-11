@@ -3382,6 +3382,169 @@ impl RepoBackend for JjBackend {
             }
         }
     }
+
+    fn add_workspace(
+        &self,
+        path: &Path,
+        name: &str,
+        destination: &Path,
+        revision: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        if name.is_empty() {
+            return Err(mutation_err("the new workspace needs a name"));
+        }
+        let new_name = WorkspaceName::new(name);
+        if repo.view().get_wc_commit_id(new_name).is_some() {
+            return Err(mutation_err(format!(
+                "there is already a workspace named \u{201c}{name}\u{201d}"
+            )));
+        }
+        // Resolved before anything is made, as the CLI does, so that a
+        // revset that fails leaves no half-made workspace behind.
+        let parents: Vec<Commit> = match revision {
+            Some(change_id) => vec![resolve_change_commit_for_mutation(&repo, change_id)?],
+            None => {
+                let refused = |err: String| {
+                    BackendError::RevsetInvalid(format!("revsets.workspace-add: {err}"))
+                };
+                let text = workspace
+                    .settings()
+                    .get_string("revsets.workspace-add")
+                    .map_err(|err| refused(err.to_string()))?;
+                let expr =
+                    resolve_revset_text(&workspace, repo.as_ref(), &text).map_err(refused)?;
+                let ids: Vec<CommitId> = all_revisions(expr, repo.as_ref())?;
+                if ids.is_empty() {
+                    return Err(refused("it names no revision".to_owned()));
+                }
+                ids.iter()
+                    .map(|id| repo.store().get_commit(id).map_err(snapshot_err))
+                    .collect::<Result<_, _>>()?
+            }
+        };
+        // Read only where Git shares the working copy, as in the CLI, and
+        // before the folder is made, so that a bad value leaves none.
+        let settings = workspace.settings();
+        let colocate = is_colocated(&workspace, repo.store())
+            && (settings.get_bool("git.colocate"))
+                .map_err(|err| BackendError::ConfigInvalid(format!("git.colocate: {err}")))?;
+        if !destination.exists() {
+            std::fs::create_dir(destination).map_err(|err| {
+                mutation_err(format!("could not make {}: {err}", destination.display()))
+            })?;
+        } else if !jj_lib::file_util::is_empty_dir(destination).map_err(mutation_err)? {
+            return Err(mutation_err(format!(
+                "{} exists and is not an empty folder",
+                destination.display()
+            )));
+        }
+        if colocate {
+            let options = git::GitSubprocessOptions::from_settings(settings).map_err(|err| {
+                BackendError::ConfigInvalid(format!("git.executable-path: {err}"))
+            })?;
+            git::create_worktree(repo.store(), options, destination).map_err(mutation_err)?;
+        }
+        // Records "add workspace", the first of the two operations.
+        let (mut new_workspace, new_repo) =
+            pollster::block_on(Workspace::init_workspace_with_existing_repo(
+                destination,
+                workspace.repo_path(),
+                &repo,
+                &*jj_lib::default_backend_factories::default_working_copy_factory(),
+                new_name.to_owned(),
+                Some(workspace.workspace_name()),
+            ))
+            .map_err(mutation_err)?;
+        // Keeps the Git worktree from tracking jj's own files.
+        if is_colocated(&new_workspace, new_repo.store()) {
+            std::fs::write(
+                new_workspace.workspace_root().join(".jj/.gitignore"),
+                "/*\n",
+            )
+            .map_err(|err| mutation_err(format!("could not write .jj/.gitignore: {err}")))?;
+        }
+        let sparse = workspace
+            .working_copy()
+            .sparse_patterns()
+            .map_err(mutation_err)?
+            .to_vec();
+        let mut locked = pollster::block_on(new_workspace.start_working_copy_mutation())
+            .map_err(mutation_err)?;
+        pollster::block_on(locked.locked_wc().set_sparse_patterns(sparse)).map_err(mutation_err)?;
+        let op_id = locked.locked_wc().old_operation_id().clone();
+        pollster::block_on(locked.finish(op_id)).map_err(mutation_err)?;
+
+        let mut tx = new_repo.start_transaction();
+        let tree =
+            pollster::block_on(merge_commit_trees(tx.repo(), &parents)).map_err(mutation_err)?;
+        let parent_ids = parents.iter().map(|parent| parent.id().clone()).collect();
+        let wc = pollster::block_on(tx.repo_mut().new_commit(parent_ids, tree).write())
+            .map_err(mutation_err)?;
+        pollster::block_on(tx.repo_mut().edit(new_name.to_owned(), &wc)).map_err(mutation_err)?;
+        let description = format!(
+            "create initial working-copy commit in workspace {}",
+            new_name.as_symbol()
+        );
+        let new_repo = finish_mutation_by(
+            &mut new_workspace,
+            &new_repo,
+            tx,
+            description,
+            workspace.workspace_name(),
+        )?;
+        let on: Vec<String> = parents
+            .iter()
+            .map(|p| display_id(new_repo.as_ref(), p))
+            .collect();
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary: format!("Created workspace {name} on {}", name_list(&on)),
+            target_change: Some(short_change_id(new_repo.as_ref(), &wc)),
+        })
+    }
+
+    fn forget_workspace(&self, path: &Path, name: &str) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        let ws_name = WorkspaceName::new(name);
+        if repo.view().get_wc_commit_id(ws_name).is_none() {
+            // The CLI only warns, and changes nothing.
+            return Ok(MutationOutcome {
+                operation_id: None,
+                summary: format!("There is no workspace named {name}"),
+                target_change: None,
+            });
+        }
+        let options = git::GitSubprocessOptions::from_settings(workspace.settings())
+            .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
+        // Looked up before it is forgotten, as the CLI does; a folder that
+        // is gone has no worktree to unlink.
+        let folder = repo
+            .loader()
+            .workspace_store()
+            .get_workspace_path(ws_name)
+            .ok()
+            .flatten()
+            .and_then(|folder| folder.canonicalize().ok());
+        let mut tx = repo.start_transaction();
+        pollster::block_on(tx.repo_mut().remove_workspace(ws_name)).map_err(mutation_err)?;
+        let description = format!("forget workspace {}", ws_name.as_symbol());
+        let new_repo = finish_mutation(&mut workspace, &repo, tx, description)?;
+        // After the operation, and only a warning when it fails, as in the
+        // CLI: the workspace is forgotten either way.
+        if let Some(folder) = folder {
+            if let Err(err) = git::unlink_worktree(new_repo.store(), options, &folder) {
+                tracing::warn!(%err, folder = %folder.display(), "could not unlink the Git worktree");
+            }
+        }
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary: format!("Forgot workspace {name}"),
+            target_change: None,
+        })
+    }
 }
 
 /// The commit description `update_stale_workspace` parks on a workspace
@@ -3834,6 +3997,7 @@ fn build_snapshot(
         });
     }
 
+    let workspace_store = repo.loader().workspace_store();
     let workspaces = view
         .wc_commit_ids()
         .iter()
@@ -3845,6 +4009,13 @@ fn build_snapshot(
             // `current_workspace_staleness`); theirs stays `false`.
             is_stale: name.as_str() == current_name && staleness != Staleness::Fresh,
             working_copy_node: change_ids.get(commit_id).cloned(),
+            // As `jj workspace list` reads it: a store it cannot read
+            // leaves the folder unknown rather than failing the list.
+            path: workspace_store
+                .get_workspace_path(name)
+                .ok()
+                .flatten()
+                .map(|path| path.display().to_string()),
         })
         .collect();
 
@@ -4479,8 +4650,22 @@ pub(crate) fn name_list(names: &[String]) -> String {
 fn finish_mutation(
     workspace: &mut Workspace,
     repo: &Arc<ReadonlyRepo>,
+    tx: Transaction,
+    op_description: String,
+) -> Result<Arc<ReadonlyRepo>, BackendError> {
+    let ws_name = workspace.workspace_name().to_owned();
+    finish_mutation_by(workspace, repo, tx, op_description, &ws_name)
+}
+
+/// `finish_mutation` with the operation attributed to the workspace `by`,
+/// which need not be the one whose working copy it updates: a workspace
+/// added from another is the other one's doing, as in the CLI.
+fn finish_mutation_by(
+    workspace: &mut Workspace,
+    repo: &Arc<ReadonlyRepo>,
     mut tx: Transaction,
     op_description: String,
+    by: &WorkspaceName,
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
     pollster::block_on(tx.repo_mut().rebase_descendants()).map_err(mutation_err)?;
 
@@ -4518,7 +4703,7 @@ fn finish_mutation(
 
     // Each operation names its workspace, as the CLI's do, so that undo and
     // redo in another workspace refuse it.
-    tx.set_workspace_name(&ws_name);
+    tx.set_workspace_name(by);
     let new_repo = pollster::block_on(tx.commit(op_description)).map_err(mutation_err)?;
 
     if wc_moved {
@@ -13308,6 +13493,111 @@ mod tests {
         );
         assert!(after.conflicts.iter().all(|c| c.kind != ConflictKind::StaleWorkspace));
         assert_workspace_fresh(dir.path());
+    }
+
+    /// Without a revision a new workspace starts where `revsets.workspace-add`
+    /// resolves: here on the local `main`, which Jiji's `trunk()` falls back
+    /// to where jj's falls back to `root()`. With one it starts on that
+    /// change. Both operations are the open workspace's, as the CLI's are,
+    /// and the folder opens as the new workspace.
+    #[test]
+    fn add_workspace_starts_where_revsets_workspace_add_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        build_test_repo(&root);
+        let backend = test_backend();
+        let before = backend.open(&root).unwrap();
+        assert_eq!(before.workspaces[0].path.as_deref(), root.to_str());
+        let id = |description| node_by_description(&before, description).id.clone();
+        let (trunk, feature) = (id("release: cut 1.0"), id("feat: first change"));
+        let parents_of = |target: Option<String>| {
+            let nodes = backend.open(&root).unwrap().nodes;
+            let node = nodes.into_iter().find(|n| Some(&n.id) == target.as_ref());
+            node.unwrap().parents
+        };
+
+        let agent = base.join("repo-agent");
+        let outcome = backend.add_workspace(&root, "agent", &agent, None).unwrap();
+        let after = backend.open(&root).unwrap();
+        let added = after.workspaces.iter().find(|w| w.name == "agent").unwrap();
+        assert_eq!(added.path.as_deref(), agent.to_str());
+        assert_eq!(added.working_copy_node, outcome.target_change);
+        assert_eq!(parents_of(outcome.target_change), [trunk]);
+        let created = "create initial working-copy commit in workspace agent";
+        assert_eq!(after.operations[0].description, created);
+        assert_eq!(after.operations[1].description, "add workspace 'agent'");
+        let (_, repo) = backend.load_repo_at_head(&root).unwrap();
+        let earlier = pollster::block_on(repo.operation().parents()).unwrap();
+        for op in [repo.operation(), &earlier[0]] {
+            assert_eq!(op.metadata().workspace_name.as_deref(), Some(DEFAULT));
+        }
+        let opened = backend.open(&agent).unwrap().workspaces;
+        assert!(opened.iter().any(|w| w.name == "agent" && w.is_current));
+        assert_workspace_fresh(&agent);
+
+        let review = base.join("repo-review");
+        let added = backend.add_workspace(&root, "review", &review, Some(&feature));
+        assert_eq!(parents_of(added.unwrap().target_change), [feature]);
+    }
+
+    /// jj's refusals, each before anything is made or recorded.
+    #[test]
+    fn add_workspace_refuses_a_taken_name_a_full_folder_and_no_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        build_test_repo(&root);
+        let backend = test_backend();
+        let (unmade, full) = (dir.path().join("unmade"), dir.path().join("full"));
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("notes.txt"), "mine\n").unwrap();
+        let refusal = |name: &str, folder: &Path| {
+            let refused = backend.add_workspace(&root, name, folder, None);
+            refused.unwrap_err().to_string()
+        };
+
+        assert!(refusal("default", &unmade).contains("already a workspace"));
+        assert!(refusal("full", &full).contains("not an empty folder"));
+        assert!(refusal("", &unmade).contains("needs a name"));
+        assert!(!unmade.exists());
+        assert_eq!(std::fs::read_dir(&full).unwrap().count(), 1);
+        let after = backend.open(&root).unwrap();
+        assert_eq!(after.operations[0].description, "set up test stack");
+        assert_eq!(after.workspaces.len(), 1);
+    }
+
+    /// In a colocated repository the new workspace is a Git worktree on the
+    /// commit it starts from, with jj's folder ignored. Forgetting it takes
+    /// it off the list and unlinks the worktree, and its files stay.
+    #[test]
+    fn colocated_add_makes_a_git_worktree_and_forget_unlinks_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let backend = test_backend();
+        build_colocated_repo(&root, &backend);
+        let agent = base.join("repo-agent");
+        let listed = || git(&root, &["worktree", "list"]).contains(agent.to_str().unwrap());
+        let file = || std::fs::read_to_string(agent.join("file.txt")).unwrap();
+
+        backend.add_workspace(&root, "agent", &agent, None).unwrap();
+        assert!(listed());
+        let main = git(&root, &["rev-parse", "main"]);
+        assert_eq!(git(&agent, &["rev-parse", "HEAD"]), main);
+        assert_eq!(git(&agent, &["status", "--porcelain"]), "");
+        assert_eq!(file(), "one\n");
+
+        let outcome = backend.forget_workspace(&root, "agent").unwrap();
+        assert_eq!(outcome.summary, "Forgot workspace agent");
+        let after = backend.open(&root).unwrap();
+        assert_eq!(after.operations[0].description, "forget workspace agent");
+        assert!(after.workspaces.iter().all(|w| w.name != "agent"));
+        assert!(!listed());
+        assert!(!agent.join(".git").exists());
+        assert_eq!(file(), "one\n");
     }
 
     #[test]

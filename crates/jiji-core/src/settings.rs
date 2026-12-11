@@ -63,6 +63,13 @@ latest(
 'immutable()' = '::(immutable_heads() | root())'
 'mutable()' = '~immutable()'
 
+# Where a new workspace starts and whether it gets a Git worktree, read by
+# `add_workspace` as `jj workspace add` reads them (revsets.toml, misc.toml).
+[revsets]
+workspace-add = 'heads(::@ & immutable())'
+[git]
+colocate = true
+
 # Working-copy snapshot defaults, mirroring the jj CLI's misc.toml (these are
 # CLI-owned settings; jj-lib ships no defaults for them). Mutations snapshot
 # the working copy first, exactly like every CLI command.

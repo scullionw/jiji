@@ -121,6 +121,15 @@ pub enum MockMutation {
     Duplicate { id: String },
     Revert { id: String },
     Absorb { id: String },
+    /// `parent` is the revision asked for; without one, trunk.
+    AddWorkspace {
+        name: String,
+        path: String,
+        parent: Option<String>,
+    },
+    ForgetWorkspace {
+        name: String,
+    },
 }
 
 impl MockMutation {
@@ -959,6 +968,20 @@ pub fn mutation_outcome(
                 id,
             ))
         }
+        MockMutation::AddWorkspace { name, parent, .. } => {
+            let parent = match parent {
+                Some(id) => find(id)?.id.clone(),
+                None => snapshot.trunk_target.clone().unwrap_or_default(),
+            };
+            Ok(recorded(
+                format!("Created workspace {name} on {parent}"),
+                &parent,
+            ))
+        }
+        MockMutation::ForgetWorkspace { name } => Ok(MutationOutcome {
+            target_change: None,
+            ..recorded(format!("Forgot workspace {name}"), "")
+        }),
     }
 }
 
@@ -2097,6 +2120,27 @@ pub fn apply_mutation(
                 vec![],
             );
         }
+        MockMutation::AddWorkspace { name, path, parent } => {
+            // A mock approximation: no change is made for its working
+            // copy, which sits on the parent itself.
+            snapshot.workspaces.push(WorkspaceSummary {
+                name: name.clone(),
+                is_default: false,
+                is_current: false,
+                is_stale: false,
+                working_copy_node: parent.clone().or_else(|| snapshot.trunk_target.clone()),
+                path: Some(path.clone()),
+            });
+            let description = format!("create initial working-copy commit in workspace {name}");
+            push_op(snapshot, index, description, vec![]);
+        }
+        MockMutation::ForgetWorkspace { name } => {
+            snapshot.workspaces.retain(|w| w.name != *name);
+            snapshot
+                .conflicts
+                .retain(|c| c.workspace.as_ref() != Some(name));
+            push_op(snapshot, index, format!("forget workspace {name}"), vec![]);
+        }
     }
 }
 
@@ -2223,6 +2267,10 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
             format!("revert commit {}", commit_of(id))
         }
         MockMutation::Absorb { .. } => "absorb changes into 1 commits".to_owned(),
+        MockMutation::AddWorkspace { name, .. } => {
+            format!("create initial working-copy commit in workspace {name}")
+        }
+        MockMutation::ForgetWorkspace { name } => format!("forget workspace {name}"),
     }
 }
 
@@ -2883,6 +2931,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
                 is_current: true,
                 is_stale: false,
                 working_copy_node: Some("ktpqsmxw".into()),
+                path: Some(repo_path.display().to_string()),
             },
             // A sibling workspace parked on the conflict-inbox head went
             // stale when the rebase moved the repo underneath it. Its card
@@ -2894,6 +2943,8 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
                 is_current: false,
                 is_stale: true,
                 working_copy_node: Some("qvlxnsry".into()),
+                // Beside the repository's folder, where Jiji puts a new one.
+                path: Some(format!("{}-review", repo_path.display())),
             },
         ],
         workstreams,

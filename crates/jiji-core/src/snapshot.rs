@@ -164,6 +164,10 @@ pub struct WorkspaceSummary {
     pub is_current: bool,
     pub is_stale: bool,
     pub working_copy_node: Option<String>,
+    /// The folder jj's workspace store records for the workspace, whether
+    /// or not it is still there. `None` when jj has no record, as for a
+    /// workspace made before jj 0.38.
+    pub path: Option<String>,
 }
 
 /// One mutable line of work: an ordered chain of dependent changes,

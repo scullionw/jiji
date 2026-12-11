@@ -312,6 +312,7 @@ mod tests {
             is_current: current,
             is_stale: true,
             working_copy_node: None,
+            path: None,
         };
         let stale = |name: Option<&str>| ConflictItem {
             workspace: name.map(str::to_owned),

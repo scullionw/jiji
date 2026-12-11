@@ -1000,6 +1000,37 @@ pub trait RepoBackend: Send + Sync {
     /// operation — jj's model too — so the outcome carries an operation id
     /// only on the recovery-commit path.
     fn update_stale_workspace(&self, path: &Path) -> Result<MutationOutcome, BackendError>;
+
+    /// Add a workspace called `name` in the folder `destination`, as `jj
+    /// workspace add --name <name> <destination>` does by default: its
+    /// working copy is a new change on `revision` (`-r`), or else on what
+    /// `revsets.workspace-add` names from the open workspace (jj's default,
+    /// `heads(::@ & immutable())`). One departure: Jiji's default `trunk()`
+    /// falls back to a local main, master or trunk bookmark where jj's
+    /// falls back to `root()`, so in a repository whose trunk is only a
+    /// local bookmark the working copy starts on that bookmark, where `jj
+    /// workspace add` starts on `root()`. The folder is made, or has to be
+    /// empty. It becomes a Git worktree when the open workspace shares its
+    /// working copy with Git and `git.colocate` is on, and it takes the
+    /// open workspace's sparse patterns. Both operations jj records are
+    /// the open workspace's. Refuses an empty name, a name taken, and a
+    /// folder with anything in it, before anything is made. The outcome's
+    /// target is the new working copy; the folder, as jj recorded it, is
+    /// the new workspace's `WorkspaceSummary::path` in the next snapshot.
+    fn add_workspace(
+        &self,
+        path: &Path,
+        name: &str,
+        destination: &Path,
+        revision: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError>;
+
+    /// Forget the workspace called `name`, as `jj workspace forget <name>`
+    /// does: the repository stops tracking its working copy, which is
+    /// abandoned if jj would discard it, and its folder's Git worktree is
+    /// unlinked. The folder and its files stay. A name the repository does
+    /// not have records nothing.
+    fn forget_workspace(&self, path: &Path, name: &str) -> Result<MutationOutcome, BackendError>;
 }
 
 /// Deterministic mock backend, kept for UI development against stable data
@@ -1898,6 +1929,30 @@ impl RepoBackend for MockBackend {
             summary: "The workspace is not stale".to_owned(),
             target_change: None,
         })
+    }
+
+    fn add_workspace(
+        &self,
+        path: &Path,
+        name: &str,
+        destination: &Path,
+        revision: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let mutation = crate::mock::MockMutation::AddWorkspace {
+            name: name.to_owned(),
+            path: destination.display().to_string(),
+            parent: revision.map(str::to_owned),
+        };
+        let outcome = self.mutate(path, mutation)?;
+        // The folder jj would have made, so that a tab can open it.
+        std::fs::create_dir_all(destination.join(".jj"))
+            .map_err(|err| BackendError::MutationFailed(err.to_string()))?;
+        Ok(outcome)
+    }
+
+    fn forget_workspace(&self, path: &Path, name: &str) -> Result<MutationOutcome, BackendError> {
+        let name = name.to_owned();
+        self.mutate(path, crate::mock::MockMutation::ForgetWorkspace { name })
     }
 }
 
