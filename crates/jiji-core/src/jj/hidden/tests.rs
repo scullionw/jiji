@@ -13,11 +13,13 @@ impl TestRepo {
 
     fn with_colocation(colocated: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let settings = UserSettings::from_config(StackedConfig::with_defaults()).unwrap();
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None).unwrap();
+        let (path, name, hash) = (dir.path(), WorkspaceName::DEFAULT, gix::hash::Kind::Sha1);
         if colocated {
-            pollster::block_on(Workspace::init_colocated_git(&settings, dir.path(), gix::hash::Kind::Sha1)).unwrap();
+            pollster::block_on(Workspace::init_colocated_git(&settings, path, name, hash)).unwrap();
         } else {
-            pollster::block_on(Workspace::init_internal_git(&settings, dir.path(), gix::hash::Kind::Sha1)).unwrap();
+            pollster::block_on(Workspace::init_internal_git(&settings, path, name, hash)).unwrap();
         }
         fs::write(
             dir.path().join(".jj/repo/config.toml"),
@@ -232,10 +234,9 @@ fn repeating_hide_removes_retention_refs_recreated_by_jj_gc() {
     let id = t.change("idea", "secret proposal");
     t.backend.hide(t.path(), &id, false, false).unwrap();
     let (_, repo) = t.backend.load_repo_at_head(t.path()).unwrap();
-    repo.store()
-        .backend()
-        .gc(repo.index(), std::time::SystemTime::now())
-        .unwrap();
+    let heads: Vec<_> = repo.index().all_heads_for_gc().unwrap().collect();
+    let backend = repo.store().backend();
+    pollster::block_on(backend.gc(&heads, std::time::SystemTime::now())).unwrap();
     assert!(t
         .git(&["log", "--all", "--format=%s"])
         .contains("secret proposal"));
@@ -300,6 +301,7 @@ fn workspaces_share_the_archive_but_cannot_hide_work_used_by_a_peer() {
         &repo,
         &LocalWorkingCopyFactory {},
         WorkspaceName::new("peer").to_owned(),
+        None,
     ))
     .unwrap();
     t.backend.edit_change(peer.path(), &id).unwrap();

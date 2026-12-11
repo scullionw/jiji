@@ -196,7 +196,7 @@ impl JjBackend {
         let mut bookmarks = Vec::new();
         for (name, target) in repo.view().local_bookmarks() {
             if target
-                .added_ids()
+                .present_adds()
                 .any(|id| selected_ids.contains(&id.hex()))
             {
                 let Some(id) = target.as_normal() else {
@@ -216,7 +216,7 @@ impl JjBackend {
             if symbol.remote != REMOTE_NAME_FOR_LOCAL_GIT_REPO
                 && reference
                     .target
-                    .added_ids()
+                    .present_adds()
                     .any(|id| affected_ids.contains(&id.hex()))
             {
                 return Err(failed(format!("remote bookmark {symbol} exposes this work; only unpublished work can be hidden")));

@@ -56,8 +56,8 @@ background and waits for you to click "Restart to update".
 - Supported on the current macOS release and the one before it. Older
   systems back to macOS 12 can open it, untested.
 - `git` must be on your `PATH` for fetch and push, as with `jj` itself.
-- The `jj` CLI is optional. Jiji embeds jj-lib 0.45, so repositories and
-  config stay compatible with `jj` 0.45.
+- The `jj` CLI is optional. Jiji embeds jj-lib 0.48, so repositories and
+  config stay compatible with `jj` 0.48.
 
 ### Command line
 

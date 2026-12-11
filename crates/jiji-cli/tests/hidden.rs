@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use jiji_core::{JjBackend, RepoBackend, UserConfigSource};
+use jj_lib::ref_name::WorkspaceName;
 use jj_lib::{config::StackedConfig, settings::UserSettings, workspace::Workspace};
 use serde_json::Value;
 
@@ -33,8 +34,10 @@ fn json(repo: &Path, args: &[&str]) -> Value {
 fn hide_list_and_unhide_work_through_the_standalone_cli_without_a_forge() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let settings = UserSettings::from_config(StackedConfig::with_defaults()).unwrap();
-    pollster::block_on(Workspace::init_colocated_git(&settings, path, gix::hash::Kind::Sha1)).unwrap();
+    let settings =
+        UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None).unwrap();
+    let (name, hash) = (WorkspaceName::DEFAULT, gix::hash::Kind::Sha1);
+    pollster::block_on(Workspace::init_colocated_git(&settings, path, name, hash)).unwrap();
     std::fs::write(
         path.join(".jj/repo/config.toml"),
         "user.name = 'Test'\nuser.email = 'test@example.com'\n",

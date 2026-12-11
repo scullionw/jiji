@@ -31,8 +31,8 @@ use jj_lib::evolution;
 use jj_lib::fileset::{self, FilesetAliasesMap, FilesetDiagnostics, FilesetParseContext};
 use jj_lib::config::ConfigGetError;
 use jj_lib::git::{
-    self, expand_fetch_refspecs, load_default_fetch_bookmarks, GitFetch, GitFetchRefExpression,
-    GitProgress, GitSidebandLineTerminator, GitSubprocessCallback, REMOTE_NAME_FOR_LOCAL_GIT_REPO,
+    self, load_default_fetch_bookmarks, GitFetch, GitFetchRefExpression, GitProgress,
+    GitSidebandLineTerminator, GitSubprocessCallback, REMOTE_NAME_FOR_LOCAL_GIT_REPO,
 };
 use jj_lib::gitignore::{GitIgnoreError, GitIgnoreFile};
 use jj_lib::hex_util;
@@ -64,11 +64,13 @@ use jj_lib::settings::{HumanByteSize, UserSettings};
 use jj_lib::store::Store;
 use jj_lib::str_util::StringExpression;
 use jj_lib::transaction::Transaction;
-use jj_lib::working_copy::{SnapshotOptions, WorkingCopyFreshness};
-use jj_lib::tree_merge::MergeOptions;
+use jj_lib::working_copy::SnapshotOptions;
 use jj_lib::view::View;
 use jj_lib::default_backend_factories::{default_backend_factories, default_working_copy_factories};
-use jj_lib::workspace::Workspace;
+use jj_lib::workspace::{
+    DefaultWorkspaceLoaderFactory, WorkingCopyFreshness, Workspace, WorkspaceLoaderFactory as _,
+};
+use pollster::FutureExt as _;
 
 use crate::backend::{validate_repo_path, BackendError, RepoBackend};
 use crate::settings::{load_settings, load_user_settings, revset_aliases, UserConfigSource};
@@ -188,13 +190,13 @@ impl JjBackend {
     fn load_workspace(&self, path: &Path) -> Result<Workspace, BackendError> {
         validate_repo_path(path)?;
         let settings = load_settings(path, &self.user_config)?;
-        Workspace::load(
-            &settings,
-            path,
-            &default_backend_factories(),
-            &default_working_copy_factories(),
-        )
-        .map_err(|err| BackendError::OpenFailed(err.to_string()))
+        DefaultWorkspaceLoaderFactory
+            .create(path)
+            .and_then(|loader| {
+                let factories = default_backend_factories();
+                loader.load(&settings, &factories, &default_working_copy_factories())
+            })
+            .map_err(|err| BackendError::OpenFailed(err.to_string()))
     }
 
     /// Loads the repo for reading. Reads never record an operation, so they
@@ -250,7 +252,7 @@ impl JjBackend {
             }
         }
         let target_change = target
-            .added_ids()
+            .present_adds()
             .next()
             .map(|id| display_id_of(repo.as_ref(), id))
             .transpose()?;
@@ -544,7 +546,7 @@ impl JjBackend {
 }
 
 fn load_head(workspace: &Workspace) -> Result<Arc<ReadonlyRepo>, BackendError> {
-    pollster::block_on(workspace.repo_loader().load_at_head())
+    pollster::block_on(workspace.load_at_head())
         .map_err(|err| BackendError::OpenFailed(err.to_string()))
 }
 
@@ -621,7 +623,7 @@ impl JjBackend {
         // Which remotes to fetch, kept in remote-listing order — the CLI's
         // op description follows `get_all_remote_names`, not the order the
         // names were asked for in (pinned empirically: `git.fetch =
-        // ["upstream", "mirror"]` records `…remote(s) mirror,upstream`).
+        // ["upstream", "mirror"]` records `…remote(s) mirror, upstream`).
         let matching: Vec<&RemoteName> = match remotes {
             Some(names) => {
                 let mut wanted: Vec<&str> = Vec::new();
@@ -648,7 +650,7 @@ impl JjBackend {
                     .collect()
             }
             None => {
-                let expr = default_fetch_remotes(&settings, &all_remotes)?;
+                let expr = default_remotes(&settings, "git.fetch", &all_remotes)?;
                 let matcher = expr.to_matcher();
                 // CLI parity: a configured name with no matching remote
                 // only warns — a `git.fetch` entry pointing at a removed
@@ -678,7 +680,7 @@ impl JjBackend {
         let git_repo = git::get_git_backend(repo.store())
             .map_err(mutation_err)?
             .git_repo();
-        let mut expansions = Vec::with_capacity(matching.len());
+        let mut ref_exprs = Vec::with_capacity(matching.len());
         for remote in &matching {
             let bookmark = match remote_fetch_expression(&settings, remote, "fetch-bookmarks")? {
                 Some(expr) => expr,
@@ -713,11 +715,7 @@ impl JjBackend {
             // them, exactly like the CLI.
             let tag = remote_fetch_expression(&settings, remote, "fetch-tags")?
                 .unwrap_or_else(StringExpression::all);
-            let expanded = expand_fetch_refspecs(remote, GitFetchRefExpression { bookmark, tag })
-                .map_err(|err| {
-                BackendError::MutationFailed(format!("could not build fetch refspecs: {err}"))
-            })?;
-            expansions.push((*remote, expanded));
+            ref_exprs.push((*remote, GitFetchRefExpression { bookmark, tag }));
         }
 
         let op_description = format!(
@@ -726,7 +724,7 @@ impl JjBackend {
                 .iter()
                 .map(|n| n.as_symbol().to_string())
                 .collect::<Vec<_>>()
-                .join(",")
+                .join(", ")
         );
         let remotes_label = match &matching[..] {
             [one] => one.as_str().to_owned(),
@@ -741,9 +739,9 @@ impl JjBackend {
         let stats = {
             let mut fetch = GitFetch::new(tx.repo_mut(), subprocess_options, &import_options)
                 .map_err(mutation_err)?;
-            for (remote, expanded) in expansions {
+            for (remote, ref_expr) in &ref_exprs {
                 fetch
-                    .fetch(remote, expanded, &mut QuietGitCallback, None)
+                    .fetch(remote, ref_expr, &mut QuietGitCallback, None)
                     .map_err(|err| {
                         BackendError::MutationFailed(format!(
                             "could not fetch from {}: {err}",
@@ -817,9 +815,13 @@ impl RepoBackend for JjBackend {
         // The CLI's `jj git init --colocate` in an existing Git repo: an
         // external-git workspace whose Git repo is the colocated `.git`.
         let settings = load_user_settings(&self.user_config)?;
-        let (workspace, repo) =
-            pollster::block_on(Workspace::init_external_git(&settings, root, &git_dir))
-                .map_err(|err| BackendError::OpenFailed(err.to_string()))?;
+        let (workspace, repo) = pollster::block_on(Workspace::init_external_git(
+            &settings,
+            root,
+            WorkspaceName::DEFAULT,
+            &git_dir,
+        ))
+        .map_err(|err| BackendError::OpenFailed(err.to_string()))?;
         // Git must not see jj's own files.
         std::fs::write(root.join(".jj").join(".gitignore"), "/*\n").map_err(|err| {
             BackendError::MutationFailed(format!("could not write .jj/.gitignore: {err}"))
@@ -833,6 +835,7 @@ impl RepoBackend for JjBackend {
             ..git_import_options(workspace.settings())?
         };
         let mut tx = repo.start_transaction();
+        tx.set_workspace_name(workspace.workspace_name());
         pollster::block_on(git::import_refs(tx.repo_mut(), &options)).map_err(mutation_err)?;
         if tx.repo().has_changes() {
             // Auto-tracked remote bookmarks can create local ones; a
@@ -970,6 +973,7 @@ impl RepoBackend for JjBackend {
         let new_commit = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&commit)
+                .block_on()
                 .set_description(&new_description)
                 .write(),
         )
@@ -1040,7 +1044,7 @@ impl RepoBackend for JjBackend {
             if target.is_absent() {
                 return Err(BackendError::BookmarkMissing(name.to_owned()));
             }
-            if target.has_conflict() {
+            if !target.is_resolved() {
                 return Err(BackendError::MutationFailed(format!(
                     "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
                      moving it onto a merge"
@@ -1218,6 +1222,7 @@ impl RepoBackend for JjBackend {
         let new_parent = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&parent)
+                .block_on()
                 .set_tree(commit.tree())
                 .set_description(combined)
                 .write(),
@@ -1256,10 +1261,10 @@ impl RepoBackend for JjBackend {
         })?;
         let matcher = FilesMatcher::new([&repo_path]);
         let parent_tree =
-            pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
+            pollster::block_on(commit.parent_tree(repo.index())).map_err(snapshot_err)?;
         let commit_tree = commit.tree();
         let copies = change_copy_records(&repo, &commit, Some(std::slice::from_ref(&repo_path)))?;
-        let mut diff = parent_tree.diff_stream_with_copies(&commit_tree, &matcher, &copies);
+        let mut diff = parent_tree.diff_with_copies(&commit_tree, &matcher, &copies);
         let entry = pollster::block_on(diff.next());
         let mut whole_paths = vec![&repo_path];
         if let Some(entry) = &entry {
@@ -1325,11 +1330,11 @@ impl RepoBackend for JjBackend {
                 let mut builder = MergedTreeBuilder::new(commit_tree.clone());
                 builder.set_or_remove(
                     repo_path.clone(),
-                    Merge::resolved(Some(TreeValue::File {
+                    Some(TreeValue::File {
                         id,
                         executable,
                         copy_id,
-                    })),
+                    }),
                 );
                 pollster::block_on(builder.write_tree()).map_err(mutation_err)?
             }
@@ -1347,6 +1352,7 @@ impl RepoBackend for JjBackend {
         let new_commit = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&commit)
+                .block_on()
                 .set_tree(new_tree)
                 .write(),
         )
@@ -1426,6 +1432,7 @@ impl RepoBackend for JjBackend {
         let new_commit = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&commit)
+                .block_on()
                 .set_tree(version_tree)
                 .set_description(new_description)
                 .write(),
@@ -1516,7 +1523,7 @@ impl RepoBackend for JjBackend {
         // its parents' tree as the side) onto the working copy; the labels
         // name the sides in conflict markers when that merge conflicts.
         let old_base_tree =
-            pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
+            pollster::block_on(commit.parent_tree(repo.index())).map_err(snapshot_err)?;
         let parents_label =
             pollster::block_on(commit.parents_conflict_label()).map_err(snapshot_err)?;
         let new_tree = pollster::block_on(MergedTree::merge(Merge::from_vec(vec![
@@ -1658,6 +1665,7 @@ impl RepoBackend for JjBackend {
         let first = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&commit)
+                .block_on()
                 .set_tree(selected.tree)
                 .set_description(complete_newline(description.trim_end()))
                 .write(),
@@ -1670,6 +1678,7 @@ impl RepoBackend for JjBackend {
         let second = pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&commit)
+                .block_on()
                 .set_parents(vec![first.id().clone()])
                 .set_tree(commit_tree)
                 .generate_new_change_id()
@@ -2090,7 +2099,7 @@ impl RepoBackend for JjBackend {
         }
         // The breadcrumb names the direction; a conflicted bookmark compares
         // against all its targets (and moving it resolves the conflict).
-        let old_ids: Vec<CommitId> = target.added_ids().cloned().collect();
+        let old_ids: Vec<CommitId> = target.present_adds().cloned().collect();
         let direction = if old_ids
             .iter()
             .all(|old| is_ancestor(repo.as_ref(), old, commit.id()))
@@ -2141,7 +2150,7 @@ impl RepoBackend for JjBackend {
             return Err(BackendError::BookmarkMissing(old_name.to_owned()));
         }
         let target_change = target
-            .added_ids()
+            .present_adds()
             .next()
             .map(|id| display_id_of(repo.as_ref(), id))
             .transpose()?;
@@ -2210,7 +2219,7 @@ impl RepoBackend for JjBackend {
         }
         let target_change = remote_ref
             .target
-            .added_ids()
+            .present_adds()
             .next()
             .map(|id| display_id_of(repo.as_ref(), id))
             .transpose()?;
@@ -2335,7 +2344,24 @@ impl RepoBackend for JjBackend {
         }
         let remote_name = match remote {
             Some(name) => name.trim().to_owned(),
-            None => default_push_remote(workspace.settings(), repo.store())?,
+            None => {
+                let all = git::get_all_remote_names(repo.store()).map_err(mutation_err)?;
+                let expr = default_remotes(workspace.settings(), "git.push", &all)?;
+                let matcher = expr.to_matcher();
+                let mut matching: Vec<String> = all.iter().map(|r| r.as_str().to_owned()).collect();
+                matching.retain(|name| matcher.is_match(name));
+                // `jj git push` pushes to every remote `git.push` names; a
+                // push here goes to one remote, so several are refused.
+                if matching.len() > 1 {
+                    return Err(BackendError::MutationFailed(format!(
+                        "git.push names {}; Jiji pushes to one remote at a time",
+                        name_list(&matching)
+                    )));
+                }
+                // None matches: the check below refuses the name it gave.
+                let named = || expr.exact_strings().next().unwrap_or_default().to_owned();
+                matching.pop().unwrap_or_else(named)
+            }
         };
         if RemoteName::new(&remote_name) == REMOTE_NAME_FOR_LOCAL_GIT_REPO {
             return Err(BackendError::MutationFailed(
@@ -2444,12 +2470,6 @@ impl RepoBackend for JjBackend {
         .map_err(|err| {
             BackendError::MutationFailed(format!("could not push to {remote_name}: {err}"))
         })?;
-        if !stats.unexported_bookmarks.is_empty() {
-            tracing::warn!(
-                count = stats.unexported_bookmarks.len(),
-                "some pushed bookmarks failed to export to the backing git repo"
-            );
-        }
 
         // Two kinds of refusal. Force-with-lease: the remote moved past
         // what the last fetch recorded. And the remote's own: a rule or a
@@ -2987,6 +3007,7 @@ impl RepoBackend for JjBackend {
         // undo never goes back to an undo, only to where that one went.
         let current = repo.operation().clone();
         let target = restored_by(&repo, &current, &[UNDO_PREFIX])?.unwrap_or(current);
+        refuse_other_workspace(&workspace, &target, "undo")?;
         let mut parents = pollster::block_on(target.parents())
             .map_err(mutation_err)?
             .into_iter();
@@ -3023,6 +3044,7 @@ impl RepoBackend for JjBackend {
                 target_change: None,
             });
         }
+        refuse_other_workspace(&workspace, &target, "redo")?;
         let parents = pollster::block_on(target.parents()).map_err(mutation_err)?;
         let Ok([parent]) = <[Operation; 1]>::try_from(parents) else {
             return Err(mutation_err("an undo operation has more than one parent"));
@@ -3164,12 +3186,14 @@ impl RepoBackend for JjBackend {
             Err(file_ids) => conflict.with_new_file_ids(&file_ids),
         };
         let mut tree_builder = MergedTreeBuilder::new(tree);
-        tree_builder.set_or_remove(repo_path.to_owned(), new_value);
+        tree_builder
+            .set_or_remove_merge(repo_path.to_owned(), new_value)
+            .map_err(mutation_err)?;
         let new_tree = pollster::block_on(tree_builder.write_tree()).map_err(mutation_err)?;
 
         let mut tx = repo.start_transaction();
         let new_commit = pollster::block_on(
-            tx.repo_mut().rewrite_commit(&commit).set_tree(new_tree).write(),
+            tx.repo_mut().rewrite_commit(&commit).block_on().set_tree(new_tree).write(),
         )
         .map_err(mutation_err)?;
         let new_repo = finish_mutation(
@@ -3217,18 +3241,18 @@ impl RepoBackend for JjBackend {
             .get_add(add_index)
             .cloned()
             .expect("a 2-sided conflict has both sides");
-        let new_value = Merge::resolved(picked.map(|id| TreeValue::File {
+        let new_value = picked.map(|id| TreeValue::File {
             id,
             executable,
             copy_id: CopyId::placeholder(),
-        }));
+        });
         let mut tree_builder = MergedTreeBuilder::new(tree);
         tree_builder.set_or_remove(repo_path.to_owned(), new_value);
         let new_tree = pollster::block_on(tree_builder.write_tree()).map_err(mutation_err)?;
 
         let mut tx = repo.start_transaction();
         let new_commit = pollster::block_on(
-            tx.repo_mut().rewrite_commit(&commit).set_tree(new_tree).write(),
+            tx.repo_mut().rewrite_commit(&commit).block_on().set_tree(new_tree).write(),
         )
         .map_err(mutation_err)?;
         let new_repo = finish_mutation(
@@ -3265,7 +3289,7 @@ impl RepoBackend for JjBackend {
                 let mut locked_ws =
                     pollster::block_on(workspace.start_working_copy_mutation()).map_err(mutation_err)?;
                 let (new_repo, new_commit) = pollster::block_on(
-                    jj_lib::working_copy::create_and_check_out_recovery_commit(
+                    jj_lib::workspace::create_and_check_out_recovery_commit(
                         locked_ws.locked_wc(),
                         &repo,
                         ws_name,
@@ -3301,8 +3325,7 @@ impl RepoBackend for JjBackend {
             .map(|id| stale_repo.store().get_commit(id))
             .transpose()
             .map_err(mutation_err)?;
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head())
-            .map_err(mutation_err)?;
+        let repo = pollster::block_on(workspace.load_at_head()).map_err(mutation_err)?;
         let Some(desired_id) = repo.view().get_wc_commit_id(&ws_name).cloned() else {
             return Err(BackendError::MutationFailed(
                 "this workspace is no longer listed in the repo".into(),
@@ -3456,6 +3479,27 @@ fn restored_by(
     pollster::block_on(repo.loader().load_operation(&id))
         .map(Some)
         .map_err(mutation_err)
+}
+
+/// `jj undo` and `jj redo` refuse an operation performed in another
+/// workspace, and so do undo and redo here, with no
+/// `--allow-cross-workspace`: Operations can still revert it.
+fn refuse_other_workspace(
+    workspace: &Workspace,
+    op: &Operation,
+    verb: &str,
+) -> Result<(), BackendError> {
+    match &op.metadata().workspace_name {
+        Some(name) if name != workspace.workspace_name() => {
+            Err(BackendError::MutationFailed(format!(
+                "refusing to {verb} operation {} because it was performed in workspace {}; \
+                 revert it in Operations instead",
+                short_operation_id(op.id()),
+                name.as_symbol()
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How undo and redo summaries name an operation: by the one whose state
@@ -3694,6 +3738,7 @@ fn build_snapshot(
             .evaluate(repo_ref)
             .map_err(snapshot_err)?
             .is_empty()
+            .block_on()
             .map_err(snapshot_err)?;
         if only_remote_copies {
             old_copies_held.insert(commit.id().clone());
@@ -3707,7 +3752,7 @@ fn build_snapshot(
     // it two ways) surfaces on every candidate commit rather than hiding.
     let mut commit_tags: HashMap<CommitId, Vec<String>> = HashMap::new();
     for (name, target) in view.local_tags() {
-        for id in target.added_ids() {
+        for id in target.present_adds() {
             commit_tags
                 .entry(id.clone())
                 .or_default()
@@ -3874,8 +3919,8 @@ fn disposable_working_copy_parent(
         .iter()
         .filter(|&(name, _)| name != workspace_name)
         .map(|(_, id)| id)
-        .chain(view.local_bookmarks().flat_map(|(_, target)| target.added_ids()))
-        .chain(view.local_tags().flat_map(|(_, target)| target.added_ids()))
+        .chain(view.local_bookmarks().flat_map(|(_, target)| target.present_adds()))
+        .chain(view.local_tags().flat_map(|(_, target)| target.present_adds()))
         .any(|id| id == wc.id());
     (!referenced && commit_is_empty(repo, wc)).then(|| parent.clone())
 }
@@ -3893,7 +3938,7 @@ fn remote_bookmarks_by_commit(view: &View) -> HashMap<CommitId, Vec<String>> {
     refs.sort_by_key(|&(name, remote, _)| (name, remote_rank(remote), remote));
     let mut by_commit: HashMap<CommitId, Vec<String>> = HashMap::new();
     for (name, remote, reference) in refs {
-        for id in reference.target.added_ids() {
+        for id in reference.target.present_adds() {
             by_commit
                 .entry(id.clone())
                 .or_default()
@@ -4060,7 +4105,7 @@ fn resolve_revset_with(
         aliases_map: aliases,
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
-        date_pattern_context: chrono::Local::now().into(),
+        current_time: jiff::ZonedDateTime::now(),
         default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
         fileset_aliases_map: &fileset_aliases,
         extensions: &extensions,
@@ -4074,6 +4119,8 @@ fn resolve_revset_with(
     let symbol_resolver = SymbolResolver::new(repo, extensions.symbol_resolvers());
     parsed
         .resolve_user_expression(repo, &symbol_resolver)
+        .block_on()
+        .map(|resolved| resolved.into_inner().0)
         .map_err(|err| error_chain(&err))
 }
 
@@ -4175,7 +4222,7 @@ fn held_expression(
     let candidates = resolve_revset_text(workspace, repo, IMMUTABLE_UNDER_BOOKMARKS)
         .map_err(BackendError::RevsetInvalid)?;
     let any = candidates.clone().evaluate(repo).map_err(snapshot_err)?;
-    if any.is_empty().map_err(snapshot_err)? {
+    if any.is_empty().block_on().map_err(snapshot_err)? {
         return Ok(None);
     }
     Ok(Some(candidates.minus(&settled_expression(workspace, repo)?)))
@@ -4352,7 +4399,7 @@ fn branches_resting_on(repo: &dyn Repo, commits: &[CommitId]) -> Result<Vec<Stri
         {
             continue;
         }
-        let targets: Vec<CommitId> = reference.target.added_ids().cloned().collect();
+        let targets: Vec<CommitId> = reference.target.present_adds().cloned().collect();
         if !targets.is_empty() {
             let name = format!("{}@{}", symbol.name.as_str(), symbol.remote.as_str());
             branches.push((name, targets));
@@ -4441,6 +4488,10 @@ fn finish_mutation(
     let old_wc_id = repo.view().get_wc_commit_id(&ws_name).cloned();
     let new_wc_id = tx.repo().view().get_wc_commit_id(&ws_name).cloned();
     let wc_moved = new_wc_id.is_some() && old_wc_id != new_wc_id;
+    let old_wc = old_wc_id
+        .map(|id| repo.store().get_commit(&id))
+        .transpose()
+        .map_err(mutation_err)?;
 
     if git::get_git_backend(repo.store()).is_ok() {
         // In a colocated repo git HEAD tracks the working copy's parent;
@@ -4455,7 +4506,7 @@ fn finish_mutation(
                 tx.repo_mut(),
                 &ws_name,
                 workspace.workspace_root(),
-                &new_wc,
+                (old_wc.as_ref(), &new_wc),
             ))
             .map_err(mutation_err)?;
         }
@@ -4465,6 +4516,9 @@ fn finish_mutation(
         }
     }
 
+    // Each operation names its workspace, as the CLI's do, so that undo and
+    // redo in another workspace refuse it.
+    tx.set_workspace_name(&ws_name);
     let new_repo = pollster::block_on(tx.commit(op_description)).map_err(mutation_err)?;
 
     if wc_moved {
@@ -4476,11 +4530,7 @@ fn finish_mutation(
         let new_commit = new_repo.store().get_commit(&new_wc_id).map_err(mutation_err)?;
         // Passing the old tree makes the checkout refuse to proceed if some
         // other client moved the working copy underneath us.
-        let old_tree = old_wc_id
-            .map(|id| repo.store().get_commit(&id))
-            .transpose()
-            .map_err(mutation_err)?
-            .map(|commit| commit.tree());
+        let old_tree = old_wc.map(|commit| commit.tree());
         pollster::block_on(workspace.check_out(
             new_repo.op_id().clone(),
             old_tree.as_ref(),
@@ -4601,6 +4651,7 @@ fn import_git_head(
     }
     let ws_name = workspace.workspace_name().to_owned();
     let mut tx = repo.start_transaction();
+    tx.set_workspace_name(&ws_name);
     pollster::block_on(git::import_head(
         tx.repo_mut(),
         &ws_name,
@@ -4759,9 +4810,11 @@ fn snapshot_working_copy(
     let repo = if new_tree.tree_ids() != wc_commit.tree_ids() {
         let mut tx = repo.start_transaction();
         tx.set_is_snapshot(true);
+        tx.set_workspace_name(&ws_name);
         pollster::block_on(
             tx.repo_mut()
                 .rewrite_commit(&wc_commit)
+                .block_on()
                 .set_tree(new_tree)
                 .write(),
         )
@@ -4784,6 +4837,7 @@ fn base_ignores(store: &Arc<Store>) -> Result<Arc<GitIgnoreFile>, GitIgnoreError
     let Ok(git_backend) = git::get_git_backend(store) else {
         return Ok(ignores);
     };
+    let home_dir = std::env::home_dir();
     let excludes_file = git_backend
         .git_repo()
         .config_snapshot()
@@ -4791,7 +4845,7 @@ fn base_ignores(store: &Arc<Store>) -> Result<Arc<GitIgnoreFile>, GitIgnoreError
         .and_then(|value| {
             std::str::from_utf8(&value)
                 .ok()
-                .map(jj_lib::file_util::expand_home_path)
+                .map(|path| jj_lib::file_util::expand_home_path(path, home_dir.as_deref()))
         })
         .or_else(|| {
             let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -4856,25 +4910,22 @@ fn validated_remote_symbol<'a>(
     Ok(symbol)
 }
 
-/// The CLI's default push remote: the `git.push` setting when configured,
-/// else the repo's sole remote, else literally "origin" — which may not
-/// exist; the caller's existence check reports that the same way the CLI
-/// errors with "No git remote named 'origin'".
-/// CLI parity for which remotes plain `jj git fetch` reads: the `git.fetch`
-/// setting as a list or single string (entries parse as string patterns,
-/// glob by default), else the repo's sole remote, else literally "origin".
-fn default_fetch_remotes(
+/// CLI parity for which remotes plain `jj git fetch` and `jj git push` use:
+/// the `git.fetch` or `git.push` setting (`key`) as a list or single string
+/// (entries parse as string patterns, glob by default), else the repo's sole
+/// remote, else literally "origin".
+fn default_remotes(
     settings: &UserSettings,
+    key: &'static str,
     all_remotes: &[jj_lib::ref_name::RemoteNameBuf],
 ) -> Result<StringExpression, BackendError> {
-    const KEY: &str = "git.fetch";
-    if let Ok(names) = settings.get::<Vec<String>>(KEY) {
-        return parse_name_patterns(&names, KEY);
+    if let Ok(names) = settings.get::<Vec<String>>(key) {
+        return parse_name_patterns(&names, key);
     }
-    match settings.get_string(KEY) {
-        Ok(name) => return parse_name_patterns(std::slice::from_ref(&name), KEY),
+    match settings.get_string(key) {
+        Ok(name) => return parse_name_patterns(std::slice::from_ref(&name), key),
         Err(ConfigGetError::NotFound { .. }) => {}
-        Err(err) => return Err(BackendError::ConfigInvalid(format!("{KEY}: {err}"))),
+        Err(err) => return Err(BackendError::ConfigInvalid(format!("{key}: {err}"))),
     }
     if let [only] = all_remotes {
         return Ok(StringExpression::exact(only.as_str()));
@@ -4922,28 +4973,12 @@ fn remote_fetch_expression(
         })
 }
 
-fn default_push_remote(
-    settings: &UserSettings,
-    store: &Arc<Store>,
-) -> Result<String, BackendError> {
-    match settings.get_string("git.push") {
-        Ok(name) => return Ok(name),
-        Err(ConfigGetError::NotFound { .. }) => {}
-        Err(err) => return Err(BackendError::ConfigInvalid(format!("git.push: {err}"))),
-    }
-    let remotes = git_remotes(store);
-    if let [only] = &remotes[..] {
-        return Ok(only.name.clone());
-    }
-    Ok("origin".to_owned())
-}
-
-/// CLI parity for `jj git push`'s commit sanity checks: every commit the
-/// push would put on the remote — the range from the remote's current
-/// positions up to the pushed targets — must have a description, an author
-/// and committer, and no conflicts. Wordings match the CLI's "Won't push
-/// commit … since it …". (`git.private-commits` defaults to `none()` and is
-/// not modeled.)
+/// `jj git push`'s commit checks as of jj 0.48: every commit the push would
+/// put on the remote must have a description, an author and committer, and
+/// no conflicts, immutable commits included. Only commits the remote has
+/// already, under one of its bookmarks or tags as last fetched, are skipped.
+/// Wordings match the CLI's "Won't push commit … since it …".
+/// (`git.private-commits` defaults to `none()` and is not modeled.)
 fn check_commits_ready_to_push(
     repo: &dyn Repo,
     remote: &RemoteName,
@@ -4956,10 +4991,12 @@ fn check_commits_ready_to_push(
     if new_heads.is_empty() {
         return Ok(()); // pure deletions put nothing new on the remote
     }
-    let old_heads: Vec<CommitId> = repo
-        .view()
+    let view = repo.view();
+    let old_heads: Vec<CommitId> = view
         .remote_bookmarks(remote)
-        .flat_map(|(_, remote_ref)| remote_ref.target.added_ids().cloned().collect::<Vec<_>>())
+        .chain(view.remote_tags(remote))
+        .flat_map(|(_, remote_ref)| remote_ref.target.present_adds())
+        .cloned()
         .collect();
     let expr = RevsetExpression::commits(old_heads)
         .union(&RevsetExpression::root())
@@ -5174,10 +5211,11 @@ fn build_change_detail(
     let repo_ref: &dyn Repo = repo.as_ref();
     let commit = resolve_change_commit(repo, change_id)?;
 
-    let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
+    let parent_tree =
+        pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
     let tree = commit.tree();
     let copy_records = change_copy_records(repo, &commit, None)?;
-    let mut stream = parent_tree.diff_stream_with_copies(&tree, &EverythingMatcher, &copy_records);
+    let mut stream = parent_tree.diff_with_copies(&tree, &EverythingMatcher, &copy_records);
 
     let mut files = Vec::new();
     let mut diffed_paths: Vec<RepoPathBuf> = Vec::new();
@@ -5211,7 +5249,7 @@ fn build_change_detail(
     // agree on what a conflicted change shows.
     let diffed: HashSet<RepoPathBuf> = diffed_paths.iter().cloned().collect();
     let mut extra: Vec<(RepoPathBuf, ChangedFile)> = Vec::new();
-    for (path, value) in tree.conflicts() {
+    for (path, value) in blocking_iter(tree.conflicts()) {
         let value = value.map_err(snapshot_err)?;
         if diffed.contains(&path) || !file_only_conflict(&value) {
             continue;
@@ -5246,7 +5284,8 @@ fn build_change_diff(
 ) -> Result<ChangeDiff, BackendError> {
     let repo_ref: &dyn Repo = repo.as_ref();
     let commit = resolve_change_commit(repo, change_id)?;
-    let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
+    let parent_tree =
+        pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
     let copy_records = change_copy_records(repo, &commit, None)?;
     diff_trees(repo, change_id.to_owned(), None, parent_tree, commit.tree(), copy_records)
 }
@@ -5380,7 +5419,7 @@ fn build_file_annotation(
         )));
     }
 
-    let mut annotator = FileAnnotator::with_file_content(commit.id(), repo_path, content);
+    let mut annotator = FileAnnotator::with_file_content(&commit, repo_path, content);
     let domain: Arc<ResolvedRevsetExpression> = RevsetExpression::visible_heads().ancestors();
     pollster::block_on(annotator.compute(repo.as_ref(), &domain)).map_err(snapshot_err)?;
     let annotation = annotator.to_annotation();
@@ -5398,8 +5437,8 @@ fn build_file_annotation(
         // commit — unreachable with the whole visible graph as the domain,
         // but attributing to the boundary commit is still the honest answer.
         let commit_id = match origin {
-            Ok(origin) => &origin.commit_id,
-            Err(origin) => &origin.commit_id,
+            Ok(origin) => origin.commit.id(),
+            Err(origin) => origin.commit.id(),
         };
         let index = match origin_index.get(commit_id) {
             Some(index) => *index,
@@ -5471,7 +5510,7 @@ fn build_history_search(
     let materialize_options = ConflictMaterializeOptions {
         marker_style: ConflictMarkerStyle::Diff,
         marker_len: None,
-        merge: MergeOptions::from_settings(repo.settings()).map_err(snapshot_err)?,
+        merge: repo.store().merge_options().clone(),
     };
 
     let expr: Arc<ResolvedRevsetExpression> = RevsetExpression::visible_heads().ancestors();
@@ -5516,10 +5555,11 @@ fn search_commit(
     deadline: std::time::Instant,
 ) -> Result<(Option<SearchHit>, bool), BackendError> {
     let repo_ref: &dyn Repo = repo.as_ref();
-    let parent_tree = pollster::block_on(commit.parent_tree(repo_ref)).map_err(snapshot_err)?;
+    let parent_tree =
+        pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
     let tree = commit.tree();
     let copy_records = change_copy_records(repo, commit, None)?;
-    let tree_diff = parent_tree.diff_stream_with_copies(&tree, &EverythingMatcher, &copy_records);
+    let tree_diff = parent_tree.diff_with_copies(&tree, &EverythingMatcher, &copy_records);
     let labels = MergeDiff::new(parent_tree.labels(), tree.labels());
     let mut stream = std::pin::pin!(materialized_diff_stream(repo.store(), tree_diff, labels));
 
@@ -5620,7 +5660,7 @@ fn diff_trees(
     to_tree: jj_lib::merged_tree::MergedTree,
     copy_records: CopyRecords,
 ) -> Result<ChangeDiff, BackendError> {
-    let tree_diff = from_tree.diff_stream_with_copies(&to_tree, &EverythingMatcher, &copy_records);
+    let tree_diff = from_tree.diff_with_copies(&to_tree, &EverythingMatcher, &copy_records);
     let labels = MergeDiff::new(from_tree.labels(), to_tree.labels());
 
     // Conflicted files materialize with jj's standard markers so the diff
@@ -5628,7 +5668,7 @@ fn diff_trees(
     let materialize_options = ConflictMaterializeOptions {
         marker_style: ConflictMarkerStyle::Diff,
         marker_len: None,
-        merge: MergeOptions::from_settings(repo.settings()).map_err(snapshot_err)?,
+        merge: repo.store().merge_options().clone(),
     };
 
     let mut stream = std::pin::pin!(materialized_diff_stream(
@@ -5691,7 +5731,7 @@ fn diff_trees(
     // inbox-only, like the resolve verbs refuse them.
     let diffed: HashSet<RepoPathBuf> = diffed_paths.iter().cloned().collect();
     let mut extra: Vec<(RepoPathBuf, FileDiff)> = Vec::new();
-    for (path, value) in to_tree.conflicts() {
+    for (path, value) in blocking_iter(to_tree.conflicts()) {
         let value = value.map_err(snapshot_err)?;
         if diffed.contains(&path) || !file_only_conflict(&value) {
             continue;
@@ -6172,14 +6212,13 @@ fn select_changes(
         paths.push(repo_path);
     }
     let commit_tree = commit.tree();
-    let parent_tree =
-        pollster::block_on(commit.parent_tree(repo.as_ref())).map_err(snapshot_err)?;
+    let parent_tree = pollster::block_on(commit.parent_tree(repo.index())).map_err(snapshot_err)?;
     let copies = change_copy_records(repo, commit, Some(&paths))?;
     let matcher = FilesMatcher::new(paths);
-    let mut stream = parent_tree.diff_stream_with_copies(&commit_tree, &matcher, &copies);
+    let mut stream = parent_tree.diff_with_copies(&commit_tree, &matcher, &copies);
     let mut whole_paths = Vec::new();
     let mut whole_files = 0;
-    let mut partial_overrides: Vec<(RepoPathBuf, MergedTreeValue)> = Vec::new();
+    let mut partial_overrides: Vec<(RepoPathBuf, TreeValue)> = Vec::new();
     pollster::block_on(async {
         while let Some(entry) = stream.next().await {
             // Selecting a rename moves the path along with the picked
@@ -6203,11 +6242,11 @@ fn select_changes(
                 .map_err(mutation_err)?;
             partial_overrides.push((
                 target,
-                Merge::resolved(Some(TreeValue::File {
+                TreeValue::File {
                     id,
                     executable,
                     copy_id,
-                })),
+                },
             ));
         }
         Ok::<_, BackendError>(())
@@ -6246,7 +6285,7 @@ fn select_changes(
     } else {
         let mut builder = MergedTreeBuilder::new(selected_tree);
         for (file_path, value) in partial_overrides {
-            builder.set_or_remove(file_path, value);
+            builder.set_or_remove(file_path, Some(value));
         }
         pollster::block_on(builder.write_tree()).map_err(mutation_err)?
     };
@@ -6267,7 +6306,7 @@ fn check_unselected_paths(
     selected: &FilesMatcher,
 ) -> Result<(), BackendError> {
     let others = DifferenceMatcher::new(EverythingMatcher, selected);
-    let mut diff = before.diff_stream(after, &others);
+    let mut diff = before.diff(after, &others);
     if let Some(entry) = pollster::block_on(diff.next()) {
         entry.values.map_err(snapshot_err)?;
         return Err(BackendError::MutationFailed(format!(
@@ -6628,7 +6667,7 @@ fn differing_paths(a: &MergedTree, b: &MergedTree) -> (Vec<String>, u32) {
     let mut paths: Vec<String> = Vec::new();
     let mut more = 0u32;
     if a.tree_ids() != b.tree_ids() {
-        let mut stream = a.diff_stream(b, &EverythingMatcher);
+        let mut stream = a.diff(b, &EverythingMatcher);
         pollster::block_on(async {
             while let Some(entry) = stream.next().await {
                 if paths.len() < MAX_LANDED_CHECK_PATHS {
@@ -6885,7 +6924,7 @@ fn commit_is_empty(repo: &dyn Repo, commit: &Commit) -> bool {
     if let Some(&empty) = lock().get(commit.id()) {
         return empty;
     }
-    let Ok(empty) = pollster::block_on(commit.is_empty(repo)) else {
+    let Ok(empty) = pollster::block_on(commit.is_empty(repo.index())) else {
         return false;
     };
     let mut memo = lock();
@@ -7056,7 +7095,7 @@ fn file_conflicts(
             // conflict in files the child never touched.
             let mut paths = Vec::new();
             let mut more_paths = 0u32;
-            for (path, _value) in commit.tree().conflicts() {
+            for (path, _value) in blocking_iter(commit.tree().conflicts()) {
                 if paths.len() < MAX_CONFLICT_PATHS {
                     paths.push(path.as_internal_file_string().to_owned());
                 } else {
@@ -7100,8 +7139,8 @@ fn build_bookmarks(
                         .remote_refs
                         .into_iter()
                         .filter(|(remote, _)| *remote != REMOTE_NAME_FOR_LOCAL_GIT_REPO)
-                        .flat_map(|(_, remote_ref)| remote_ref.target.added_ids());
-                    targets.local_target.added_ids().chain(remote_ids)
+                        .flat_map(|(_, remote_ref)| remote_ref.target.present_adds());
+                    targets.local_target.present_adds().chain(remote_ids)
                 })
                 .cloned()
                 .collect();
@@ -7155,7 +7194,7 @@ fn build_bookmarks(
             if local_target.is_present() && tracked {
                 continue;
             }
-            let Some(remote_id) = remote_ref.target.added_ids().next() else {
+            let Some(remote_id) = remote_ref.target.present_adds().next() else {
                 continue;
             };
             let (is_merged, target_description, target_author, target_timestamp) =
@@ -7185,9 +7224,9 @@ fn build_bookmarks(
         if local_target.is_absent() {
             continue;
         }
-        if local_target.has_conflict() {
+        if !local_target.is_resolved() {
             let targets = local_target
-                .added_ids()
+                .present_adds()
                 .map(|id| node_id_for(repo, id, change_ids))
                 .collect::<Result<Vec<_>, _>>()?;
             conflicts.push(ConflictItem {
@@ -7204,7 +7243,7 @@ fn build_bookmarks(
                 workspace: None,
             });
         }
-        let Some(local_id) = local_target.added_ids().next() else {
+        let Some(local_id) = local_target.present_adds().next() else {
             continue;
         };
 
@@ -7221,7 +7260,7 @@ fn build_bookmarks(
         let (remote, sync, remote_has_unmerged) = match tracked_remote {
             None => (None, SyncState::LocalOnly, false),
             Some((remote, remote_ref)) => {
-                let sync = classify_sync(repo, local_id, remote_ref.target.added_ids().next());
+                let sync = classify_sync(repo, local_id, remote_ref.target.present_adds().next());
                 // Only a bookmark behind or beside its remote can lack a
                 // commit of the remote's; the others skip the walk.
                 let unmerged = matches!(sync, SyncState::Behind | SyncState::Diverged)
@@ -7288,13 +7327,13 @@ fn remote_has_unmerged(
     local: &RefTarget,
     remote: &RefTarget,
 ) -> Result<bool, BackendError> {
-    let local_ids: Vec<CommitId> = local.added_ids().cloned().collect();
-    let remote_ids: Vec<CommitId> = remote.added_ids().cloned().collect();
+    let local_ids: Vec<CommitId> = local.present_adds().cloned().collect();
+    let remote_ids: Vec<CommitId> = remote.present_adds().cloned().collect();
     let only_on_remote: Arc<ResolvedRevsetExpression> = RevsetExpression::commits(local_ids)
         .range(&RevsetExpression::commits(remote_ids))
         .intersection(&RevsetExpression::visible_heads().ancestors());
     let revset = only_on_remote.evaluate(repo).map_err(snapshot_err)?;
-    Ok(!revset.is_empty().map_err(snapshot_err)?)
+    Ok(!revset.is_empty().block_on().map_err(snapshot_err)?)
 }
 
 fn classify_sync(repo: &dyn Repo, local_id: &CommitId, remote_id: Option<&CommitId>) -> SyncState {
@@ -7375,7 +7414,7 @@ fn op_view_summary(
         local_bookmarks: view
             .local_bookmarks()
             .map(|(name, target)| {
-                (name.as_str().to_owned(), target.added_ids().cloned().collect())
+                (name.as_str().to_owned(), target.present_adds().cloned().collect())
             })
             .collect(),
         remote_bookmarks: view
@@ -7384,7 +7423,7 @@ fn op_view_summary(
             .map(|(symbol, remote_ref)| {
                 (
                     format!("{}@{}", symbol.name.as_str(), symbol.remote.as_str()),
-                    remote_ref.target.added_ids().cloned().collect(),
+                    remote_ref.target.present_adds().cloned().collect(),
                 )
             })
             .collect(),
@@ -7597,8 +7636,8 @@ fn short_commit_id(repo: &dyn Repo, commit_id: &CommitId) -> String {
 
 fn format_timestamp(timestamp: &Timestamp) -> String {
     timestamp
-        .to_datetime()
-        .map(|dt| dt.to_rfc3339())
+        .to_zoned()
+        .map(|zoned| zoned.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
         .unwrap_or_default()
 }
 
@@ -7606,7 +7645,6 @@ fn format_timestamp(timestamp: &Timestamp) -> String {
 mod tests {
     use jj_lib::backend::{CopyId, TreeValue};
     use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
-    use jj_lib::merge::Merge;
     use jj_lib::merged_tree::MergedTree;
     use jj_lib::merged_tree_builder::MergedTreeBuilder;
     use jj_lib::op_store::RefTarget;
@@ -7640,7 +7678,23 @@ mod tests {
             )
             .unwrap(),
         );
-        UserSettings::from_config(config).unwrap()
+        UserSettings::from_config_and_home_dir(config, None).unwrap()
+    }
+
+    /// The workspace every test repository starts with.
+    const DEFAULT: &WorkspaceName = WorkspaceName::DEFAULT;
+
+    /// `Workspace::load`, which jj-lib 0.46 split into a loader factory and
+    /// a loader.
+    fn load_workspace(
+        settings: &UserSettings,
+        root: &Path,
+        store_factories: &jj_lib::store_factories::StoreFactories,
+        working_copy_factories: &jj_lib::workspace::WorkingCopyFactories,
+    ) -> Result<Workspace, jj_lib::workspace::WorkspaceLoadError> {
+        DefaultWorkspaceLoaderFactory
+            .create(root)
+            .and_then(|loader| loader.load(settings, store_factories, working_copy_factories))
     }
 
     fn write_commit(tx: &mut Transaction, parents: Vec<CommitId>, description: &str) -> Commit {
@@ -7667,7 +7721,7 @@ mod tests {
             let id = pollster::block_on(store.write_file(&repo_path, &mut reader)).unwrap();
             builder.set_or_remove(
                 repo_path,
-                Merge::normal(TreeValue::File {
+                Some(TreeValue::File {
                     id,
                     executable: false,
                     copy_id: CopyId::placeholder(),
@@ -7682,7 +7736,7 @@ mod tests {
     fn build_test_repo(root: &Path) {
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, root)).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, root, DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
 
@@ -7890,7 +7944,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
 
@@ -7934,7 +7988,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
         let first = write_commit(&mut tx, vec![root_commit_id.clone()], "first");
@@ -8096,7 +8150,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, _repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root = dir.path();
         let backend = test_backend();
 
@@ -8186,8 +8240,9 @@ mod tests {
     #[test]
     fn a_working_copy_on_the_second_parent_of_a_merge_has_a_focus_workstream() {
         let dir = tempfile::tempdir().unwrap();
+        let settings = test_settings();
         let (workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&test_settings(), dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let wc = repo
             .view()
             .get_wc_commit_id(workspace.workspace_name())
@@ -8229,7 +8284,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let wc = repo
             .view()
             .get_wc_commit_id(workspace.workspace_name())
@@ -8337,7 +8392,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
 
@@ -8388,14 +8443,14 @@ mod tests {
 
         // Mutate the repo out-of-band, as the CLI would.
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let mut tx = repo.start_transaction();
         let wc_id = repo
             .view()
@@ -8415,7 +8470,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
 
         // Op 1: two commits, two bookmarks, working copy onto one of them.
@@ -8450,6 +8505,7 @@ mod tests {
         let rewritten = tx
             .repo_mut()
             .rewrite_commit(&second)
+            .block_on()
             .set_description("second change, described")
             .write();
         pollster::block_on(rewritten).unwrap();
@@ -8491,7 +8547,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -8621,7 +8677,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -8778,7 +8834,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -8866,7 +8922,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -8953,14 +9009,14 @@ mod tests {
     /// created, or the next CLI command would report a stale workspace.
     fn assert_workspace_fresh(root: &Path) {
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             root,
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         assert_eq!(workspace.working_copy().operation_id(), repo.op_id());
     }
 
@@ -9078,14 +9134,14 @@ mod tests {
     /// workspace state matches the repo head, like a CLI checkout would.
     fn check_out_working_copy(root: &Path) {
         let settings = test_settings();
-        let mut workspace = Workspace::load(
+        let mut workspace = load_workspace(
             &settings,
             root,
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let wc_id = repo
             .view()
             .get_wc_commit_id(WorkspaceName::DEFAULT)
@@ -9456,7 +9512,7 @@ mod tests {
         let before = backend.open(root).unwrap();
         let root_id = {
             let (_workspace, repo) = backend.load_repo_at_head(root).unwrap();
-            let root_commit = repo.store().root_commit();
+            let root_commit = repo.store().root_commit().block_on();
             node_id(repo.as_ref(), &root_commit)
         };
 
@@ -9881,7 +9937,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -9936,7 +9992,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10026,7 +10082,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10147,7 +10203,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10437,7 +10493,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10541,7 +10597,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10599,7 +10655,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10662,7 +10718,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10724,7 +10780,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10795,7 +10851,8 @@ mod tests {
         let merge_dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, merge_dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, merge_dir.path(), DEFAULT))
+                .unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
         let a = write_commit(&mut tx, vec![root_commit_id.clone()], "side a");
@@ -10821,7 +10878,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10903,7 +10960,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -10959,7 +11016,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11065,7 +11122,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11192,7 +11249,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11315,7 +11372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11460,7 +11517,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11562,7 +11619,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11612,7 +11669,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -11691,7 +11748,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let store = repo.store().clone();
         let mut tx = repo.start_transaction();
@@ -12004,7 +12061,7 @@ mod tests {
         let side_id = node_by_description(&before, "wip: side experiment").id.clone();
         let root_id = {
             let (_workspace, repo) = backend.load_repo_at_head(dir.path()).unwrap();
-            node_id(repo.as_ref(), &repo.store().root_commit())
+            node_id(repo.as_ref(), &repo.store().root_commit().block_on())
         };
         let refused = |destinations: &[&String], with_descendants| {
             let destinations: Vec<String> = destinations.iter().map(|d| (*d).clone()).collect();
@@ -12045,7 +12102,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, _repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         std::fs::write(dir.path().join(".gitignore"), "ignored.txt\n").unwrap();
         std::fs::write(dir.path().join("notes.txt"), "remember this\n").unwrap();
         std::fs::write(dir.path().join("ignored.txt"), "scratch\n").unwrap();
@@ -12381,6 +12438,38 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_refuse_another_workspaces_operation() {
+        use jj_lib::local_working_copy::LocalWorkingCopyFactory;
+
+        let dir = tempfile::tempdir().unwrap();
+        build_test_repo(dir.path());
+        let backend = test_backend();
+        let second = tempfile::tempdir().unwrap();
+        let (workspace, repo) = backend.load_repo_at_head(dir.path()).unwrap();
+        pollster::block_on(Workspace::init_workspace_with_existing_repo(
+            second.path(),
+            workspace.repo_path(),
+            &repo,
+            &LocalWorkingCopyFactory {},
+            WorkspaceName::new("second").to_owned(),
+            Some(DEFAULT),
+        ))
+        .unwrap();
+        let theirs = backend.open(second.path()).unwrap().working_copy;
+        backend.describe(second.path(), &theirs, "theirs").unwrap();
+        let head = || backend.load_repo_at_head(dir.path()).unwrap().1.op_id().clone();
+        let before = head();
+
+        let err = backend.undo(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("performed in workspace second"), "{err}");
+        assert_eq!(head(), before, "a refusal records nothing");
+        backend.undo(second.path()).unwrap();
+        let err = backend.redo(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("refusing to redo operation"), "{err}");
+        backend.redo(second.path()).unwrap();
+    }
+
+    #[test]
     fn revert_refuses_root_and_merge_operations() {
         let dir = tempfile::tempdir().unwrap();
         build_test_repo(dir.path());
@@ -12402,14 +12491,14 @@ mod tests {
         // heads; the next load merges them into a multi-parent operation,
         // which has no single inverse.
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let root_commit_id = repo.store().root_commit_id().clone();
         let mut tx1 = repo.start_transaction();
         write_commit(&mut tx1, vec![root_commit_id.clone()], "concurrent a");
@@ -12432,14 +12521,14 @@ mod tests {
     /// returns the shared change id the copies display.
     fn diverge_side_commit(root: &Path) -> String {
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             root,
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let snapshot = test_backend().open(root).unwrap();
         let side_id = node_by_description(&snapshot, "wip: side experiment").id.clone();
         let side = resolve_change_commit(&repo, &side_id).unwrap();
@@ -12450,7 +12539,7 @@ mod tests {
         ] {
             let mut tx = repo.start_transaction();
             pollster::block_on(
-                tx.repo_mut().rewrite_commit(&side).set_description(text).write(),
+                tx.repo_mut().rewrite_commit(&side).block_on().set_description(text).write(),
             )
             .unwrap();
             pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
@@ -12538,7 +12627,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();
@@ -12671,7 +12760,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();
@@ -12751,7 +12840,7 @@ mod tests {
         let backend = test_backend();
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();
@@ -12808,14 +12897,14 @@ mod tests {
         let side_id = node_by_description(&before, "wip: side experiment").id.clone();
 
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let feature = resolve_change_commit(&repo, &feature_id).unwrap();
         let side = resolve_change_commit(&repo, &side_id).unwrap();
         for (commit, op) in [(&feature, "point release at feature"), (&side, "point release at side")]
@@ -12910,14 +12999,14 @@ mod tests {
         // ...and the rewritten commit's committer comes from user config
         // (the original author is preserved by the rewrite).
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let wc_commit_id = repo
             .view()
             .get_wc_commit_id(WorkspaceName::DEFAULT)
@@ -13028,14 +13117,14 @@ mod tests {
     /// looks like to this one.
     fn make_workspace_stale(root: &Path) {
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             root,
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let wc_id = repo
             .view()
             .get_wc_commit_id(WorkspaceName::DEFAULT)
@@ -13044,7 +13133,7 @@ mod tests {
         let wc_commit = repo.store().get_commit(&wc_id).unwrap();
         let tree = file_tree(repo.store(), &[("other.txt", "rewritten\n")]);
         let mut tx = repo.start_transaction();
-        pollster::block_on(tx.repo_mut().rewrite_commit(&wc_commit).set_tree(tree).write())
+        pollster::block_on(tx.repo_mut().rewrite_commit(&wc_commit).block_on().set_tree(tree).write())
             .unwrap();
         pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
         pollster::block_on(tx.commit("rewrite from elsewhere")).unwrap();
@@ -13115,14 +13204,14 @@ mod tests {
         );
         assert!(!dir.path().join("sneaky.txt").exists());
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let sneaky = RepoPathBuf::from_internal_string("sneaky.txt").unwrap();
         let preserved = repo.view().heads().iter().any(|id| {
             let commit = repo.store().get_commit(id).unwrap();
@@ -13159,14 +13248,14 @@ mod tests {
         // working copy was last updated at: reparent the op chain past it,
         // then delete its object.
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let lost_id = workspace.working_copy().operation_id().clone();
         let lost_op = pollster::block_on(repo.loader().load_operation(&lost_id)).unwrap();
         let dest = pollster::block_on(lost_op.parents()).unwrap().remove(0);
@@ -13303,7 +13392,11 @@ mod tests {
     /// Returns the first change's snapshot node id.
     fn build_colocated_repo(root: &Path, backend: &JjBackend) -> String {
         let settings = test_settings();
-        pollster::block_on(Workspace::init_colocated_git(&settings, root, gix::hash::Kind::Sha1)).unwrap();
+        let hash = gix::hash::Kind::Sha1;
+        pollster::block_on(Workspace::init_colocated_git(
+            &settings, root, DEFAULT, hash,
+        ))
+        .unwrap();
         // The backend loads its own settings (`UserConfigSource::None`), so
         // author identity has to come from repo config — like any real repo
         // has. Push refuses authorless commits, exactly like the CLI.
@@ -13529,6 +13622,9 @@ mod tests {
         let backend = test_backend();
         let _first = build_colocated_repo(dir.path(), &backend);
         add_bare_origin(dir.path(), bare.path());
+        // `git.push` may be a list since jj 0.46.
+        let identity = "user.name = \"Test User\"\nuser.email = \"test@example.com\"\n";
+        write_repo_config(dir.path(), &format!("{identity}git.push = [\"origin\"]\n"));
 
         // Pushing a new bookmark creates the remote branch and starts
         // tracking it; an immutable target (main is trunk) is fine — a
@@ -13697,14 +13793,14 @@ mod tests {
         backend.new_change(dir.path(), &first).unwrap();
         let sibling = backend.open(dir.path()).unwrap().working_copy;
         let settings = test_settings();
-        let workspace = Workspace::load(
+        let workspace = load_workspace(
             &settings,
             dir.path(),
             &default_backend_factories(),
             &default_working_copy_factories(),
         )
         .unwrap();
-        let repo = pollster::block_on(workspace.repo_loader().load_at_head()).unwrap();
+        let repo = pollster::block_on(workspace.load_at_head()).unwrap();
         let ours_commit = resolve_change_commit(&repo, &wc).unwrap();
         let sibling_commit = resolve_change_commit(&repo, &sibling).unwrap();
         for (commit, op) in [(&ours_commit, "release at ours"), (&sibling_commit, "release at sibling")] {
@@ -14061,8 +14157,9 @@ mod tests {
     #[test]
     fn landing_leaves_remote_descendants_beyond_the_graph_limit_on_their_original_commits() {
         let dir = tempfile::tempdir().unwrap();
+        let settings = test_settings();
         let (_, repo) =
-            pollster::block_on(Workspace::init_simple(&test_settings(), dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let root = repo.store().root_commit_id().clone();
         let mut tx = repo.start_transaction();
         let lower = write_commit(&mut tx, vec![root.clone()], "lower");
@@ -14107,7 +14204,7 @@ mod tests {
         // No rewritten copy of any of the remote-only commits should be visible here.
         let copies = resolve_revset_text(&workspace, repo.as_ref(), r#"description(substring:"teammate")"#)
             .unwrap();
-        assert!(copies.evaluate(repo.as_ref()).unwrap().is_empty().unwrap());
+        assert!(pollster::block_on(copies.evaluate(repo.as_ref()).unwrap().is_empty()).unwrap());
     }
 
     /// Their commit moves only when something of the user's sits on it:
@@ -16898,6 +16995,7 @@ mod tests {
             pollster::block_on(
                 tx.repo_mut()
                     .rewrite_commit(&commit)
+                    .block_on()
                     .set_description("first change (rewritten)")
                     .write(),
             )
@@ -17311,7 +17409,7 @@ mod tests {
         let snapshot = backend.open(dir.path()).unwrap();
         assert_eq!(
             snapshot.operations[0].description,
-            "fetch from git remote(s) mirror,upstream"
+            "fetch from git remote(s) mirror, upstream"
         );
 
         // An explicitly-named unknown remote refuses (curated deviation —
@@ -18622,7 +18720,7 @@ mod tests {
     fn build_conflicted_repo(root: &Path, backend: &JjBackend) -> (String, String, String) {
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, root)).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, root, DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();
@@ -19040,7 +19138,7 @@ mod tests {
         // C ends up carrying a conflict with three sides (A, B, and C).
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path())).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();

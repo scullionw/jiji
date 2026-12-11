@@ -455,10 +455,9 @@ pub trait RepoBackend: Send + Sync {
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Point an existing local bookmark at a change (`jj bookmark move
-    /// <name> --to <rev>`). One curated deviation from the CLI: backwards
-    /// and sideways moves are allowed without a flag — Jiji's plan/confirm
-    /// step is the explicit acknowledgment `--allow-backwards` provides —
-    /// and the outcome summary names the direction instead.
+    /// <name> --to <rev>`). Backwards and sideways moves go through, as in
+    /// jj 0.48, and where the CLI warns about one the outcome summary names
+    /// the direction.
     fn move_bookmark(
         &self,
         path: &Path,
@@ -627,7 +626,7 @@ pub trait RepoBackend: Send + Sync {
     /// Per-remote branch selection follows the CLI too:
     /// `remotes.<name>.fetch-bookmarks`/`fetch-tags` when set, else the
     /// remote's fetch refspecs from git config. The op description matches
-    /// the CLI's (`fetch from git remote(s) a,b` in remote-listing order),
+    /// the CLI's (`fetch from git remote(s) a, b` in remote-listing order),
     /// and a fetch that changes nothing records nothing.
     ///
     /// One curated deviation, documented on the implementation: an
@@ -879,7 +878,8 @@ pub trait RepoBackend: Send + Sync {
     /// Recorded with the CLI's own description, so this and `jj undo` in a
     /// terminal share one stack. Git-tracking state stays current, as in
     /// `restore_operation`. With nothing left to undo it records nothing;
-    /// a merge of concurrent operations is not undone. The mock refuses.
+    /// a merge of concurrent operations is not undone, nor, as in jj 0.46,
+    /// an operation performed in another workspace. The mock refuses.
     fn undo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
         let _ = path;
         Err(BackendError::MutationFailed(
@@ -889,7 +889,8 @@ pub trait RepoBackend: Send + Sync {
 
     /// Redo what the last undo undid, as `jj redo` does, stepping forward
     /// again through repeated undos. Without an undo to redo it records
-    /// nothing. The mock refuses.
+    /// nothing; an undo performed in another workspace is refused. The mock
+    /// refuses.
     fn redo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
         let _ = path;
         Err(BackendError::MutationFailed(

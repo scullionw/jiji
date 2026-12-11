@@ -407,7 +407,7 @@ mod tests {
         config.add_layer(
             ConfigLayer::parse(ConfigSource::User, user_layer).expect("test layer must parse"),
         );
-        UserSettings::from_config(config).expect("test settings must build")
+        UserSettings::from_config_and_home_dir(config, None).expect("test settings must build")
     }
 
     #[test]

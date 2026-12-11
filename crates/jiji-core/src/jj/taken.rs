@@ -744,7 +744,7 @@ fn onto_base(
         let mut resting: Vec<String> = repo
             .view()
             .local_bookmarks()
-            .filter(|(_, target)| target.added_ids().any(|id| foreign.contains(id)))
+            .filter(|(_, target)| target.present_adds().any(|id| foreign.contains(id)))
             .map(|(name, _)| format!("\u{201c}{}\u{201d}", name.as_str()))
             .collect();
         if !own_above.is_empty() {
@@ -788,7 +788,7 @@ fn onto_base(
     let mut carried: Vec<String> = repo
         .view()
         .local_bookmarks()
-        .filter(|(_, target)| target.added_ids().any(|id| own_above.contains(id)))
+        .filter(|(_, target)| target.present_adds().any(|id| own_above.contains(id)))
         .map(|(name, _)| format!("\u{201c}{}\u{201d}", name.as_str()))
         .collect();
     carried.sort();

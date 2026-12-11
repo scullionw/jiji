@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Built on jj 0.48 (jj-lib 0.48.0, up from 0.45.1), so Jiji reads and
+  writes repositories the way current `jj` does. In a colocated
+  repository, describing the working copy leaves Git's staging area as
+  it was, as `jj describe` does since jj 0.47.
+- ⌘Z and ⇧⌘Z refuse an operation performed in another workspace, as
+  `jj undo` and `jj redo` do since jj 0.46; the status bar names the
+  workspace, and Revert in Operations still backs such an operation out.
+  Jiji's own operations now carry the name of their workspace, as the
+  CLI's do, so `jj undo` in another workspace refuses them too.
+
 ## 0.8.0 - 2026-12-10
 
 ⌘Z undoes the last operation now, and Jiji can take alpha builds between

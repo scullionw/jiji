@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use jj_lib::config::{ConfigLayer, ConfigResolutionContext, ConfigSource, StackedConfig};
 use jj_lib::revset::RevsetAliasesMap;
 use jj_lib::settings::UserSettings;
+use jj_lib::store_factories::read_commit_backend_type;
 use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkspaceLoaderFactory as _};
 
 use crate::backend::BackendError;
@@ -173,16 +174,19 @@ fn resolved_settings(
     let environment: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect();
+    // Read from disk before the repo loads, as the CLI does.
+    let commit_backend_name = repo_path.and_then(|path| read_commit_backend_type(path).ok());
     let context = ConfigResolutionContext {
         home_dir: home_dir.as_deref(),
         repo_path,
         workspace_path,
+        commit_backend_name: commit_backend_name.as_deref(),
         command: None,
         hostname: &hostname,
         environment: &environment,
     };
     let config = jj_lib::config::resolve(config, &context).map_err(config_err)?;
-    UserSettings::from_config(config).map_err(config_err)
+    UserSettings::from_config_and_home_dir(config, home_dir).map_err(config_err)
 }
 
 fn user_level_config(user_config: &UserConfigSource) -> Result<StackedConfig, BackendError> {
