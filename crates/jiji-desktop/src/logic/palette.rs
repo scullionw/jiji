@@ -823,6 +823,16 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                 .keywords("git fetch upstream pull remote sync check"),
             );
         }
+        items.push(
+            item(
+                "repo.newWorkspace",
+                "Repository",
+                "New workspace…",
+                IconName::Workspaces,
+                intent(UiIntent::NewWorkspace { revision: None }),
+            )
+            .keywords("jj workspace add worktree folder agent"),
+        );
     }
     if ctx.can_undo {
         items.push(

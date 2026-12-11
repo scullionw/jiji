@@ -1269,9 +1269,15 @@ impl WorkbenchView {
         // Labels ride the row only as far as the title can spare: whatever
         // does not fit is counted, never clipped.
         let bookmarks = row_bookmarks(style.snapshot, row);
+        // Other workspaces whose working copy this is; the open one's is
+        // the `@` node itself.
+        let workspaces: Vec<&str> = (style.snapshot.workspaces.iter())
+            .filter(|w| !w.is_current && w.working_copy_node.as_deref() == Some(&node.id))
+            .map(|w| w.name.as_str())
+            .collect();
         let mut labels = RowLabels::new(
             style.label_room(node, title, gutter_w),
-            bookmarks.len() + node.tags.len(),
+            bookmarks.len() + node.tags.len() + workspaces.len(),
         );
         if is_compare_base && labels.fits(62.) {
             labels.add(
@@ -1281,6 +1287,15 @@ impl WorkbenchView {
                         "The diff pane measures the selection against this change",
                     )),
             );
+        }
+        // Whose working copy this is comes first, as jj names it: `review@`.
+        for name in workspaces {
+            let shown = format!("{name}@");
+            let natural = mono_width(&shown).min(REF_MAX) + LABEL_PAD;
+            if let Some(granted) = labels.grant(natural, REF_MIN + LABEL_PAD, &shown) {
+                let label = ref_label(None, shown, cx);
+                labels.add(label.when(granted < natural, |label| label.max_w(px(granted))));
+            }
         }
         for (bx, bookmark) in bookmarks.into_iter().enumerate() {
             let (glyph, tone, sync_label) = sync_glyph(bookmark.sync);

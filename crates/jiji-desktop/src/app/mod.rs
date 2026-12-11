@@ -150,6 +150,11 @@ pub enum UiIntent {
     GiveBack {
         number: u64,
     },
+    /// Open Workspaces on the New Workspace tray: its working copy starts
+    /// on `revision` when one is named, else where jj's default puts it.
+    NewWorkspace {
+        revision: Option<String>,
+    },
 }
 
 /// The breadcrumb after a mutation: what happened and which operation

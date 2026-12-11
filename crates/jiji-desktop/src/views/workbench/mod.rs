@@ -528,7 +528,10 @@ impl WorkbenchView {
     fn take_intents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let intent = self.app.update(cx, |model, _| {
             model.take_intent(|intent| {
-                !matches!(intent, UiIntent::Land { .. } | UiIntent::Ship { .. })
+                !matches!(
+                    intent,
+                    UiIntent::Land { .. } | UiIntent::Ship { .. } | UiIntent::NewWorkspace { .. }
+                )
             })
         });
         let Some(intent) = intent else {

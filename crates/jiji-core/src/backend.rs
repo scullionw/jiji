@@ -1014,9 +1014,10 @@ pub trait RepoBackend: Send + Sync {
     /// working copy with Git and `git.colocate` is on, and it takes the
     /// open workspace's sparse patterns. Both operations jj records are
     /// the open workspace's. Refuses an empty name, a name taken, and a
-    /// folder with anything in it, before anything is made. The outcome's
-    /// target is the new working copy; the folder, as jj recorded it, is
-    /// the new workspace's `WorkspaceSummary::path` in the next snapshot.
+    /// folder with anything in it, before anything is made. The outcome
+    /// names no change to select, so the open workspace's selection stays;
+    /// the folder, as jj recorded it, is the new workspace's
+    /// `WorkspaceSummary::path` in the next snapshot.
     fn add_workspace(
         &self,
         path: &Path,

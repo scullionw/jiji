@@ -11,6 +11,14 @@
   workspace, and Revert in Operations still backs such an operation out.
   Jiji's own operations now carry the name of their workspace, as the
   CLI's do, so `jj undo` in another workspace refuses them too.
+- The Workspaces section lists the repository's workspaces, each with its
+  folder and its working copy, opens one in a tab, and forgets one as
+  `jj workspace forget` does: its folder stays on disk, and a colocated
+  workspace's Git worktree is unlinked. New workspace…, there, in the
+  command palette or as New Workspace Here… in a change's right-click menu,
+  works as `jj workspace add` does, a Git worktree included in a colocated
+  repository, and opens the new workspace in a tab. In the graph, another
+  workspace's working copy carries its name, as `review@`.
 
 ## 0.8.0 - 2026-12-10
 

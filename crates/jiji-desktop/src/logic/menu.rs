@@ -490,7 +490,7 @@ fn change_menu(
         IconName::Plus,
         MenuAction::NewChild(id()),
     ));
-    // On any change, immutable ones too: a merge rewrites nothing. Not on
+    // On any change, immutable ones too: neither rewrites anything. Not on
     // a row that stands for a rewritten commit, which nothing can build on.
     if can_merge(node) {
         change.push(MenuItem::new(
@@ -498,6 +498,14 @@ fn change_menu(
             "New Merge Change…",
             IconName::GitMerge,
             intent(UiIntent::Merge),
+        ));
+        change.push(MenuItem::new(
+            "change.workspace",
+            "New Workspace Here…",
+            IconName::Workspaces,
+            intent(UiIntent::NewWorkspace {
+                revision: Some(id()),
+            }),
         ));
     }
     if avail.edit {
@@ -1572,6 +1580,7 @@ mod tests {
                     "change.describe",
                     "change.new",
                     "change.merge",
+                    "change.workspace",
                     "change.edit",
                     "change.duplicate",
                     "change.revert",
@@ -1635,6 +1644,7 @@ mod tests {
             [
                 "change.new",
                 "change.merge",
+                "change.workspace",
                 "change.duplicate",
                 "change.revert",
                 "change.bookmark"

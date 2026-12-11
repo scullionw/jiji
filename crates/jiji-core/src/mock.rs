@@ -973,10 +973,10 @@ pub fn mutation_outcome(
                 Some(id) => find(id)?.id.clone(),
                 None => snapshot.trunk_target.clone().unwrap_or_default(),
             };
-            Ok(recorded(
-                format!("Created workspace {name} on {parent}"),
-                &parent,
-            ))
+            Ok(MutationOutcome {
+                target_change: None,
+                ..recorded(format!("Created workspace {name} on {parent}"), "")
+            })
         }
         MockMutation::ForgetWorkspace { name } => Ok(MutationOutcome {
             target_change: None,

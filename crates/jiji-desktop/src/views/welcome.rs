@@ -33,7 +33,7 @@ impl WelcomeView {
     }
 }
 
-fn short_path(path: &str) -> String {
+pub(super) fn short_path(path: &str) -> String {
     if let Some(home) = std::env::var_os("HOME") {
         let home = home.to_string_lossy();
         if let Some(rest) = path.strip_prefix(home.as_ref()) {

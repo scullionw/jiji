@@ -9,14 +9,11 @@ pub mod publish;
 pub mod search;
 mod welcome;
 pub mod workbench;
+mod workspaces;
 
-use gpui::{
-    actions, div, prelude::*, AnyView, App, Context, FocusHandle, Focusable, KeyBinding, Render,
-    Window,
-};
+use gpui::{actions, prelude::*, AnyView, App, FocusHandle, Focusable, KeyBinding, Window};
 
 use crate::app::Section;
-use crate::ui::{empty_state, IconName};
 
 actions!(views, [ConfirmPlan]);
 
@@ -63,24 +60,10 @@ pub fn build(
             let focus = view.focus_handle(cx);
             (view.into(), Some(focus))
         }
-        Some(section) => (cx.new(|_| Placeholder { section }).into(), None),
-    }
-}
-
-/// A section that has not arrived yet.
-struct Placeholder {
-    section: Section,
-}
-
-impl Render for Placeholder {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(empty_state(
-            IconName::Workspaces,
-            self.section.label(),
-            "Switching between this repository's workspaces, and recovering a stale one, \
-             arrive here in a later release.",
-            Some("jj workspace list".into()),
-            cx,
-        ))
+        Some(Section::Workspaces) => {
+            let view = cx.new(|cx| workspaces::WorkspacesView::new(window, cx));
+            let focus = view.focus_handle(cx);
+            (view.into(), Some(focus))
+        }
     }
 }

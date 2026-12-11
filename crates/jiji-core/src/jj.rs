@@ -3501,7 +3501,7 @@ impl RepoBackend for JjBackend {
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary: format!("Created workspace {name} on {}", name_list(&on)),
-            target_change: Some(short_change_id(new_repo.as_ref(), &wc)),
+            target_change: None,
         })
     }
 
@@ -13512,19 +13512,20 @@ mod tests {
         assert_eq!(before.workspaces[0].path.as_deref(), root.to_str());
         let id = |description| node_by_description(&before, description).id.clone();
         let (trunk, feature) = (id("release: cut 1.0"), id("feat: first change"));
-        let parents_of = |target: Option<String>| {
-            let nodes = backend.open(&root).unwrap().nodes;
-            let node = nodes.into_iter().find(|n| Some(&n.id) == target.as_ref());
-            node.unwrap().parents
+        let parents_of = |name: &str| {
+            let snapshot = backend.open(&root).unwrap();
+            let added = snapshot.workspaces.iter().find(|w| w.name == name).unwrap();
+            let wc = added.working_copy_node.as_deref().unwrap();
+            let node = snapshot.nodes.iter().find(|n| n.id == wc).unwrap();
+            node.parents.clone()
         };
 
         let agent = base.join("repo-agent");
-        let outcome = backend.add_workspace(&root, "agent", &agent, None).unwrap();
+        backend.add_workspace(&root, "agent", &agent, None).unwrap();
         let after = backend.open(&root).unwrap();
         let added = after.workspaces.iter().find(|w| w.name == "agent").unwrap();
         assert_eq!(added.path.as_deref(), agent.to_str());
-        assert_eq!(added.working_copy_node, outcome.target_change);
-        assert_eq!(parents_of(outcome.target_change), [trunk]);
+        assert_eq!(parents_of("agent"), [trunk]);
         let created = "create initial working-copy commit in workspace agent";
         assert_eq!(after.operations[0].description, created);
         assert_eq!(after.operations[1].description, "add workspace 'agent'");
@@ -13538,8 +13539,10 @@ mod tests {
         assert_workspace_fresh(&agent);
 
         let review = base.join("repo-review");
-        let added = backend.add_workspace(&root, "review", &review, Some(&feature));
-        assert_eq!(parents_of(added.unwrap().target_change), [feature]);
+        backend
+            .add_workspace(&root, "review", &review, Some(&feature))
+            .unwrap();
+        assert_eq!(parents_of("review"), [feature]);
     }
 
     /// jj's refusals, each before anything is made or recorded.

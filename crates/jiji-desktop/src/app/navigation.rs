@@ -200,6 +200,7 @@ impl AppModel {
             | UiIntent::Ship { .. }
             | UiIntent::TakeOver { .. }
             | UiIntent::GiveBack { .. } => Section::Publish,
+            UiIntent::NewWorkspace { .. } => Section::Workspaces,
             _ => Section::Workbench,
         };
         let navigated = self.section() != section;
