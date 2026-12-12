@@ -476,11 +476,7 @@ impl WorkbenchView {
                     input.set_text("", cx);
                     input.set_rows(None, cx);
                 });
-                // The split panel reads the change's own diff.
-                if self.compare != CompareMode::Parent || self.diff.ignore_whitespace {
-                    self.diff.ignore_whitespace = false;
-                    self.set_compare(CompareMode::Parent, cx);
-                }
+                self.show_editable_diff(cx);
                 window.focus(&self.header.tray_focus, cx);
             }
             _ => window.focus(&self.header.tray_focus, cx),

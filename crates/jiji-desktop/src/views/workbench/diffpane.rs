@@ -267,6 +267,18 @@ impl WorkbenchView {
             .unwrap_or_default()
     }
 
+    /// Split and conflict resolution both act on the exact parent diff.
+    pub(super) fn show_editable_diff(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |model, cx| {
+            let ui = &mut model.tab_mut().ui;
+            ui.annotate = None;
+            ui.evolution = None;
+            cx.notify();
+        });
+        self.diff.ignore_whitespace = false;
+        self.set_compare(CompareMode::Parent, cx);
+    }
+
     pub(super) fn set_compare(&mut self, mode: CompareMode, cx: &mut Context<Self>) {
         let (_, node) = self.subject(cx);
         self.diff.pinned_to = match &mode {
@@ -658,6 +670,7 @@ impl WorkbenchView {
             UiIntent::Layout(layout) => self.set_layout(layout, cx),
             UiIntent::FileTree => self.set_tree(!self.diff.tree_on, cx),
             UiIntent::Conflict(path) => {
+                self.show_editable_diff(cx);
                 if let Some(key) = &self.diff.want {
                     self.diff.open_conflict = Some((key.id.clone(), path));
                     if self.diff.fresh() {

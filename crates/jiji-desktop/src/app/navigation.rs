@@ -131,8 +131,6 @@ impl AppModel {
         let jump = |model: &mut Self, id: &str, cx: &mut Context<Self>| {
             model.jump_to_change(id, cx);
             if let Some(path) = file.filter(|_| model.ui().selected_node.as_deref() == Some(id)) {
-                model.tab_mut().ui.annotate = None;
-                model.tab_mut().ui.evolution = None;
                 model.send_intent(UiIntent::Conflict(path), cx);
             }
         };

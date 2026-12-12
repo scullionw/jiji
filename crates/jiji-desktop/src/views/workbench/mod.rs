@@ -1802,6 +1802,10 @@ mod tests {
         assert!(changing(&menu).is_empty());
         model.update(cx, |model, cx| {
             model.close_menu(cx);
+            model.open_evolution(model.ui().selected_node.clone().unwrap(), cx);
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, cx| {
             model.send_intent(
                 crate::app::UiIntent::Split {
                     into: false,
@@ -1811,9 +1815,41 @@ mod tests {
             );
         });
         cx.run_until_parked();
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
+            assert!(view.app.read(cx).ui().evolution.is_none());
             assert!(view.diff.fresh());
             assert!(view.diff.loaded.as_ref().unwrap().0.editable());
+            assert!(view.split_picks().is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_conflict_opens_the_editable_file_over_any_comparison(cx: &mut TestAppContext) {
+        let (_dir, model, window) = mock_workbench("open-conflict", cx);
+        let view = workbench(window, cx);
+        view.update(cx, |view, cx| {
+            view.diff.ignore_whitespace = true;
+            view.set_compare(CompareMode::Trunk, cx);
+        });
+        model.update(cx, |m, cx| {
+            m.open_annotate(m.ui().selected_node.clone().unwrap(), VIEWPORT.into(), cx);
+        });
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            m.reveal_file("pmwzqkvt".into(), Some(CONFLICTED.into()), cx)
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(view.app.read(cx).ui().annotate.is_none());
+            let key = &view.diff.loaded.as_ref().unwrap().0;
+            assert!(view.diff.fresh() && key.editable());
+            assert_eq!(key.id, "pmwzqkvt");
+            assert!(view
+                .surface
+                .read(cx)
+                .files()
+                .iter()
+                .any(|f| f.has_conflict && f.path == CONFLICTED));
         });
     }
 
