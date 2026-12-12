@@ -473,7 +473,7 @@ impl AppModel {
         self.tabs.iter_mut().find(|tab| tab.id == id)
     }
 
-    fn tab_for_path(&mut self, path: &str) -> Option<&mut Tab> {
+    pub(crate) fn tab_for_path(&mut self, path: &str) -> Option<&mut Tab> {
         self.tabs
             .iter_mut()
             .find(|tab| tab.path.as_deref() == Some(path))
@@ -724,7 +724,12 @@ impl AppModel {
         .detach();
     }
 
-    fn set_error_for(&mut self, path: &str, message: Option<CommandError>, cx: &mut Context<Self>) {
+    pub(crate) fn set_error_for(
+        &mut self,
+        path: &str,
+        message: Option<CommandError>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.tab_for_path(path) {
             tab.ui.error = message;
             cx.notify();

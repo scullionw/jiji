@@ -25,11 +25,7 @@ pub fn build(kind: Overlay, window: &mut Window, cx: &mut App) -> AnyView {
             });
         let mut panel = Panel {
             path: model.repo_path().unwrap_or_default(),
-            op: model
-                .snapshot()
-                .and_then(|s| s.operations.first())
-                .map(|o| o.id.clone())
-                .unwrap_or_default(),
+            op: String::new(),
             trap: Trap::new(cx),
             scroll: ScrollHandle::new(),
             action: None,
@@ -78,55 +74,88 @@ impl Panel {
         }
         self.busy = true;
         cx.notify();
-        let (action, op, repo) = (self.action.clone(), self.op.clone(), self.path.clone());
+        let repo = self.path.clone();
+        let action = self.action.clone();
+        let mut op = self.op.clone();
+        let restore = match &action {
+            Some(ArchiveAction::Unhide(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let started = std::time::Instant::now();
         let job = app
             .read(cx)
             .bg(cx, move |host| -> crate::host::HostResult<_> {
                 let _lock = apply.then(|| host.workflow_lock(&repo)).transpose()?;
                 let path = Path::new(&repo);
-                let entries = match &action {
+                let entries = match action {
                     None => host.backend().hidden(path)?,
-                    Some(a) => vec![host.backend().archive_at_operation(path, a, &op, !apply)?],
+                    Some(action) => {
+                        if !apply {
+                            op = host
+                                .load_and_publish(&repo)?
+                                .operations
+                                .first()
+                                .map(|o| o.id.clone())
+                                .unwrap_or_default();
+                        }
+                        vec![host
+                            .backend()
+                            .archive_at_operation(path, &action, &op, !apply)?]
+                    }
                 };
-                let updated = apply.then(|| host.load_and_publish(&repo)).transpose()?;
-                Ok((entries, updated))
+                // A failed refresh does not undo the archive write.
+                let updated = apply.then(|| host.load_and_publish(&repo));
+                Ok((entries, op, updated))
             });
         let path = self.path.clone();
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            if this.upgrade().is_none() && apply {
-                if let Err(err) = result {
-                    app.update(cx, |m, cx| {
-                        if m.repo_path().as_ref() == Some(&path) {
-                            m.set_error(err.message, cx);
+            let mounted = this.upgrade().is_some();
+            match result {
+                Ok((_, _, Some(updated))) => app.update(cx, |m, cx| {
+                    // The archive also changes Git refs outside jj's Undo.
+                    if let Some(tab) = m.tab_for_path(&path) {
+                        tab.ui.last_mutation.take_if(|b| b.at <= started);
+                        cx.notify();
+                    }
+                    let active = m.repo_path().as_ref() == Some(&path);
+                    if active
+                        && mounted
+                        && matches!(m.overlay, Some(Overlay::Hide | Overlay::Hidden))
+                    {
+                        m.close_overlay(cx);
+                    }
+                    match updated {
+                        Err(err) => m.set_error_for(&path, Some(err), cx),
+                        Ok(snapshot) => {
+                            m.apply_snapshot(snapshot.clone(), cx);
+                            if let Some(id) = restore.filter(|_| active) {
+                                let node =
+                                    snapshot.nodes.iter().find(|n| id.starts_with(&n.change_id));
+                                let target =
+                                    node.map_or_else(|| short_id(&id, 8).into(), |n| n.id.clone());
+                                m.reveal_change(target, cx);
+                            }
                         }
+                    }
+                }),
+                Err(err) if apply && !mounted => {
+                    app.update(cx, |m, cx| m.set_error_for(&path, Some(err), cx))
+                }
+                preview => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        match preview {
+                            Err(err) => this.error = Some(err.message),
+                            Ok((entries, op, _)) => {
+                                this.op = op;
+                                this.entries = entries;
+                            }
+                        }
+                        cx.notify();
                     });
                 }
-                return;
             }
-            let _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Err(err) => this.error = Some(err.message),
-                    Ok((entries, None)) => this.entries = entries,
-                    Ok((_, Some(snapshot))) => app.update(cx, |m, cx| {
-                        if m.repo_path().as_ref() != Some(&path) {
-                            return;
-                        }
-                        m.apply_snapshot(snapshot.clone(), cx);
-                        // Recovery also restores Git refs, outside the jj operation.
-                        m.dismiss_breadcrumb(cx);
-                        m.close_overlay(cx);
-                        if let Some(ArchiveAction::Unhide(id)) = &this.action {
-                            let node = snapshot.nodes.iter().find(|n| id.starts_with(&n.change_id));
-                            let target =
-                                node.map_or_else(|| short_id(id, 8).into(), |n| n.id.clone());
-                            m.reveal_change(target, cx);
-                        }
-                    }),
-                }
-                cx.notify();
-            });
         })
         .detach();
     }
@@ -161,13 +190,19 @@ impl Render for Panel {
             body = body.child("Restore these changes and their bookmarks together. Your working copy stays in place.");
         }
         if let Some(error) = &self.error {
-            body = body.child(
-                div()
-                    .id("archive-error")
-                    .alert(error.clone())
-                    .text_color(t.danger)
-                    .child(error.clone()),
-            );
+            body = body
+                .child(
+                    div()
+                        .id("archive-error")
+                        .alert(error.clone())
+                        .text_color(t.danger)
+                        .child(error.clone()),
+                )
+                .child(
+                    btn("retry", "Refresh preview")
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.load(this.action.clone(), cx))),
+                );
         } else if self.entries.is_empty() {
             body = body.child(if self.busy {
                 "Checking the archive…"
@@ -308,15 +343,37 @@ fn unhide_restores_the_group_without_switching_the_working_copy(cx: &mut gpui::T
     };
     let preview = open(Overlay::Hide, cx);
     preview.read_with(cx, |p, _| assert!(p.ready(), "{:?}", p.error));
+    // A stale confirmation must refuse, but a new preview can proceed.
+    backend.create_bookmark(root, "kept", &parent).unwrap();
+    press(window.into(), "cmd-enter", cx);
+    assert!(root.join("draft").exists());
+    preview.update(cx, |p, cx| {
+        assert!(p.error.is_some());
+        p.load(p.action.clone(), cx);
+    });
+    cx.run_until_parked();
     press(window.into(), "cmd-enter", cx);
     assert!(!root.join("draft").exists());
     let later = save("other", cx);
+    model.update(cx, |m, cx| {
+        m.mutate_quiet(cx, |b, path| b.delete_bookmark(path, "kept"))
+    });
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| assert!(m.ui().last_mutation.is_some()));
     let list = open(Overlay::Hidden, cx);
     list.update(cx, |p, cx| {
         p.load(Some(ArchiveAction::Unhide(p.entries[0].id.clone())), cx)
     });
     cx.run_until_parked();
-    press(window.into(), "cmd-enter", cx);
+    // The restore finishes after the overlay has gone away.
+    list.update(cx, |p, cx| p.run(true, cx));
+    drop(list);
+    model.update(cx, |m, cx| m.close_overlay(cx));
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.ui().last_mutation.is_none());
+        assert_eq!(m.ui().selected_node.as_ref(), Some(&tip));
+    });
     let restored = backend.open(root).unwrap();
     assert_eq!(restored.working_copy, later);
     assert!(restored
