@@ -697,27 +697,13 @@ fn run_land_step(
             let land = forge
                 .pr_land_state(*number, trunk)
                 .map_err(|err| err.to_string())?;
-            if land.state == PrState::Merged {
-                return Ok(format!(
-                    "#{number} already merged on GitHub — run Land again to reconcile"
-                ));
-            }
-            if land.auto_merge_enabled {
-                return Ok(format!("auto-merge is already enabled on #{number}"));
-            }
-            if land.in_merge_queue {
-                return Ok(format!("#{number} is already in the merge queue"));
+            if let Some(note) = automation_status(*number, &land, trunk)? {
+                return Ok(note);
             }
             if land.stack.is_some() {
                 return Ok(format!(
                     "#{number} is in a GitHub stack now, which Jiji merges itself — run \
                      Land again when its checks pass"
-                ));
-            }
-            if land.is_draft {
-                return Ok(format!(
-                    "#{number} is still a draft — auto-merge cannot arm until it is \
-                     marked ready for review"
                 ));
             }
             // Auto-merge merges into whatever the base is when the checks
@@ -769,13 +755,8 @@ fn run_land_step(
             let land = forge
                 .pr_land_state(*number, trunk)
                 .map_err(|err| err.to_string())?;
-            if land.state == PrState::Merged {
-                return Ok(format!(
-                    "#{number} already merged on GitHub — run Land again to reconcile"
-                ));
-            }
-            if land.in_merge_queue {
-                return Ok(format!("#{number} is already in the merge queue"));
+            if let Some(note) = automation_status(*number, &land, trunk)? {
+                return Ok(note);
             }
             if land.queue_method != Some(*method) {
                 return Err(format!(

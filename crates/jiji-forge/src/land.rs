@@ -1027,6 +1027,33 @@ pub(crate) fn classify_candidate(
     }
 }
 
+// A review, draft or failing required check can arrive after the
+// preview. Bypass only applies to direct merges, never automation.
+fn automation_status(
+    number: u64,
+    land: &PrLandState,
+    trunk: &str,
+) -> Result<Option<String>, String> {
+    match classify_candidate(
+        number,
+        land,
+        &land.base_branch,
+        trunk,
+        &LandOptions::default(),
+    ) {
+        Readiness::Ready | Readiness::WaitingOnAutomatable(_) => Ok(None),
+        Readiness::AutomationRunning(note) => Ok(Some(note)),
+        Readiness::AlreadyMerged => Ok(Some(format!(
+            "#{number} already merged on GitHub — run Land again to reconcile"
+        ))),
+        Readiness::Blocked(blockers) => Err(blockers
+            .into_iter()
+            .map(|b| b.message)
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
+}
+
 /// The merge method for a repo's capabilities. A requested method is
 /// honored only if the repo allows it (`None` answered otherwise — the
 /// caller phrases the blocker); with nothing requested, squash is

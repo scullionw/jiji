@@ -563,6 +563,9 @@ fn ready_candidate_plans_merge_and_full_reconcile() {
     let mut forge = StubLandForge::default();
     forge.states.insert(1, ready_state());
 
+    let mut second = ready_state();
+    second.base_branch = "auth".into();
+    forge.states.insert(7, second);
     let plan = plan_land(&snap, &prs, &forge_repo(), "profile", &forge, &at_plan(), &opts()).unwrap();
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert_eq!(
@@ -625,8 +628,11 @@ fn ready_candidate_plans_merge_and_full_reconcile() {
     assert_eq!(plan.segments.len(), 2);
     assert_eq!(plan.segments[0].status, LandSegmentStatus::Landing);
     assert_eq!(plan.segments[1].status, LandSegmentStatus::Stacked);
-    // Only the candidate was asked for fresh state.
-    assert_eq!(forge.calls.borrow().as_slice(), ["land_state:1"]);
+    // Both PRs would be written, so both need a fresh read.
+    assert_eq!(
+        forge.calls.borrow().as_slice(),
+        ["land_state:1", "land_state:7"]
+    );
 }
 
 /// Someone else's open pull request: `head` into `base`, opened by
@@ -1434,6 +1440,92 @@ fn merged_bottom_plans_reconcile_only() {
         forge.calls.borrow().as_slice(),
         ["find_merged:auth", "land_state:7"]
     );
+}
+
+#[test]
+fn automation_rechecks_the_same_blockers_before_each_handoff() {
+    let snap = land_snapshot();
+    let prs = pr_state(
+        vec![open_pr(1, "auth", "main"), open_pr(7, "profile", "auth")],
+        false,
+    );
+    for queue in [false, true] {
+        let mut forge = StubLandForge::default();
+        let pending = PrLandState {
+            queue_on_base: queue,
+            queue_method: queue.then_some(MergeMethod::Squash),
+            checks: ChecksRollup::Pending,
+            ..ready_state()
+        };
+        forge.states.insert(1, pending.clone());
+        let plan = plan_land(
+            &snap,
+            &prs,
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(plan.actions.len(), 1);
+        let changes: [fn(&mut PrLandState); 5] = [
+            |pr| pr.state = PrState::Closed,
+            |pr| pr.mergeable = Mergeable::Conflicting,
+            |pr| pr.review = ReviewDecision::ChangesRequested,
+            |pr| pr.checks = ChecksRollup::Failing,
+            |pr| pr.is_draft = true,
+        ];
+        for change in changes {
+            let mut blocked = pending.clone();
+            change(&mut blocked);
+            forge.states.insert(1, blocked);
+            let outcome = execute_land(&plan, &StubVcs::new(land_snapshot()), &forge).unwrap();
+            assert!(outcome.failed, "{:?}", outcome.steps);
+        }
+        assert!(!forge
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("auto_merge:") || c.starts_with("enqueue:")));
+    }
+}
+
+#[test]
+fn a_review_on_the_next_pr_stops_the_handoff_but_allows_cleanup() {
+    for merged in [false, true] {
+        let mut prs = vec![open_pr(7, "profile", "auth")];
+        let mut forge = StubLandForge::default();
+        if merged {
+            forge.merged.insert("auth".into(), merged_pr(1, "auth"));
+        } else {
+            prs.push(open_pr(1, "auth", "main"));
+            forge.states.insert(1, ready_state());
+        }
+        forge.states.insert(
+            7,
+            PrLandState {
+                base_branch: "auth".into(),
+                review: ReviewDecision::ChangesRequested,
+                ..ready_state()
+            },
+        );
+        let plan = plan_land(
+            &land_snapshot(),
+            &pr_state(prs, false),
+            &forge_repo(),
+            "profile",
+            &forge,
+            &at_plan(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(plan.blockers.is_empty() && !plan.actions.is_empty());
+        assert!(!plan
+            .actions
+            .iter()
+            .any(|a| matches!(a, LandAction::EnableAutoMerge { .. })));
+    }
 }
 
 #[test]

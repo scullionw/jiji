@@ -710,29 +710,6 @@ pub fn plan_land(
                 _ => None,
             })
             .collect();
-        // The next PR up (the candidate this run leaves stacked) can arm
-        // auto-merge once the reconcile has rebased and retargeted it —
-        // GitHub then lands it as its fresh checks pass. Asked against
-        // fresh land state so a repo without auto-merge, a queue-protected
-        // trunk, a draft, or a pull request in a GitHub stack (which Jiji
-        // merges itself) skips the hand-off; a failed lookup just means no
-        // chain, never a failed plan.
-        let chain_method = match (&candidate, options.bypass) {
-            (Some((_, pr, None)), false) => forge
-                .pr_land_state(pr.number, &trunk)
-                .ok()
-                .filter(|next| {
-                    next.state == PrState::Open
-                        && !next.is_draft
-                        && !next.auto_merge_enabled
-                        && !next.in_merge_queue
-                        && next.auto_merge_allowed
-                        && !next.queue_on_base
-                        && next.stack.is_none()
-                })
-                .and_then(|next| pick_method(&next, options.method)),
-            _ => None,
-        };
         actions.extend(reconcile_actions(
             snapshot,
             prs,
@@ -743,7 +720,8 @@ pub fn plan_land(
             &others,
             &trunk,
             None,
-            chain_method,
+            forge,
+            options,
             &mut warnings,
             &mut blockers,
         ));
@@ -1092,12 +1070,6 @@ pub fn plan_land(
                         stack: land.stack.as_ref().map(|seat| seat.number),
                     });
                     landing.extend(members.iter().map(|(i, _, _)| *i));
-                    // The next PR up can arm auto-merge once this merge's
-                    // reconcile has rebased and retargeted it.
-                    let chain_method = (!options.bypass
-                        && land.auto_merge_allowed
-                        && !land.queue_on_base)
-                        .then_some(method);
                     let landed: Vec<(usize, u64)> =
                         members.iter().map(|(i, p, _)| (*i, p.number)).collect();
                     actions.extend(reconcile_actions(
@@ -1110,7 +1082,8 @@ pub fn plan_land(
                         &others,
                         &trunk,
                         Some(method),
-                        chain_method,
+                        forge,
+                        options,
                         &mut warnings,
                         &mut blockers,
                     ));
@@ -1193,7 +1166,7 @@ pub fn plan_land(
 /// when this run performs the merge — a merge-commit landing skips the
 /// abandon, since the local changes become trunk ancestry — and `None`
 /// for GitHub-side merges, where the executor decides from the refreshed
-/// snapshot. A `chain_method` arms auto-merge on the next PR as the run's
+/// snapshot. The run can arm auto-merge on the next PR as its
 /// coda, so GitHub lands it once its rebased checks pass.
 ///
 /// The check comes straight after the fetch and before everything else:
@@ -1214,7 +1187,8 @@ fn reconcile_actions(
     others: &[&PrSummary],
     trunk: &str,
     merge_method: Option<MergeMethod>,
-    chain_method: Option<MergeMethod>,
+    forge: &dyn LandForge,
+    options: &LandOptions,
     warnings: &mut Vec<String>,
     blockers: &mut Vec<LandBlocker>,
 ) -> Vec<LandAction> {
@@ -1670,17 +1644,29 @@ fn reconcile_actions(
     // hand-off must not skip the cleanup above. Skipped for drafts; the
     // run that lands them promotes them deliberately. Skipped in a GitHub
     // stack, which Jiji merges itself.
-    if let (Some(method), Some(next), false) = (chain_method, next, next_stacked) {
+    if let Some(next) = next.filter(|_| !next_stacked && !options.bypass) {
         let pr = next.pr.as_ref().expect("next was selected for having a PR");
-        // Not for a draft, and not for a segment that carries a conflict
-        // (see the candidate's own check).
-        let conflicted = raw_segments[next.raw_index]
-            .nodes
-            .iter()
-            .any(|n| n.has_conflict);
-        if !pr.is_draft && !conflicted {
-            let (commit_title, commit_message) =
-                merge_message(method, pr, &raw_segments[next.raw_index].nodes);
+        let nodes = &raw_segments[next.raw_index].nodes;
+        if pr.is_draft
+            || pr.review == ReviewDecision::ChangesRequested
+            || nodes.iter().any(|n| n.has_conflict)
+        {
+            return actions;
+        }
+        // Judge the next PR on its own merits. A failed lookup or a
+        // blocker skips only this optional hand-off.
+        let method = forge
+            .pr_land_state(pr.number, trunk)
+            .ok()
+            .filter(|land| {
+                land.stack.is_none()
+                    && land.auto_merge_allowed
+                    && !land.queue_on_base
+                    && matches!(automation_status(pr.number, land, trunk), Ok(None))
+            })
+            .and_then(|land| pick_method(&land, merge_method.or(options.method)));
+        if let Some(method) = method {
+            let (commit_title, commit_message) = merge_message(method, pr, nodes);
             actions.push(LandAction::EnableAutoMerge {
                 number: pr.number,
                 bookmark: pr.head_branch.clone(),
