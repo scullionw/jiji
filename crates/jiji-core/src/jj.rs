@@ -656,6 +656,24 @@ impl JjBackend {
 }
 
 impl RepoBackend for JjBackend {
+    fn hidden(&self, path: &Path) -> Result<Vec<hidden::HiddenEntry>, BackendError> {
+        self.hidden(path)
+    }
+
+    fn archive_at_operation(
+        &self,
+        path: &Path,
+        action: &crate::backend::ArchiveAction,
+        operation: &str,
+        dry_run: bool,
+    ) -> Result<hidden::HiddenEntry, BackendError> {
+        use crate::backend::ArchiveAction::*;
+        match action {
+            Hide { change, stack } => self.hide_at(path, change, *stack, dry_run, Some(operation)),
+            Unhide(id) => self.unhide_at(path, id, dry_run, Some(operation)),
+        }
+    }
+
     fn open(&self, path: &Path) -> Result<RepoSnapshot, BackendError> {
         self.open_with(path, &SnapshotView::default())
     }

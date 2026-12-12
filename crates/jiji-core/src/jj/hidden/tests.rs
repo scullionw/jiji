@@ -283,6 +283,44 @@ fn internal_git_repositories_hide_and_restore_without_a_colocated_git_directory(
 }
 
 #[test]
+fn graph_archive_previews_pin_the_visible_change_and_the_operation() {
+    use crate::backend::ArchiveAction;
+    let t = TestRepo::new();
+    let id = t.change("idea", "proposal");
+    let main = t.backend.open(t.path()).unwrap().trunk_target.unwrap();
+    t.backend.create_bookmark(t.path(), &id, &main).unwrap();
+    let op = || t.backend.open(t.path()).unwrap().operations[0].id.clone();
+    let run = |action, op: &str, dry| {
+        let backend: &dyn RepoBackend = &t.backend;
+        backend.archive_at_operation(t.path(), action, op, dry)
+    };
+    let action = ArchiveAction::Hide {
+        change: id.clone(),
+        stack: false,
+    };
+    let seen = op();
+    assert!(run(&action, &seen, true).unwrap().id.starts_with(&id));
+    fs::write(t.path().join("idea"), "edited during review").unwrap();
+    assert!(run(&action, &seen, false)
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    assert!(t.backend.hidden(t.path()).unwrap().is_empty());
+    let saved = run(&action, &op(), false).unwrap();
+    let undo = ArchiveAction::Unhide(saved.id);
+    let seen = op();
+    run(&undo, &seen, true).unwrap();
+    t.change("other", "new work");
+    assert!(run(&undo, &seen, false)
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    run(&undo, &op(), false).unwrap();
+    assert!(t.visible().contains(&saved.changes[0].commit_id));
+    assert!(t.path().join("other").exists());
+}
+
+#[test]
 fn linked_git_heads_and_private_refs_are_checked_before_hiding() {
     let t = TestRepo::new();
     let id = t.change("idea", "proposal");

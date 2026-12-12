@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use crate::jj::hidden::HiddenEntry;
 use crate::snapshot::{
     AbsorbPreview, AbsorbTarget, ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
     HistorySearch, LandedCheck, MetadataEdit, MutationOutcome, NewMergeRequest, RebasePreview, RebaseRequest, RegionChoice, RepoSnapshot, SnapshotView,
@@ -116,7 +117,32 @@ pub fn git_root_for(path: &Path) -> Option<std::path::PathBuf> {
 /// builds on them.
 pub const LANDED_LEFT_IN_PLACE: &str = "Left ";
 
+/// A graph selection (never a revset) or a saved entry's full ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveAction {
+    Hide { change: String, stack: bool },
+    Unhide(String),
+}
+
 pub trait RepoBackend: Send + Sync {
+    /// Load the shared local archive only when the user asks to see it.
+    fn hidden(&self, _path: &Path) -> Result<Vec<HiddenEntry>, BackendError> {
+        Ok(Vec::new())
+    }
+
+    /// A preview and its confirmation must refer to the same jj operation.
+    fn archive_at_operation(
+        &self,
+        _path: &Path,
+        _action: &ArchiveAction,
+        _operation: &str,
+        _dry_run: bool,
+    ) -> Result<HiddenEntry, BackendError> {
+        Err(BackendError::MutationFailed(
+            "This repository has no local archive.".into(),
+        ))
+    }
+
     /// Open the repository at `path` and produce an immutable UI snapshot.
     /// Re-invoking on an already-open path acts as a refresh.
     fn open(&self, path: &Path) -> Result<RepoSnapshot, BackendError>;
