@@ -5564,9 +5564,7 @@ fn conflict_sections_trim_resolved_context() {
         }
         s.push_str(mid);
         s.push('\n');
-        for i in 7..=12 {
-            s.push_str(&format!("l{i:02}\n"));
-        }
+        s.push_str("l07\nl08\nl09\nl10\r\n\nl12");
         s
     };
     let backend = test_backend();
@@ -5594,6 +5592,12 @@ fn conflict_sections_trim_resolved_context() {
         shape,
         vec!["elided:2", "resolved:3", "region:2", "resolved:3", "elided:3"],
     );
+    let ConflictSection::Elided { text, .. } = &sections[0] else { unreachable!() };
+    assert_eq!(text, "l01\nl02\n");
+    let ConflictSection::Elided { text, .. } = &sections[4] else {
+        unreachable!()
+    };
+    assert_eq!(text, "l10\r\n\nl12");
     // The kept context is the run's region-facing flank.
     let ConflictSection::Resolved { lines } = &sections[1] else { unreachable!() };
     let texts: Vec<String> = lines

@@ -6175,10 +6175,7 @@ fn file_diff_content(
             .lines
             .iter()
             .take(take)
-            .map(|&(kind, bytes)| {
-                let text = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-                (kind, String::from_utf8_lossy(text).into_owned())
-            })
+            .map(|&(kind, bytes)| (kind, line_text(bytes)))
             .collect();
         hunks.push(DiffHunk {
             old_start: hunk.left_line_range.start as u32 + 1,
@@ -6236,43 +6233,59 @@ fn conflict_diff_content(
         return None;
     };
 
-    // Raw sections first: resolved runs at full length, regions with every
-    // side diffed from its base. A region pairs side i with base i while
-    // bases last (jj's own marker pairing), so the 2-sided case — the one
-    // the take verbs act on — reads both sides against the one base.
     let mut sections = Vec::new();
-    for hunk in &hunks {
+    for (index, hunk) in hunks.iter().enumerate() {
         if let Some(content) = hunk.as_resolved() {
-            let lines: Vec<DiffLine> = content_lines(content)
-                .into_iter()
-                .map(|text| DiffLine::plain(DiffLineKind::Context, text))
-                .collect();
+            let head = if index == 0 { 0 } else { DIFF_CONTEXT_LINES };
+            let tail = if index + 1 == hunks.len() {
+                0
+            } else {
+                DIFF_CONTEXT_LINES
+            };
+            let mut lines = content.split_inclusive(|b| *b == b'\n');
+            let skip = lines.clone().count().saturating_sub(head + tail);
+            let context = |bytes: &[u8]| DiffLine::plain(DiffLineKind::Context, line_text(bytes));
+            // Build rows only for the flanks facing a conflict. The middle
+            // stays a single string until the reader asks to see it.
+            if skip > 0 {
+                if head > 0 {
+                    sections.push(ConflictSection::Resolved {
+                        lines: lines.by_ref().take(head).map(context).collect(),
+                    });
+                }
+                let hidden = lines.by_ref().take(skip);
+                sections.push(ConflictSection::Elided {
+                    lines: skip as u32,
+                    text: budget.keep(hidden.map(String::from_utf8_lossy).collect()),
+                });
+            }
+            let lines: Vec<_> = lines.map(context).collect();
             if !lines.is_empty() {
                 sections.push(ConflictSection::Resolved { lines });
             }
         } else {
+            // As in jj's markers, side i pairs with base i while bases
+            // last. A two-sided region compares both against the same base.
             let bases: Vec<_> = hunk.removes().collect();
             let sides = hunk
                 .adds()
                 .enumerate()
                 .map(|(index, side)| {
                     let base = bases[index.min(bases.len() - 1)];
-                    let mut lines: Vec<(DiffLineKind, String)> = Vec::new();
+                    let mut lines = Vec::new();
+                    let mut append = |kind, bytes: &[u8]| {
+                        lines.extend(
+                            bytes
+                                .split_inclusive(|b| *b == b'\n')
+                                .map(|line| (kind, line_text(line))),
+                        );
+                    };
                     for part in ContentDiff::by_line([base, side]).hunks() {
-                        match part.kind {
-                            DiffHunkKind::Matching => {
-                                for text in content_lines(&part.contents[0]) {
-                                    lines.push((DiffLineKind::Context, text));
-                                }
-                            }
-                            DiffHunkKind::Different => {
-                                for text in content_lines(&part.contents[0]) {
-                                    lines.push((DiffLineKind::Removed, text));
-                                }
-                                for text in content_lines(&part.contents[1]) {
-                                    lines.push((DiffLineKind::Added, text));
-                                }
-                            }
+                        if part.kind == DiffHunkKind::Matching {
+                            append(DiffLineKind::Context, part.contents[0]);
+                        } else {
+                            append(DiffLineKind::Removed, part.contents[0]);
+                            append(DiffLineKind::Added, part.contents[1]);
                         }
                     }
                     ConflictSideDiff {
@@ -6284,7 +6297,6 @@ fn conflict_diff_content(
             sections.push(ConflictSection::Region { sides });
         }
     }
-    let sections = trim_resolved_sections(sections, budget);
 
     // Charge rendered line rows against the change-wide budget, dropping
     // whole sections once it runs out — a region is never cut mid-side,
@@ -6313,63 +6325,8 @@ fn conflict_diff_content(
     })
 }
 
-/// Lines of one side's byte content; the empty piece a trailing newline
-/// leaves behind is not a line.
-fn content_lines(content: &[u8]) -> Vec<String> {
-    if content.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<String> = content
-        .split(|&b| b == b'\n')
-        .map(|line| String::from_utf8_lossy(line).into_owned())
-        .collect();
-    if content.ends_with(b"\n") {
-        lines.pop();
-    }
-    lines
-}
-
-/// Diff-style context trimming over a conflicted file's raw sections: a
-/// resolved run keeps `DIFF_CONTEXT_LINES` on each region-facing flank
-/// (the file's head and tail keep only the inner one) and an `Elided`
-/// section stands in for the skipped middle.
-fn trim_resolved_sections(
-    sections: Vec<ConflictSection>,
-    budget: &mut DiffBudget,
-) -> Vec<ConflictSection> {
-    let last = sections.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(sections.len());
-    for (index, section) in sections.into_iter().enumerate() {
-        match section {
-            ConflictSection::Resolved { mut lines } => {
-                let head = if index == 0 { 0 } else { DIFF_CONTEXT_LINES };
-                let tail = if index == last { 0 } else { DIFF_CONTEXT_LINES };
-                if lines.len() <= head + tail {
-                    out.push(ConflictSection::Resolved { lines });
-                    continue;
-                }
-                let elided = (lines.len() - head - tail) as u32;
-                let tail_lines = lines.split_off(lines.len() - tail);
-                let mut text = String::new();
-                for line in lines.drain(head..) {
-                    text.push_str(&line.segments[0].text);
-                    text.push('\n');
-                }
-                if !lines.is_empty() {
-                    out.push(ConflictSection::Resolved { lines });
-                }
-                out.push(ConflictSection::Elided {
-                    lines: elided,
-                    text: budget.keep(text),
-                });
-                if !tail_lines.is_empty() {
-                    out.push(ConflictSection::Resolved { lines: tail_lines });
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
+fn line_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.strip_suffix(b"\n").unwrap_or(bytes)).into_owned()
 }
 
 /// True when every term of a conflicted tree value is a normal file (or
