@@ -1213,7 +1213,7 @@ impl WorkbenchView {
                 column: row.column,
                 full: style.full,
                 marker,
-                stub_below: (is_base && row.edges_out.is_empty()).then_some(base_rail),
+                stub_below: row.terminal.then_some(base_rail),
                 radius,
                 clear,
                 narrow,

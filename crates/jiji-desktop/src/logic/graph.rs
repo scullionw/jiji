@@ -39,6 +39,8 @@ pub struct NodeRow {
     pub edges_in: Vec<Rail>,
     /// Rails leaving this node toward the row below.
     pub edges_out: Vec<Rail>,
+    /// A dashed stub continues to a final elision marker.
+    pub terminal: bool,
     /// Rails crossing this row without touching the node.
     pub pass_through: Vec<Rail>,
     pub is_working_copy: bool,
@@ -428,7 +430,8 @@ fn build(
             .collect();
 
         let head = head_of.get(id);
-        let terminal = edges_out.is_empty() && node.kind == NodeKind::Immutable;
+        let terminal =
+            edges_out.is_empty() && node.kind == NodeKind::Immutable && node.parent_count > 0;
         rows.push(GraphRow::Node(NodeRow {
             node: snapshot_ix,
             column,
@@ -436,6 +439,7 @@ fn build(
             lane,
             edges_in,
             edges_out,
+            terminal,
             pass_through,
             is_working_copy: node.kind == NodeKind::WorkingCopy,
             is_stack_head: head.is_some(),
@@ -562,7 +566,7 @@ pub fn build_focus_model(snapshot: &RepoSnapshot, workstream: &WorkstreamSummary
     }
     // The builder only links to nodes it is given, so filtering is enough:
     // parents outside the lane (siblings, elided spine ancestors) simply do
-    // not draw, and each base ends in a terminal `~`.
+    // not draw. A base with more history ends in a terminal `~`.
     let graph = build(
         snapshot,
         std::slice::from_ref(workstream),
@@ -835,7 +839,8 @@ mod tests {
             held: false,
             old_copies_held: false,
             remote_bookmarks: vec![],
-            parent_count: parents.len() as u32,
+            // A base ordinarily has a parent beyond the displayed graph.
+            parent_count: parents.len().max(1) as u32,
         }
     }
 
@@ -933,7 +938,7 @@ mod tests {
     #[test]
     fn elided_links_draw_dashed_with_a_continuing_gap_row() {
         let mut old = node("old", &[], NodeKind::Immutable, 0);
-        old.elided_parents.clear();
+        old.parent_count = 0;
         let mut tip = node("tip", &[], NodeKind::Immutable, 5);
         tip.elided_parents = vec!["old".into()];
         let snapshot = with(snapshot(), vec![tip, old], vec![]);
@@ -947,6 +952,7 @@ mod tests {
         };
         assert!(gap.continues);
         assert_eq!(gap.marks[0].col, 0);
+        assert_eq!(model.rows.len(), 3, "no elision below the root");
     }
 
     #[test]
@@ -1032,6 +1038,7 @@ mod tests {
             lane: None,
             edges_in: vec![rail(0)],
             edges_out: vec![rail(0)],
+            terminal: false,
             pass_through: Vec::new(),
             is_working_copy: false,
             is_stack_head: false,
