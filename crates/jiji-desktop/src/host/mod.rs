@@ -178,41 +178,51 @@ impl Host {
         self.sessions.lock().expect("repo sessions lock poisoned")
     }
 
-    fn session_view(&self, path: &str) -> Option<SnapshotView> {
-        self.sessions().get(path).map(|s| s.snapshot.view.clone())
+    /// Read outside the sessions lock. If another command published first,
+    /// retry against its view, so an old read cannot overwrite a filter
+    /// change or a newer operation. Queue each event in publication order.
+    fn reload(
+        &self,
+        path: &str,
+        foreground: bool,
+        mut read: impl FnMut(&SnapshotView) -> Result<RepoSnapshot, BackendError>,
+    ) -> HostResult<Arc<RepoSnapshot>> {
+        let mut previous = self.snapshot_for(path);
+        loop {
+            let view = previous
+                .as_ref()
+                .map_or(&SnapshotView::Workstreams, |s| &s.view);
+            let snapshot = read(view)?;
+            let mut sessions = self.sessions();
+            let shared = match sessions.get_mut(path) {
+                Some(session) => {
+                    if previous
+                        .as_ref()
+                        .is_none_or(|old| !Arc::ptr_eq(old, &session.snapshot))
+                    {
+                        previous = Some(session.snapshot.clone());
+                        continue;
+                    }
+                    if *session.snapshot != snapshot {
+                        session.snapshot = Arc::new(snapshot);
+                    } else if !foreground {
+                        return Ok(session.snapshot.clone());
+                    }
+                    session.snapshot.clone()
+                }
+                // Foreground writes still report their outcome after a
+                // tab closes. A trailing watcher tick stays silent.
+                None if foreground => Arc::new(snapshot),
+                None => return Ok(Arc::new(snapshot)),
+            };
+            self.emit(HostEvent::Snapshot(shared.clone()));
+            return Ok(shared);
+        }
     }
 
-    /// The lens refreshes should render for `path`: the session's chosen
-    /// one, or the default for a repo not open yet.
-    fn view_for(&self, path: &str) -> SnapshotView {
-        self.session_view(path).unwrap_or_default()
-    }
-
-    /// Store the snapshot on its session (when one is open — a closed
-    /// tab's late publish only emits) and broadcast it. A republish equal
-    /// to what the session already holds keeps the allocation it has, so
-    /// the interface can tell "nothing changed" by pointer.
-    fn publish(&self, snapshot: RepoSnapshot) -> Arc<RepoSnapshot> {
-        let mut sessions = self.sessions();
-        let shared = match sessions.get_mut(&snapshot.repo_path) {
-            Some(session) if *session.snapshot == snapshot => session.snapshot.clone(),
-            Some(session) => {
-                session.snapshot = Arc::new(snapshot);
-                session.snapshot.clone()
-            }
-            None => Arc::new(snapshot),
-        };
-        self.emit(HostEvent::Snapshot(shared.clone()));
-        shared
-    }
-
-    /// Post-mutation reload: the mutation already synced the working copy
-    /// and git state, so this only reads and republishes.
+    /// A mutation already synced the working copy and Git state.
     pub(crate) fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
-        let snapshot = self
-            .backend
-            .open_with(Path::new(path), &self.view_for(path))?;
-        Ok(self.publish(snapshot))
+        self.reload(path, true, |view| self.backend.open_with(Path::new(path), view))
     }
 
     /// Watch the repo so edits, CLI commands, and git ref moves refresh the
@@ -247,31 +257,10 @@ impl Host {
         if head.is_some_and(|id| previous.operations.first().is_some_and(|op| op.id == id)) {
             return;
         }
-        if let Err(err) = self.refresh_changed(previous) {
+        if let Err(err) = self.reload(path, false, |view| {
+            self.backend.refresh_with(Path::new(path), view)
+        }) {
             log::warn!("auto-refresh failed: {err}");
-        }
-    }
-
-    fn refresh_changed(&self, mut previous: Arc<RepoSnapshot>) -> Result<(), BackendError> {
-        loop {
-            let snapshot = self
-                .backend
-                .refresh_with(Path::new(&previous.repo_path), &previous.view)?;
-            let mut sessions = self.sessions();
-            let Some(session) = sessions.get_mut(&previous.repo_path) else {
-                return Ok(());
-            };
-            // A filter change or foreground write won the race. Read its
-            // view again so we neither undo it nor lose the file event.
-            if !Arc::ptr_eq(&session.snapshot, &previous) {
-                previous = session.snapshot.clone();
-                continue;
-            }
-            if *previous != snapshot {
-                session.snapshot = Arc::new(snapshot);
-                self.emit(HostEvent::Snapshot(session.snapshot.clone()));
-            }
-            return Ok(());
         }
     }
 
@@ -280,39 +269,30 @@ impl Host {
     /// and gets its own watcher.
     pub fn open_repo(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
         let path = resolve_open_path(path);
-        let mut snapshot = self
-            .backend
-            .refresh_with(Path::new(&path), &self.view_for(&path))?;
-        // The requested path may still be an alias of the canonical root
-        // (a symlink, a non-canonical spelling). When the canonical repo is
-        // already open under a chosen lens, re-render under that lens
-        // instead of clobbering it.
-        if snapshot.repo_path != path {
-            if let Some(view) = self.session_view(&snapshot.repo_path) {
-                if view != snapshot.view {
-                    snapshot = self
-                        .backend
-                        .refresh_with(Path::new(&snapshot.repo_path), &view)?;
-                }
-            }
+        if self.snapshot_for(&path).is_some() {
+            return self.refresh_snapshot(&path);
         }
-        let canonical = snapshot.repo_path.clone();
-        if !self.sessions().contains_key(&canonical) {
-            // Start watching before the session exists: the watcher takes a
-            // moment to arm and must not hold the sessions lock meanwhile.
-            let watcher = self.start_watcher(&canonical);
-            let mut sessions = self.sessions();
-            if !sessions.contains_key(&canonical) {
-                sessions.insert(
-                    canonical.clone(),
-                    RepoSession {
-                        snapshot: Arc::new(snapshot.clone()),
-                        _watcher: watcher,
-                    },
-                );
-            }
+        let snapshot = Arc::new(self.backend.refresh(Path::new(&path))?);
+        // A symlink can resolve to a tab already open under a chosen view.
+        let canonical = &snapshot.repo_path;
+        if self.snapshot_for(canonical).is_some() {
+            return self.refresh_snapshot(canonical);
         }
-        Ok(self.publish(snapshot))
+        let watcher = self.start_watcher(canonical);
+        let mut sessions = self.sessions();
+        if sessions.contains_key(canonical) {
+            drop(sessions);
+            return self.refresh_snapshot(canonical);
+        }
+        sessions.insert(
+            canonical.clone(),
+            RepoSession {
+                snapshot: snapshot.clone(),
+                _watcher: watcher,
+            },
+        );
+        self.emit(HostEvent::Snapshot(snapshot.clone()));
+        Ok(snapshot)
     }
 
     /// Set jj up in a plain Git repository — `jj git init --colocate` at
@@ -344,10 +324,9 @@ impl Host {
     /// working-copy edits, import externally-moved git state), then publish.
     pub fn refresh_snapshot(&self, repo_path: &str) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        let snapshot = self
-            .backend
-            .refresh_with(Path::new(repo_path), &self.view_for(repo_path))?;
-        Ok(self.publish(snapshot))
+        self.reload(repo_path, true, |view| {
+            self.backend.refresh_with(Path::new(repo_path), view)
+        })
     }
 
     /// Switch the view lens snapshots render. A custom revset that fails
@@ -359,8 +338,9 @@ impl Host {
         view: SnapshotView,
     ) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        let snapshot = self.backend.refresh_with(Path::new(repo_path), &view)?;
-        Ok(self.publish(snapshot))
+        self.reload(repo_path, true, |_| {
+            self.backend.refresh_with(Path::new(repo_path), &view)
+        })
     }
 
     /// The latest published snapshot of one repo — what the user currently
@@ -639,10 +619,20 @@ mod tests {
         );
         let full = host.open_repo(&display(&dir)).unwrap();
         let path = full.repo_path.clone();
-        let filtered = host.set_snapshot_view(&path, SnapshotView::Trunk).unwrap();
+        // A watcher started on Workstreams finishes after a filter change.
+        let mut attempts = 0;
+        let filtered = host
+            .reload(&path, false, |view| {
+                attempts += 1;
+                let snapshot = host.backend.open_with(Path::new(&path), view)?;
+                if attempts == 1 {
+                    host.set_snapshot_view(&path, SnapshotView::Trunk).unwrap();
+                }
+                Ok(snapshot)
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
         assert_eq!(filtered.view, SnapshotView::Trunk);
-        // A watcher started on Workstreams can finish after the switch.
-        host.refresh_changed(full.clone()).unwrap();
         assert!(Arc::ptr_eq(&filtered, &host.snapshot_for(&path).unwrap()));
         let workflow = host.workflow_snapshot(&path).unwrap();
         assert_eq!(workflow.nodes, full.nodes);
