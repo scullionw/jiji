@@ -900,7 +900,7 @@ impl RepoBackend for JjBackend {
 
     fn change_diff(&self, path: &Path, change_id: &str) -> Result<ChangeDiff, BackendError> {
         let (_workspace, repo) = self.load_repo_at_head(path)?;
-        build_change_diff(&repo, change_id)
+        build_change_diff(&repo, change_id, LineCompareMode::Exact)
     }
 
     fn compare_diff(
@@ -910,7 +910,7 @@ impl RepoBackend for JjBackend {
         to_change_id: &str,
     ) -> Result<ChangeDiff, BackendError> {
         let (_workspace, repo) = self.load_repo_at_head(path)?;
-        build_compare_diff(&repo, from_change_id, to_change_id)
+        build_compare_diff(&repo, from_change_id, to_change_id, LineCompareMode::Exact)
     }
 
     fn diff_at_operation(
@@ -919,6 +919,7 @@ impl RepoBackend for JjBackend {
         operation_id: &str,
         from: Option<&str>,
         to: &str,
+        ignore_whitespace: bool,
     ) -> Result<ChangeDiff, BackendError> {
         let (_workspace, mut repo) = self.load_repo_at_head(path)?;
         // Usually the graph still shows the head. If another client
@@ -927,9 +928,14 @@ impl RepoBackend for JjBackend {
             let operation = resolve_operation(&repo, operation_id)?;
             repo = pollster::block_on(repo.loader().load_at(&operation)).map_err(snapshot_err)?;
         }
+        let mode = if ignore_whitespace {
+            LineCompareMode::IgnoreAllSpace
+        } else {
+            LineCompareMode::Exact
+        };
         match from {
-            Some(from) => build_compare_diff(&repo, from, to),
-            None => build_change_diff(&repo, to),
+            Some(from) => build_compare_diff(&repo, from, to, mode),
+            None => build_change_diff(&repo, to, mode),
         }
     }
 
@@ -5409,13 +5415,22 @@ fn build_change_detail(
 fn build_change_diff(
     repo: &Arc<ReadonlyRepo>,
     change_id: &str,
+    mode: LineCompareMode,
 ) -> Result<ChangeDiff, BackendError> {
     let repo_ref: &dyn Repo = repo.as_ref();
     let commit = resolve_change_commit(repo, change_id)?;
     let parent_tree =
         pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
     let copy_records = change_copy_records(repo, &commit, None)?;
-    diff_trees(repo, change_id.to_owned(), None, parent_tree, commit.tree(), copy_records)
+    diff_trees(
+        repo,
+        change_id.to_owned(),
+        None,
+        parent_tree,
+        commit.tree(),
+        copy_records,
+        mode,
+    )
 }
 
 /// `jj diff --from <rev> --to <rev>`: the two changes' trees compared
@@ -5424,6 +5439,7 @@ fn build_compare_diff(
     repo: &Arc<ReadonlyRepo>,
     from_change_id: &str,
     to_change_id: &str,
+    mode: LineCompareMode,
 ) -> Result<ChangeDiff, BackendError> {
     let from = resolve_change_commit(repo, from_change_id)?;
     let to = resolve_change_commit(repo, to_change_id)?;
@@ -5442,6 +5458,7 @@ fn build_compare_diff(
         from.tree(),
         to.tree(),
         copy_records,
+        mode,
     )
 }
 
@@ -5787,6 +5804,7 @@ fn diff_trees(
     from_tree: jj_lib::merged_tree::MergedTree,
     to_tree: jj_lib::merged_tree::MergedTree,
     copy_records: CopyRecords,
+    mode: LineCompareMode,
 ) -> Result<ChangeDiff, BackendError> {
     let tree_diff = from_tree.diff_with_copies(&to_tree, &EverythingMatcher, &copy_records);
     let labels = MergeDiff::new(from_tree.labels(), to_tree.labels());
@@ -5838,6 +5856,7 @@ fn diff_trees(
                     renamed_from.as_deref(),
                     values,
                     &materialize_options,
+                    mode,
                     &mut budget,
                 )?
             };
@@ -5968,6 +5987,7 @@ fn file_diff_content(
     renamed_from: Option<&str>,
     values: MergeDiff<MaterializedTreeValue>,
     options: &ConflictMaterializeOptions,
+    mode: LineCompareMode,
     budget: &mut DiffBudget,
 ) -> Result<FileDiffContent, BackendError> {
     // A conflicted new side renders as its merge structure so the resolve
@@ -6007,11 +6027,7 @@ fn file_diff_content(
         return Ok(FileDiffContent::TooLarge);
     }
 
-    let raw_hunks = line_hunks(
-        &left.content.contents,
-        &right.content.contents,
-        LineCompareMode::Exact,
-    );
+    let raw_hunks = line_hunks(&left.content.contents, &right.content.contents, mode);
 
     // Hunk labels come from the side that still has content: the new
     // side, except for deletions.
@@ -8803,17 +8819,47 @@ mod tests {
         assert_eq!(&newer.working_copy, change);
         assert_ne!(backend.change_diff(root, change).unwrap(), own_diff);
         assert_eq!(
-            backend.diff_at_operation(root, op, None, change).unwrap(),
+            backend
+                .diff_at_operation(root, op, None, change, false)
+                .unwrap(),
             own_diff
         );
         assert_eq!(
-            backend.diff_at_operation(root, op, Some(base), change).unwrap(),
+            backend
+                .diff_at_operation(root, op, Some(base), change, false)
+                .unwrap(),
             comparison
         );
         assert_eq!(
             backend.open(root).unwrap().operations[0].id,
             newer.operations[0].id
         );
+    }
+
+    #[test]
+    fn ignored_whitespace_only_changes_the_requested_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        build_test_repo(root);
+        let backend = test_backend();
+        let path = root.join("spacing.rs");
+        std::fs::write(&path, "let a = 1;\nlet b = 2;\n").unwrap();
+        let base = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &base).unwrap();
+        std::fs::write(&path, "    let a=1;\nlet b = 3;\n").unwrap();
+        let shown = backend.refresh(root).unwrap();
+        let id = &shown.working_copy;
+        let op = &shown.operations[0].id;
+        for from in [None, Some(base.as_str())] {
+            let added = |ignore| {
+                let diff = backend
+                    .diff_at_operation(root, op, from, id, ignore)
+                    .unwrap();
+                line_texts(&text_hunks(&diff, "spacing.rs")[0], DiffLineKind::Added)
+            };
+            assert_eq!(added(true), ["let b = 3;"]);
+            assert_eq!(added(false), ["    let a=1;", "let b = 3;"]);
+        }
     }
 
     #[test]

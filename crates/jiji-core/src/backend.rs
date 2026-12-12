@@ -201,6 +201,7 @@ pub trait RepoBackend: Send + Sync {
         _operation_id: &str,
         from: Option<&str>,
         to: &str,
+        _ignore_whitespace: bool,
     ) -> Result<ChangeDiff, BackendError> {
         match from {
             Some(from) => self.compare_diff(path, from, to),

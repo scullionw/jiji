@@ -797,7 +797,7 @@ impl WorkbenchView {
         // discard would undo the change's edits rather than the span on
         // screen: reading verbs only. Acting happens on the change's own
         // diff, one Esc away.
-        let readonly = key.from.is_some();
+        let readonly = !key.editable();
         self.app.update(cx, |model, cx| {
             model.open_diff_menu(file, &key.id, readonly, line, &selection, position, cx)
         });
@@ -1601,6 +1601,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn whitespace_view_is_read_only_and_split_returns_to_exact_lines(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("ignore-whitespace", cx);
+        let view = workbench(window, cx);
+        view.update(cx, |view, cx| {
+            view.diff.ignore_whitespace = true;
+            view.sync_diff(cx);
+        });
+        cx.run_until_parked();
+        let menu = menu_for(&model, window, on_line(VIEWPORT, 39), cx);
+        assert!(menu.contains(&"diff.copyPath"));
+        assert!(changing(&menu).is_empty());
+        model.update(cx, |model, cx| {
+            model.close_menu(cx);
+            model.send_intent(
+                crate::app::UiIntent::Split {
+                    into: false,
+                    path: None,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.diff.fresh());
+            assert!(view.diff.loaded.as_ref().unwrap().0.editable());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_diff_that_is_not_the_one_asked_for_offers_nothing_to_change(cx: &mut TestAppContext) {
         let dir = crate::testing::scratch("stale-diff-menu");
         let (model, repo) = crate::testing::install_mock(&dir, cx);
@@ -1707,6 +1737,7 @@ mod tests {
         let unread = model.update(cx, |model, cx| {
             let op = model.snapshot().unwrap().operations[0].id.clone();
             let key = crate::app::DiffKey {
+                ignore_whitespace: false,
                 repo: repo.clone(),
                 op,
                 from: None,

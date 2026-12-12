@@ -21,12 +21,20 @@ pub struct DiffKey {
     pub op: String,
     pub from: Option<String>,
     pub id: String,
+    pub ignore_whitespace: bool,
 }
 
 impl DiffKey {
+    pub fn editable(&self) -> bool {
+        self.from.is_none() && !self.ignore_whitespace
+    }
+
     /// The same comparison, whatever operation it was read at.
     pub fn same_comparison(&self, other: &DiffKey) -> bool {
-        self.repo == other.repo && self.from == other.from && self.id == other.id
+        self.repo == other.repo
+            && self.from == other.from
+            && self.id == other.id
+            && self.ignore_whitespace == other.ignore_whitespace
     }
 }
 
@@ -112,6 +120,7 @@ impl AppModel {
                     &read.op,
                     read.from.as_deref(),
                     &read.id,
+                    read.ignore_whitespace,
                 )?;
                 Ok::<_, CommandError>(Prepared::new(Arc::new(diff)))
             })
@@ -150,6 +159,7 @@ mod tests {
         let snapshot = jiji_core::mock::mock_snapshot(Path::new(&repo));
         let key = DiffKey {
             repo: repo.clone(),
+            ignore_whitespace: false,
             op: snapshot.operations[0].id.clone(),
             from: None,
             id: "mvkortsq".into(),
@@ -199,6 +209,7 @@ mod tests {
     fn key(repo: &str, op: &str, from: Option<&str>, id: &str) -> DiffKey {
         DiffKey {
             repo: repo.into(),
+            ignore_whitespace: false,
             op: op.into(),
             from: from.map(str::to_owned),
             id: id.into(),

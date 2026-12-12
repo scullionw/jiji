@@ -956,7 +956,7 @@ impl WorkbenchView {
             .min_h(px(24.))
             .child(compare)
             .children(self.render_files_menu(window, cx))
-            .child(self.tree_toggle(cx))
+            .child(self.diff_toggles(cx))
             .child(self.layout_toggle(cx))
     }
 

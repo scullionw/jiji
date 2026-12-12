@@ -87,6 +87,7 @@ pub(super) struct DiffState {
     slow: bool,
     seq: u64,
     pub(super) layout: DiffLayout,
+    pub(super) ignore_whitespace: bool,
     pub(super) tree_on: bool,
     pub(super) tree_width: f32,
     tree_resizing: bool,
@@ -127,6 +128,7 @@ impl DiffState {
             error: None,
             slow: false,
             seq: 0,
+            ignore_whitespace: false,
             layout,
             tree_on,
             tree_width,
@@ -292,6 +294,7 @@ impl WorkbenchView {
         }
         let from = self.compare_from(range.as_deref(), &node);
         let key = DiffKey {
+            ignore_whitespace: self.diff.ignore_whitespace,
             repo: self.snapshot.repo_path.clone(),
             op: self.op_id(),
             from,
@@ -426,6 +429,7 @@ impl WorkbenchView {
             .flatten()
             .filter_map(|ix| ids.get(ix))
             .map(|id| DiffKey {
+                ignore_whitespace: self.diff.ignore_whitespace,
                 repo: self.snapshot.repo_path.clone(),
                 op: op.clone(),
                 from: resolve_compare_from(&self.snapshot, id, &mode),
@@ -461,7 +465,7 @@ impl WorkbenchView {
     /// the action rewrites the selection.
     fn sync_resolve_offer(&mut self, cx: &mut Context<Self>) {
         let offer = self.diff.want.as_ref().and_then(|want| {
-            if want.from.is_some()
+            if !want.editable()
                 || !self.diff.fresh()
                 || !self
                     .diff
@@ -504,7 +508,7 @@ impl WorkbenchView {
             .diff
             .want
             .as_ref()
-            .filter(|w| w.from.is_none() && self.diff.fresh())
+            .filter(|w| w.editable() && self.diff.fresh())
         else {
             return;
         };
@@ -731,7 +735,7 @@ impl WorkbenchView {
                     .child(format!("vs {from_short}")),
             )
             .child(div().flex_1())
-            .child(self.tree_toggle(cx))
+            .child(self.diff_toggles(cx))
             .child(self.layout_toggle(cx))
             .child(
                 icon_btn("range-close", IconName::Close)
@@ -749,9 +753,25 @@ impl WorkbenchView {
             .into_any_element()
     }
 
-    pub(super) fn tree_toggle(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn diff_toggles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ignore = self.diff.ignore_whitespace;
+        let spaces = icon_btn("ignore-whitespace", IconName::Space)
+            .size(24., 14.)
+            .on(ignore)
+            .pressed(ignore)
+            .disabled(self.header.tray == super::header::Tray::Split)
+            .tooltip(if ignore {
+                "Show whitespace changes"
+            } else {
+                "Ignore whitespace changes (read only)"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.diff.ignore_whitespace = !ignore;
+                this.sync_diff(cx);
+                cx.notify();
+            }));
         let on = self.diff.tree_on;
-        icon_btn("toggle-tree", IconName::ListTree)
+        let tree = icon_btn("toggle-tree", IconName::ListTree)
             .size(24., 13.)
             .on(on)
             .pressed(on)
@@ -760,7 +780,8 @@ impl WorkbenchView {
             } else {
                 "Show the file tree"
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!on, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!on, cx)));
+        h_flex().gap(px(2.)).child(spaces).child(tree)
     }
 
     pub(super) fn layout_toggle(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1418,12 +1439,35 @@ impl WorkbenchView {
         } else {
             None
         };
+        let covered = over.is_some();
         let surface_area = match over {
             Some(pane) => pane,
             None => surface_area.into_any_element(),
         };
 
         let mut pane = v_flex().size_full().child(header);
+        if self.diff.ignore_whitespace && !covered {
+            pane = pane.child(
+                h_flex()
+                    .px(px(12.))
+                    .py(px(4.))
+                    .gap(px(8.))
+                    .bg(t.accent_dim)
+                    .text_size(px(TEXT_XS))
+                    .text_color(t.accent_strong)
+                    .child("Ignoring whitespace · Read only")
+                    .child(
+                        btn("show-whitespace", "Show all changes")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.diff.ignore_whitespace = false;
+                                this.sync_diff(cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         if let Some(error) = &self.diff.resolve_error {
             pane = pane.child(
                 div()
