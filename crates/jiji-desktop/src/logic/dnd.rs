@@ -294,7 +294,7 @@ mod tests {
         ));
         assert_eq!(
             drag_affected_ids(&snapshot, &parent.id, true),
-            [parent.id.clone()]
+            std::slice::from_ref(&parent.id)
         );
         assert_eq!(
             drag_affected_ids(&snapshot, &parent.id, false).len(),

@@ -201,7 +201,7 @@ mod tests {
             saved_at_ms: 10,
         };
         let resumed =
-            initial_state(&[record.clone()], "/repo", "topic", &args(&["--resume"])).unwrap();
+            initial_state(std::slice::from_ref(&record), "/repo", "topic", &args(&["--resume"])).unwrap();
         assert_eq!(resumed.rounds, 3);
         assert_eq!(resumed.options, record.state.options);
         assert!(matches!(resumed.phase, AutoLandPhase::Waiting { .. }));

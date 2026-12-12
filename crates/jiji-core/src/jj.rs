@@ -12163,9 +12163,9 @@ mod tests {
             let after = backend.open(path).unwrap();
             assert_eq!(after.operations.len(), before.operations.len() + 1);
             let node = |id: &str| after.nodes.iter().find(|n| n.id == id).unwrap();
-            assert_eq!(node(&theirs).parents, [ours.clone()]);
+            assert_eq!(node(&theirs).parents, std::slice::from_ref(&ours));
             assert!(node(&theirs).has_conflict && node(&child).has_conflict);
-            assert_eq!(node(&ours).parents, [trunk.clone()]);
+            assert_eq!(node(&ours).parents, std::slice::from_ref(&trunk));
             backend.undo(path).unwrap();
             assert_eq!(backend.open(path).unwrap().nodes, before.nodes);
         }
@@ -12229,7 +12229,7 @@ mod tests {
         for id in [feature, other] {
             assert_eq!(
                 after.nodes.iter().find(|n| n.id == id).unwrap().parents,
-                [side.clone()]
+                std::slice::from_ref(&side)
             );
         }
     }
