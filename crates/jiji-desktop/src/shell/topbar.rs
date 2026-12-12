@@ -1,11 +1,9 @@
-//! The title bar: the window's one strip of chrome. Repo tabs on the left
-//! (after the traffic lights), the command field on the window's center
-//! line, then where trunk stands, when the remote was last checked, and
-//! the window's one Settings control.
+//! The title bar. Repo tabs have the run of the bar from the traffic
+//! lights to the palette, sync and window controls at the trailing edge.
 
 use gpui::{
     div, prelude::*, px, Anchor, AnyElement, Context, Div, FontWeight, MouseButton, Role,
-    SharedString, Window,
+    ScrollHandle, SharedString, Window,
 };
 use jiji_core::snapshot::SyncState;
 
@@ -16,9 +14,11 @@ use crate::logic::palette::cli_notice;
 use crate::theme::{
     theme, theme_defs, Scheme, RADIUS_M, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS, TITLEBAR_H,
 };
+use crate::ui::focus::FocusRow;
 use crate::ui::{
     btn, checkbox, h_flex, icon, icon_btn, input::field, kbd, menu_label, popover, popover_layer,
-    ring, segmented, tooltip, v_flex, IconName, NodeExt as _, ScrollY as _, Segment, Tabbable as _, Tabular as _,
+    ring, scrollbar, segmented, text_width, tooltip, truncated, v_flex, IconName, NodeExt as _,
+    PopoverState, ScrollY as _, Segment, Tabbable as _, Tabular as _,
 };
 
 /// "just now", "3m ago", "2h ago" — minutes-granular like the chip's
@@ -95,21 +95,41 @@ fn sync_text(sync: SyncState) -> &'static str {
     }
 }
 
-/// The air above the tab band. Tabs, the command field and the controls
-/// all center in the band below it; the open tab runs down into the work
-/// area it belongs to.
+/// Tabs and controls center in the band below the traffic lights' top
+/// clearance. The open tab runs down into the work area.
 const BAND_TOP: f32 = 6.;
 const BAND_H: f32 = TITLEBAR_H - BAND_TOP;
 
-/// The command field's width at a window width: it gives way before the
-/// tabs and the controls on either side of it do.
-fn command_field_width(window_width: f32) -> f32 {
-    if window_width >= 1280. {
-        360.
-    } else if window_width >= 1120. {
-        300.
-    } else {
-        240.
+pub(super) struct TabStrip {
+    scroll: ScrollHandle,
+    target: Option<(u64, usize)>,
+    pub(super) menu: PopoverState,
+    menu_scroll: ScrollHandle,
+}
+
+impl TabStrip {
+    pub(super) fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            scroll: ScrollHandle::new(),
+            target: None,
+            menu: PopoverState::new(cx),
+            menu_scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// Follow a switch or keyboard focus. Keep a visible tab in view as
+    /// the window or its neighbours change size, but let a wheel scroll
+    /// it away. The handle already has the wheel's new offset here.
+    fn follow(&mut self, id: u64, index: usize) {
+        let view = self.scroll.bounds();
+        let offset = self.scroll.offset().x;
+        let visible = self.scroll.bounds_for_item(index).is_some_and(|tab| {
+            tab.left() + offset >= view.left() && tab.right() + offset <= view.right()
+        });
+        if self.target != Some((id, index)) || visible {
+            self.scroll.scroll_to_item(index);
+        }
+        self.target = Some((id, index));
     }
 }
 
@@ -137,13 +157,6 @@ impl Shell {
         };
         let t = theme(cx);
 
-        // The command field rides the window's center line, whatever the
-        // tabs and controls beside it measure; the tabs stop short of it.
-        let field_w = command_field_width(width);
-        let field_left = ((width - field_w) / 2.).round();
-        let tabs_room = (field_left - lights - 20.).max(96.);
-
-        let app = self.app.clone();
         let mut controls = h_flex().flex_shrink_0().gap(px(2.));
         if let Some(sync) = self.render_sync(width >= 1180., cx) {
             controls = controls.child(sync).child(div().w(px(6.)));
@@ -151,7 +164,7 @@ impl Shell {
         if workbench {
             // The graph pane's toggle lives up here so it stays reachable
             // while the pane itself is off screen.
-            let app = app.clone();
+            let app = self.app.clone();
             controls = controls.child(
                 icon_btn(
                     "toggle-graph",
@@ -183,7 +196,9 @@ impl Shell {
             .pt(px(BAND_TOP))
             .pr(px(8.))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
+                // Tabbable controls claim their presses, including a
+                // second quick press on New Tab or a tab's close button.
+                if event.click_count == 2 && !window.default_prevented() {
                     window.titlebar_double_click();
                 }
             })
@@ -198,28 +213,22 @@ impl Shell {
                     .bg(t.border2),
             )
             .child(div().w(px(lights)).flex_shrink_0())
+            .child(self.render_tabs(window, cx))
+            .child(self.render_palette_button(has_repo, cx))
             .child(
                 div()
-                    .h(px(BAND_H))
-                    .min_w_0()
-                    .max_w(px(tabs_room))
-                    .child(self.render_tabs(cx)),
+                    .flex_shrink_0()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .mx(px(6.))
+                    .bg(t.border2),
             )
-            .child(div().flex_1())
-            // Ahead of the controls, so Tab reads the bar left to right.
-            .child(self.render_command_field(field_left, field_w, has_repo, cx))
             .child(controls)
     }
 
     /// The one way into everything the app can do or find: it opens the
     /// command palette, and wears its shortcut.
-    fn render_command_field(
-        &self,
-        left: f32,
-        width: f32,
-        has_repo: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_palette_button(&self, has_repo: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let open = self.app.read(cx).overlay == Some(crate::app::Overlay::Palette);
         let app = self.app.clone();
@@ -229,42 +238,32 @@ impl Shell {
             "Run a command"
         };
         h_flex()
-            .id("command-field")
+            .id("palette-button")
+            .debug_selector(|| "palette-button".into())
             .role(Role::Button)
             .aria_label("Command palette")
             .aria_description(label)
             .aria_keyshortcuts("⌘K")
             .aria_expanded(open)
             .tabbable(cx)
-            .absolute()
-            .top(px(BAND_TOP + ((BAND_H - 26.) / 2.).floor()))
-            .left(px(left))
-            .w(px(width))
+            .flex_shrink_0()
             .h(px(26.))
-            .gap(px(8.))
-            .pl(px(10.))
-            .pr(px(4.))
+            .gap(px(6.))
+            .px(px(6.))
             .rounded(px(RADIUS_M))
-            .border_1()
-            .border_color(if open { t.accent } else { t.border2 })
-            .bg(t.btn_bg)
-            .text_size(px(TEXT_S))
-            .text_color(t.text3)
+            .when(open, |el| el.bg(t.bg_hover))
             .cursor_pointer()
-            .hover(|style| style.bg(t.btn_hover).border_color(t.border1))
-            // Its presses are its own: a double click here is two
-            // presses on a control, not a title bar zoom.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .hover(|style| style.bg(t.bg_hover))
+            .tooltip(tooltip(format!("{label} (⌘K)")))
             .on_click(move |_, _, cx| app.update(cx, |m, cx| m.toggle_palette(cx)))
-            .child(icon(IconName::Search, 13., t.text3))
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(icon(IconName::Search, 15., t.text3))
             .child(kbd("⌘K", cx))
     }
 
     /// The open repos, one tab each. The open one is cut from the work
     /// area's own surface and runs down into it; the rest are names on the
     /// frame.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let model = self.app.read(cx);
         let active_id = model.active_id;
@@ -274,22 +273,27 @@ impl Shell {
             .map(|tab| (tab.id, tab.name.as_deref(), tab.path.as_deref()))
             .collect();
         let titles = tab_titles(&entries);
-        let tabs: Vec<_> = model
-            .tabs
-            .iter()
-            .map(|tab| (tab.name.clone(), tab.path.clone(), tab.stale()))
-            .collect();
-
+        let mut focused = None;
+        let mut active_index = 0;
+        let mut list = self.tab_strip.menu.is_open().then(|| v_flex().p(px(4.)));
         let mut strip = h_flex()
             .id("tab-strip")
             .role(Role::TabList)
             .aria_label("Open repositories")
-            .h_full()
-            .max_w_full()
+            .h(px(BAND_H))
+            .min_w_0()
             .gap(px(2.))
-            .overflow_x_scroll();
-        for ((id, title), (name, path, stale)) in titles.into_iter().zip(tabs) {
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_strip.scroll);
+        for (index, (id, title)) in titles.into_iter().enumerate() {
             let active = id == active_id;
+            if active {
+                active_index = index;
+            }
+            let focus = FocusRow::new(("tab-focus", id), window, cx);
+            if window.last_input_was_keyboard() && focus.holds_focus(window, cx) {
+                focused = Some((id, index));
+            }
             let group = SharedString::from(format!("tab-{id}"));
             let app = self.app.clone();
             let close_app = self.app.clone();
@@ -298,23 +302,56 @@ impl Shell {
                 Some(hint) => format!("{} ({hint})", title.label),
                 None => title.label.to_string(),
             };
-            let mut hint = path.unwrap_or_else(|| "New tab".into());
+            let repo = &self.app.read(cx).tabs[index];
+            let stale = repo.stale();
+            let tile = repo.name.as_deref().filter(|_| !stale).map(|name| {
+                let letter = crate::ui::initials(name)
+                    .chars()
+                    .take(1)
+                    .collect::<String>();
+                crate::ui::monogram(name, &letter, 16., false, cx)
+            });
+            let mut hint = repo.path.clone().unwrap_or_else(|| "New tab".into());
             if stale {
                 name_text.push_str(", stale workspace");
                 hint.push_str("\nStale workspace — open Workspaces to update it");
             }
+            list = list.map(|rows| {
+                let row = crate::ui::menu_row(("pick-tab", id), None, name_text.clone(), cx)
+                    .flex_shrink_0()
+                    .tooltip(tooltip(hint.clone()))
+                    .when(active, |el| {
+                        el.aria_selected(true)
+                            .child(icon(IconName::Check, 14., t.accent))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.tab_strip.menu.close(window, cx);
+                        this.tab_strip.scroll.scroll_to_item(index);
+                        this.app.update(cx, |model, cx| model.activate_tab(id, cx));
+                        cx.notify();
+                    }));
+                let kept = FocusRow::new(("pick-tab-focus", id), window, cx);
+                rows.child(kept.stop(row, &self.tab_strip.menu_scroll, window, cx))
+            });
+            // Size every name for its selected weight. Switching tabs
+            // should not move the next tab's click target.
+            let width = text_width(&title.label, TEXT_M, FontWeight::SEMIBOLD, window);
             let label = h_flex()
-                .min_w_0()
-                .max_w(px(200.))
-                .child(div().truncate().child(title.label.clone()))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .w(px(width.ceil().min(260.)))
+                        .child(truncated(title.label)),
+                )
                 .when_some(title.hint, |el, hint| {
                     el.child(
                         div()
                             .ml(px(5.))
-                            .flex_shrink_0()
+                            .max_w(px(124.))
+                            .text_size(px(TEXT_S))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(t.text3)
-                            .child(hint),
+                            .child(truncated(hint)),
                     )
                 });
             let mut tab = h_flex()
@@ -325,13 +362,16 @@ impl Shell {
                 .tabbable(cx)
                 .group(group.clone())
                 .relative()
-                .flex_shrink_1()
-                .min_w_0()
+                .flex_shrink_0()
                 .h(px(BAND_H))
-                .gap(px(7.))
+                .gap(px(5.))
                 .pl(px(10.))
                 .pr(px(5.))
                 .rounded_t(px(8.))
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(gpui::transparent_black())
                 .text_size(px(TEXT_M))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
@@ -349,24 +389,13 @@ impl Shell {
                 .when(stale, |tab| {
                     tab.child(icon(IconName::Conflicts, 13., t.warn))
                 })
-                .children(name.filter(|_| !stale).map(|name| {
-                    let letter = crate::ui::initials(&name)
-                        .chars()
-                        .take(1)
-                        .collect::<String>();
-                    crate::ui::monogram(&name, &letter, 16., false, cx)
-                }))
+                .children(tile)
                 .child(label);
             tab = if active {
-                tab.text_color(t.text1)
-                    .bg(t.bg1)
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(t.border2)
+                tab.text_color(t.text1).bg(t.bg1).border_color(t.border2)
             } else {
-                tab.text_color(t.text3)
-                    .hover(|style| style.text_color(t.text1))
+                tab.text_color(t.text2)
+                    .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
             };
             // The close affordance keeps its footprint (no layout shift)
             // and only surfaces under the pointer, or with the keys on it.
@@ -392,18 +421,83 @@ impl Shell {
                     close_app.update(cx, |m, cx| m.close_tab(id, cx));
                 })
                 .child(icon(IconName::Close, 10., t.text3));
-            strip = strip.child(tab.child(close));
+            strip = strip.child(focus.stop(tab.child(close), &self.tab_strip.scroll, window, cx));
         }
+        let (id, index) = focused.unwrap_or((active_id, active_index));
+        self.tab_strip.follow(id, index);
+
         let app = self.app.clone();
-        strip = strip.child(
-            div().ml(px(2.)).child(
-                icon_btn("new-tab", IconName::Plus)
-                    .size(22., 13.)
-                    .tooltip("New tab (⌘T)")
-                    .on_click(move |_, _, cx| app.update(cx, |m, cx| m.new_tab(cx))),
-            ),
+        let scroll = self.tab_strip.scroll.clone();
+        let overflow = scroll.max_offset().x > px(0.);
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(BAND_H))
+            .child(strip)
+            .child(
+                div()
+                    .ml(px(4.))
+                    .flex_shrink_0()
+                    .debug_selector(|| "new-tab-button".into())
+                    .child(
+                        icon_btn("new-tab", IconName::Plus)
+                            .size(24., 14.)
+                            .tooltip("New tab (⌘T)")
+                            .on_click(move |_, _, cx| app.update(cx, |m, cx| m.new_tab(cx))),
+                    ),
+            )
+            // The menu lives in the drag gap, so showing it never changes
+            // whether the strip fits. Layout knows that after measuring.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(40.))
+                    .when(overflow || list.is_some(), |gap| {
+                        gap.child(self.tab_menu_button(active_index, list, cx))
+                    }),
+            )
+            .on_children_prepainted(move |_, window, _| {
+                if overflow != (scroll.max_offset().x > px(0.)) {
+                    window.request_animation_frame();
+                }
+            })
+    }
+
+    fn tab_menu_button(&self, active: usize, list: Option<Div>, cx: &mut Context<Self>) -> Div {
+        let anchor = div().relative().debug_selector(|| "all-tabs".into()).child(
+            icon_btn("all-tabs", IconName::ChevronDown)
+                .size(24., 14.)
+                .on(list.is_some())
+                .expanded(list.is_some())
+                .tooltip("Show all tabs")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.tab_strip.menu_scroll.scroll_to_item(active);
+                    this.tab_strip.menu.open(window, cx);
+                    cx.notify();
+                })),
         );
-        h_flex().min_w_0().h_full().child(strip)
+        let Some(list) = list else { return anchor };
+        let panel = popover(cx)
+            .relative()
+            .w(px(340.))
+            .child(
+                list.id("tab-menu-scroll")
+                    .max_h(px(360.))
+                    .scroll_y()
+                    .track_scroll(&self.tab_strip.menu_scroll),
+            )
+            .child(scrollbar("tab-menu-scrollbar", &self.tab_strip.menu_scroll));
+        anchor.child(popover_layer(
+            Anchor::TopRight,
+            28.,
+            self.tab_strip
+                .menu
+                .panel("tab-menu", Role::Menu, "All tabs", panel),
+            cx.listener(|this, _, window, cx| {
+                this.tab_strip.menu.close(window, cx);
+                cx.notify();
+            }),
+        ))
     }
 
     /// Where trunk stands and when the remote was last checked: two quiet
@@ -455,7 +549,8 @@ impl Shell {
                             .font_family(t.mono.clone())
                             .text_size(px(TEXT_XS))
                             .text_color(t.text2)
-                            .child(trunk.name.clone()),
+                            .max_w(px(120.))
+                            .child(truncated(trunk.name.clone())),
                     )
                     .child(if synced {
                         icon(IconName::Check, 12., t.ok).into_any_element()
@@ -1350,9 +1445,92 @@ mod tests {
         assert_eq!(checked_age_label(0, 61 * 60_000), "1h ago");
     }
 
-    #[test]
-    fn the_command_field_narrows_before_anything_else() {
-        assert!(command_field_width(1440.) > command_field_width(1200.));
-        assert!(command_field_width(1200.) > command_field_width(980.));
+    #[gpui::test]
+    fn four_repos_keep_their_names_at_the_minimum_width(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext};
+
+        let dir = crate::testing::scratch("tab-names");
+        let (model, _) = crate::testing::install_mock(&dir, cx);
+        let names = ["jiji", "mobile-client", "transit-api", "services-platform"];
+        let paths = names.map(|name| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.join(".jj")).unwrap();
+            path
+        });
+        model.update(cx, |m, cx| m.open_paths(paths.into(), cx));
+        cx.run_until_parked();
+        let window = cx.add_window(Shell::new);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(crate::shell::placement::MIN_SIZE);
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |shell, window, cx| {
+                let strip = &shell.tab_strip.scroll;
+                assert_eq!(strip.max_offset().x, px(0.));
+                for (index, name) in names.iter().enumerate() {
+                    assert_eq!(shell.app.read(cx).tabs[index].name.as_deref(), Some(*name));
+                    let tab = strip.bounds_for_item(index).unwrap();
+                    let text = text_width(name, TEXT_M, FontWeight::SEMIBOLD, window);
+                    // The name fits alongside the monogram and the close button.
+                    assert!(tab.size.width >= px(text + 16. + 18.), "{name}: {tab:?}");
+                }
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("all-tabs").is_none());
+        let plus = cx.debug_bounds("new-tab-button").unwrap();
+        let palette = cx.debug_bounds("palette-button").unwrap();
+        assert!(plus.right() < palette.left());
+        cx.simulate_click(palette.center(), Modifiers::none());
+        cx.run_until_parked();
+        model.read_with(&cx, |m, _| {
+            assert_eq!(m.overlay, Some(crate::app::Overlay::Palette))
+        });
+    }
+
+    #[gpui::test]
+    fn overflowing_tabs_follow_switches_and_leave_the_buttons_in_reach(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::testing::press;
+        use gpui::{Modifiers, VisualTestContext};
+
+        let dir = crate::testing::scratch("tab-overflow");
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |m, cx| {
+            for _ in 0..20 {
+                m.new_tab(cx);
+            }
+        });
+        let window = cx.add_window(Shell::new);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let strip = window
+            .update(&mut cx, |s, _, _| s.tab_strip.scroll.clone())
+            .unwrap();
+        cx.simulate_resize(crate::shell::placement::MIN_SIZE);
+        cx.run_until_parked();
+        assert!(strip.max_offset().x > px(0.));
+        assert_eq!(strip.offset().x, -strip.max_offset().x);
+
+        let plus = cx.debug_bounds("new-tab-button").unwrap();
+        let menu = cx.debug_bounds("all-tabs").unwrap();
+        assert!(strip.bounds().right() <= plus.left() && plus.right() <= menu.left());
+        // The menu can switch to a tab even at the far end of the strip.
+        cx.simulate_click(menu.center(), Modifiers::none());
+        press(window.into(), "down enter", &mut cx);
+        model.read_with(&cx, |m, _| assert_eq!(m.active_id, m.tabs[0].id));
+        assert_eq!(strip.offset().x, px(0.));
+
+        // The window's tab shortcuts also dismiss the menu.
+        cx.simulate_click(menu.center(), Modifiers::none());
+        press(window.into(), "ctrl-shift-tab", &mut cx);
+        window
+            .update(&mut cx, |s, _, _| assert!(!s.tab_strip.menu.is_open()))
+            .unwrap();
+        assert_eq!(strip.offset().x, -strip.max_offset().x);
+        assert_eq!(cx.debug_bounds("new-tab-button"), Some(plus));
+        cx.simulate_click(plus.center(), Modifiers::none());
+        cx.run_until_parked();
+        model.read_with(&cx, |m, _| assert_eq!(m.tabs.len(), 22));
+        assert_eq!(strip.offset().x, -strip.max_offset().x);
     }
 }

@@ -243,6 +243,7 @@ pub struct Shell {
     undoing: bool,
     breadcrumb_at: Option<Instant>,
     breadcrumb_timer: Option<Task<()>>,
+    tab_strip: topbar::TabStrip,
     settings_menu: PopoverState,
     license_error: Option<String>,
     license_busy: bool,
@@ -339,6 +340,7 @@ impl Shell {
             undoing: false,
             breadcrumb_at: None,
             breadcrumb_timer: None,
+            tab_strip: topbar::TabStrip::new(cx),
             settings_menu: PopoverState::new(cx),
             license_error: None,
             license_busy: false,
@@ -396,7 +398,11 @@ impl Shell {
         let menu_seq = model.menu.as_ref().map(|menu| menu.seq);
         window.set_window_title(&title);
 
-        if self.content.as_ref().map(|(built, _)| *built) != Some(key) {
+        let changing_view = self.content.as_ref().map(|(built, _)| *built) != Some(key);
+        if changing_view || overlay.is_some() {
+            self.tab_strip.menu.close(window, cx);
+        }
+        if changing_view {
             let (view, focus) = crate::views::build(key.1, window, cx);
             self.content = Some((key, view));
             self.content_focus = focus;
@@ -535,6 +541,11 @@ impl Shell {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_strip.menu.is_open() {
+            self.tab_strip.menu.close(window, cx);
+            cx.notify();
+            return;
+        }
         if self.settings_menu.is_open() {
             self.settings_menu.close(window, cx);
             cx.notify();

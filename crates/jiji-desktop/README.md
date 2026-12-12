@@ -181,13 +181,13 @@ One look, stated once so new surfaces keep it. The tokens are in
 - **One toolbar line.** Every pane's first bar is `TOOLBAR_H` tall, so a
   single hairline runs the window's width: the graph head, the change
   header, a section's page bar, the repo overview.
-- **The title bar is the way in.** The window's center line carries the
-  command field (⌘K), the one entry to every command and search; the
-  palette and history search open out of it, their search line where the
-  field was. Beside it, trunk's state and the fetch age read quietly, and
-  one Settings control holds appearance, integrations, whether a publish
-  links new stacks as GitHub stacks, which builds the app updates to, and
-  the licence.
+- **The title bar gives tabs room.** Each tab reserves room for its name
+  at its selected weight so the others stay in place when it opens.
+  When the row fills, the tabs scroll and a menu beside New Tab lists
+  them all. On the right, the search button (⌘K) opens the command
+  palette. Beside it sit trunk's state and the fetch age. One Settings control
+  holds appearance, integrations, whether a publish links new stacks as
+  GitHub stacks, which builds the app updates to, and the licence.
   An unregistered copy adds a single Register control. Nothing else.
 - **Hue is identity.** Every color names something: a line (lanes), a
   section (`Section::hue`, its rail tile and page mark), a repository or
