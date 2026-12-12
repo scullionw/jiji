@@ -1298,76 +1298,15 @@ fn run_ship_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{bookmark, node};
     use crate::pr::{PrState, PrStateReport, PrSummary};
     use jiji_core::snapshot::{BookmarkState, ConflictItem, NodeKind};
     use std::cell::RefCell;
 
-    fn node(
-        id: &str,
-        description: &str,
-        kind: NodeKind,
-        parents: &[&str],
-        bookmarks: &[&str],
-    ) -> GraphNode {
-        GraphNode {
-            id: id.into(),
-            change_id: id.into(),
-            commit_id: format!("c{id}"),
-            description: description.into(),
-            author: "Test <t@example.com>".into(),
-            timestamp: "2026-07-01T12:00:00Z".into(),
-            kind,
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            elided_parents: vec![],
-            bookmarks: bookmarks.iter().map(|b| b.to_string()).collect(),
-            tags: Vec::new(),
-            is_empty: false,
-            has_conflict: false,
-            is_divergent: false,
-            held: false,
-            old_copies_held: false,
-            remote_bookmarks: vec![],
-            parent_count: parents.len() as u32,
-        }
-    }
-
-    fn bookmark(name: &str, target: &str, sync: SyncState, is_trunk: bool) -> BookmarkState {
-        BookmarkState {
-            name: name.into(),
-            target: target.into(),
-            remote: (sync != SyncState::LocalOnly).then(|| "origin".into()),
-            sync,
-            is_trunk,
-            is_local: true,
-            tracked: sync != SyncState::LocalOnly,
-            is_merged: false,
-            target_description: String::new(),
-            target_author: String::new(),
-            target_timestamp: String::new(),
-            remote_has_unmerged: false,
-        }
-    }
-
     fn snapshot(nodes: Vec<GraphNode>, bookmarks: Vec<BookmarkState>) -> RepoSnapshot {
         RepoSnapshot {
-            repo_path: "/tmp/repo".into(),
-            repo_name: "repo".into(),
-            backend: "test".into(),
-            view: jiji_core::snapshot::SnapshotView::default(),
-            truncated: false,
-            trunk_bookmark: "main".into(),
             working_copy: String::new(),
-            workspaces: vec![],
-            workstreams: vec![],
-            nodes,
-            bookmarks,
-            git_remotes: vec![],
-            conflicts: vec![],
-            operations: vec![],
-            resolve_tool: None,
-            taken_over: Vec::new(),
-            trunk_target: None,
-            working_copy_stands_for: None,
+            ..crate::test_support::snapshot(nodes, bookmarks)
         }
     }
 
@@ -1395,21 +1334,8 @@ mod tests {
 
     fn open_pr(number: u64, head: &str) -> PrSummary {
         PrSummary {
-            number,
-            title: format!("PR {number}"),
-            url: format!("https://github.com/o/r/pull/{number}"),
-            state: PrState::Open,
-            is_draft: false,
-            head_branch: head.into(),
             head_commit: "feedface".into(),
-            head_owner: Some("o".into()),
-            base_branch: "main".into(),
-            body: None,
-            review: crate::pr::ReviewDecision::None,
-            checks: crate::pr::ChecksRollup::None,
-            merge_commit: None,
-            stack: None,
-            author: None,
+            ..crate::test_support::open_pr(number, head, "main")
         }
     }
 

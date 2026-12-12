@@ -4183,110 +4183,13 @@ fn run_land_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pr::PrStateReport;
-    use crate::remote::ForgeProvider;
-    use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind};
+    use crate::test_support::{
+        bookmark, forge_repo, merged_pr, node, open_pr, pr_state, ready_state, snapshot,
+    };
+    use jiji_core::snapshot::{GraphNode, NodeKind};
     use serde_json::json;
     use std::cell::RefCell;
     use std::collections::HashMap;
-
-    fn node(
-        id: &str,
-        description: &str,
-        kind: NodeKind,
-        parents: &[&str],
-        bookmarks: &[&str],
-    ) -> GraphNode {
-        GraphNode {
-            id: id.into(),
-            change_id: id.into(),
-            commit_id: format!("c{id}"),
-            description: description.into(),
-            author: "Test <t@example.com>".into(),
-            timestamp: "2026-07-01T12:00:00Z".into(),
-            kind,
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            elided_parents: vec![],
-            bookmarks: bookmarks.iter().map(|b| b.to_string()).collect(),
-            tags: Vec::new(),
-            is_empty: false,
-            has_conflict: false,
-            is_divergent: false,
-            held: false,
-            old_copies_held: false,
-            remote_bookmarks: vec![],
-            parent_count: parents.len() as u32,
-        }
-    }
-
-    fn bookmark(name: &str, target: &str, sync: SyncState, is_trunk: bool) -> BookmarkState {
-        BookmarkState {
-            name: name.into(),
-            target: target.into(),
-            remote: (sync != SyncState::LocalOnly).then(|| "origin".into()),
-            sync,
-            is_trunk,
-            is_local: true,
-            tracked: sync != SyncState::LocalOnly,
-            is_merged: false,
-            target_description: String::new(),
-            target_author: String::new(),
-            target_timestamp: String::new(),
-            remote_has_unmerged: false,
-        }
-    }
-
-    fn snapshot(nodes: Vec<GraphNode>, bookmarks: Vec<BookmarkState>) -> RepoSnapshot {
-        RepoSnapshot {
-            repo_path: "/tmp/repo".into(),
-            repo_name: "repo".into(),
-            backend: "test".into(),
-            view: jiji_core::snapshot::SnapshotView::default(),
-            truncated: false,
-            trunk_bookmark: "main".into(),
-            working_copy: nodes.first().map(|n| n.id.clone()).unwrap_or_default(),
-            workspaces: vec![],
-            workstreams: vec![],
-            nodes,
-            bookmarks,
-            git_remotes: vec![],
-            conflicts: vec![],
-            operations: vec![],
-            resolve_tool: None,
-            taken_over: Vec::new(),
-            trunk_target: None,
-            working_copy_stands_for: None,
-        }
-    }
-
-    fn open_pr(number: u64, head: &str, base: &str) -> PrSummary {
-        PrSummary {
-            number,
-            title: format!("PR {number}"),
-            url: format!("https://github.com/o/r/pull/{number}"),
-            state: PrState::Open,
-            is_draft: false,
-            head_branch: head.into(),
-            head_commit: "ca2feedface".into(),
-            head_owner: Some("o".into()),
-            base_branch: base.into(),
-            body: None,
-            review: ReviewDecision::None,
-            checks: ChecksRollup::None,
-            merge_commit: None,
-            stack: None,
-            author: None,
-        }
-    }
-
-    /// A PR GitHub merged into trunk, as commit `landed<number>`.
-    fn merged_pr(number: u64, head: &str) -> PrSummary {
-        PrSummary {
-            state: PrState::Merged,
-            merge_commit: Some(format!("landed{number}")),
-            ..open_pr(number, head, "main")
-        }
-    }
 
     /// Seat `position` of `size` in GitHub stack 90 on main.
     fn seat(position: u32, size: u32) -> Option<StackSeat> {
@@ -4296,44 +4199,6 @@ mod tests {
             size,
             base: "main".into(),
         })
-    }
-
-    fn pr_state(prs: Vec<PrSummary>, truncated: bool) -> RepoPrState {
-        RepoPrState::new(PrStateReport { prs, truncated }, "o")
-    }
-
-    fn forge_repo() -> ForgeRepo {
-        ForgeRepo {
-            provider: ForgeProvider::GitHub,
-            remote: "origin".into(),
-            host: "github.com".into(),
-            owner: "o".into(),
-            name: "r".into(),
-        }
-    }
-
-    fn ready_state() -> PrLandState {
-        PrLandState {
-            node_id: "NODE1".into(),
-            state: PrState::Open,
-            is_draft: false,
-            mergeable: Mergeable::Mergeable,
-            merge_state: MergeStateStatus::Unknown,
-            review: ReviewDecision::Approved,
-            checks: ChecksRollup::Passing,
-            base_branch: "main".into(),
-            head_commit: "ca2feedface".into(),
-            merge_commit: None,
-            stack: None,
-            auto_merge_enabled: false,
-            in_merge_queue: false,
-            auto_merge_allowed: true,
-            queue_on_base: false,
-            queue_method: None,
-            allows_squash: true,
-            allows_merge: true,
-            allows_rebase: true,
-        }
     }
 
     fn opts() -> LandOptions {
