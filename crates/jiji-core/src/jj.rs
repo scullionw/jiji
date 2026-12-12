@@ -880,9 +880,12 @@ impl RepoBackend for JjBackend {
         // store for the same base gitignores snapshots use.
         let (workspace, repo) = self.load_repo_at_head(path)?;
         let base_ignores = base_ignores(repo.store()).map_err(snapshot_err)?;
+        let git = git::get_git_backend(repo.store()).ok()
+            .and_then(|git| git.open_git_repo_at_workdir(workspace.workspace_root()).ok());
         crate::watch::RepoWatcher::start(
             workspace.workspace_root(),
             workspace.repo_path(),
+            git.as_ref().map(|g| (g.git_dir(), g.common_dir())),
             base_ignores,
             on_change,
         )

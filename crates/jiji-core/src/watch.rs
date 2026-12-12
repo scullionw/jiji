@@ -51,6 +51,7 @@ impl RepoWatcher {
     pub fn start(
         workspace_root: &Path,
         repo_path: &Path,
+        git_dirs: Option<(&Path, &Path)>,
         base_ignores: Arc<GitIgnoreFile>,
         on_change: Box<dyn Fn() + Send + 'static>,
     ) -> Result<Self, BackendError> {
@@ -77,6 +78,17 @@ impl RepoWatcher {
         }
 
         let mut filter = EventFilter::new(root, repo_dir, base_ignores);
+        // A linked checkout has a .git file. Its HEAD is private to the
+        // worktree, while loose and packed refs live in the shared Git dir.
+        if let Some((private, common)) = git_dirs {
+            let canonical = |p: &Path| p.canonicalize().map_err(|e| BackendError::OpenFailed(e.to_string()));
+            let (private, common) = (canonical(private)?, canonical(common)?);
+            if !common.starts_with(&filter.root) {
+                watcher.watch(&common, RecursiveMode::Recursive).map_err(|e| watch_err(&e))?;
+            }
+            filter.git_head = private.join("HEAD");
+            filter.git_common = common;
+        }
         std::thread::Builder::new()
             .name("jiji-repo-watcher".into())
             .spawn(move || debounce_loop(&rx, &mut filter, on_change.as_ref(), MAX_DELAY))
@@ -147,6 +159,8 @@ fn event_is_relevant(event: &notify::Event, filter: &mut EventFilter) -> bool {
 struct EventFilter {
     root: PathBuf,
     repo_dir: PathBuf,
+    git_head: PathBuf,
+    git_common: PathBuf,
     base_ignores: Arc<GitIgnoreFile>,
     /// Chained ignores per directory (relative to the root), built lazily.
     ignore_chains: HashMap<PathBuf, Arc<GitIgnoreFile>>,
@@ -155,6 +169,8 @@ struct EventFilter {
 impl EventFilter {
     fn new(root: PathBuf, repo_dir: PathBuf, base_ignores: Arc<GitIgnoreFile>) -> Self {
         Self {
+            git_head: root.join(".git/HEAD"),
+            git_common: root.join(".git"),
             root,
             repo_dir,
             base_ignores,
@@ -163,6 +179,13 @@ impl EventFilter {
     }
 
     fn is_relevant(&mut self, path: &Path) -> bool {
+        if path == self.git_head {
+            return true;
+        }
+        if let Ok(rel) = path.strip_prefix(&self.git_common) {
+            return rel == Path::new("packed-refs")
+                || (rel.starts_with("refs") && !rel.extension().is_some_and(|ext| ext == "lock"));
+        }
         // Op-store first: `.jj/repo` usually sits inside the root, and only
         // `op_heads` distinguishes a finished operation from index/lock
         // noise (every op — ours or another client's — moves a head file).
@@ -175,22 +198,10 @@ impl EventFilter {
         if rel.as_os_str().is_empty() {
             return false;
         }
-        if rel.starts_with(".jj") {
+        if rel.starts_with(".jj") || rel.starts_with(".git") {
             // Working-copy state, locks: rewritten by every refresh,
             // including ours. Real changes always reach op_heads above.
             return false;
-        }
-        if rel.starts_with(".git") {
-            // Only ref movement matters (HEAD, loose refs, packed refs);
-            // index/objects churn on every git and jj write. Lock files
-            // are write-staging noise — the rename onto the real name is
-            // the event that counts.
-            if rel.extension().is_some_and(|ext| ext == "lock") {
-                return false;
-            }
-            return rel == Path::new(".git/HEAD")
-                || rel == Path::new(".git/packed-refs")
-                || rel.starts_with(".git/refs");
         }
         // A .gitignore edit changes what the chains below would say.
         if rel.file_name().is_some_and(|name| name == ".gitignore") {
@@ -306,6 +317,15 @@ mod tests {
         assert!(!filter.is_relevant(&root.join(".git/refs/heads/main.lock")));
         assert!(!filter.is_relevant(&root.join(".git/index")));
         assert!(!filter.is_relevant(&root.join(".git/objects/ab/cdef")));
+
+        let common = root.with_file_name("primary").join(".git");
+        filter.git_common = common.clone();
+        filter.git_head = common.join("worktrees/agent/HEAD");
+        assert!(filter.is_relevant(&common.join("refs/heads/main")));
+        assert!(filter.is_relevant(&common.join("packed-refs")));
+        assert!(filter.is_relevant(&common.join("worktrees/agent/HEAD")));
+        assert!(!filter.is_relevant(&common.join("worktrees/other/HEAD")));
+        assert!(!filter.is_relevant(&common.join("HEAD")));
     }
 
     #[test]
@@ -407,10 +427,15 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "/ignored\n").unwrap();
         std::fs::create_dir_all(root.join("ignored")).unwrap();
 
+        let git = tempfile::tempdir().unwrap();
+        let private = git.path().join("worktrees/linked");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::create_dir_all(git.path().join("refs/heads")).unwrap();
         let (tx, rx) = mpsc::channel();
         let _watcher = RepoWatcher::start(
             root,
             &root.join(".jj/repo"),
+            Some((&private, git.path())),
             GitIgnoreFile::empty(),
             Box::new(move || {
                 tx.send(()).ok();
@@ -433,5 +458,9 @@ mod tests {
             rx.recv_timeout(Duration::from_millis(700)).is_err(),
             "burst coalesces into one callback"
         );
+        for path in [private.join("HEAD"), git.path().join("refs/heads/main")] {
+            std::fs::write(path, "moved").unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).expect("linked ref change");
+        }
     }
 }
