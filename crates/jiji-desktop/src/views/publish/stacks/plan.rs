@@ -613,18 +613,16 @@ impl PublishView {
                 cx.notify();
             },
         );
+        let body = div()
+            .p(px(16.))
+            .children(sections.ran.map(|(_, steps)| self.ran_list(steps, cx)));
         v_flex()
             .debug_selector(|| "finished-stack".into())
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .child(self.notice("finished", summary, failed, Some(("Done", done)), cx))
-            .child(
-                div()
-                    .id("finished-steps")
-                    .overflow_y_scroll()
-                    .p(px(16.))
-                    .children(sections.ran.map(|(_, steps)| self.ran_list(steps, cx))),
-            )
+            .child(self.chain_body(body))
             .into_any_element()
     }
 

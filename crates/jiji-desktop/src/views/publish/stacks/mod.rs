@@ -743,28 +743,25 @@ impl PublishView {
             .child(self.render_header(stack, snapshot, width, hue, cx))
             .child(self.render_verdict(stack, snapshot, job, cx))
             .child(head)
+            .child(self.chain_body(div().children(rows).children(details)))
+            .into_any_element()
+    }
+
+    fn chain_body(&self, content: gpui::Div) -> impl IntoElement {
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
+                // Block flow lets plan paragraphs wrap to the available width.
+                content
+                    .id("chain-scroll")
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        // Block flow, so the plan's paragraphs wrap to the
-                        // width they are given.
-                        div()
-                            .id("chain-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .scroll_y()
-                            .track_scroll(&self.chain_scroll)
-                            .children(rows)
-                            .children(details),
-                    )
-                    .child(scrollbar("chain-scrollbar", &self.chain_scroll)),
+                    .scroll_y()
+                    .track_scroll(&self.chain_scroll),
             )
-            .into_any_element()
+            .child(scrollbar("chain-scrollbar", &self.chain_scroll))
     }
 
     pub(super) fn render_stacks_page(
