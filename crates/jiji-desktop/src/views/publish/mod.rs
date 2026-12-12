@@ -17,7 +17,7 @@ use gpui::{
 use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
     AutoLandStatus, LandOptions, LandOutcome, LandPlan, MergeMethod, PrSummary, PublishStack,
-    RepoPrState, ShipOutcome, ShipPlan, StackLink, SubmitHead, SubmitOutcome, SubmitPlan,
+    RepoPrState, ShipOutcome, ShipPlan, SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan,
     SubmitStepStatus, TakeOverOutcome, TakeOverPlan, TokenSource,
 };
 
@@ -98,7 +98,7 @@ pub struct PublishView {
     land_bypass: bool,
     /// What the next publish does about GitHub's own stack. Changing it
     /// re-plans too.
-    stack_link: StackLink,
+    submit_options: SubmitOptions,
 
     ship_for: Option<String>,
     ship: Option<ShipPlan>,
@@ -282,7 +282,7 @@ impl PublishView {
             land_seq: 0,
             land_method: None,
             land_bypass: false,
-            stack_link: StackLink::Follow,
+            submit_options: SubmitOptions::default(),
             ship_for: None,
             ship: None,
             ship_loading: false,
@@ -1548,6 +1548,17 @@ mod tests {
                 .any(|action| matches!(action, SubmitAction::CreatePr { .. })));
         });
         assert_eq!(fixture.take_asked(), Vec::<String>::new());
+        bench.publish.update(cx, |view, cx| {
+            view.submit_options.draft = true;
+            view.load_plan(view.plan_head.clone().unwrap(), cx);
+        });
+        cx.run_until_parked();
+        bench.publish.update(cx, |view, cx| {
+            assert!(view.plan.as_ref().unwrap().options.draft);
+            view.publish(cx);
+        });
+        cx.run_until_parked();
+        assert!(fixture.github().prs.iter().any(|pr| pr.summary.is_draft));
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
@@ -2011,7 +2022,7 @@ mod tests {
 
         // Asked, the plan ends by linking both, bottom first.
         bench.publish.update(cx, |view, cx| {
-            view.stack_link = StackLink::Link;
+            view.submit_options.stack = StackLink::Link;
             view.load_plan(head.clone(), cx)
         });
         cx.run_until_parked();
@@ -2038,7 +2049,7 @@ mod tests {
         // The stack reads as GitHub's from here on, with nothing left to
         // ask for.
         bench.publish.update(cx, |view, cx| {
-            view.stack_link = StackLink::Follow;
+            view.submit_options.stack = StackLink::Follow;
             view.load_plan(head.clone(), cx)
         });
         cx.run_until_parked();
@@ -2107,7 +2118,7 @@ mod tests {
         // The card says no for this publish, and that holds against the
         // setting.
         bench.publish.update(cx, |view, cx| {
-            view.stack_link = StackLink::Unlink;
+            view.submit_options.stack = StackLink::Unlink;
             view.load_plan(head.clone(), cx)
         });
         cx.run_until_parked();
@@ -2117,7 +2128,7 @@ mod tests {
 
         // Left to the setting again, the publish links the stack.
         bench.publish.update(cx, |view, cx| {
-            view.stack_link = StackLink::Follow;
+            view.submit_options.stack = StackLink::Follow;
             view.load_plan(head.clone(), cx)
         });
         cx.run_until_parked();

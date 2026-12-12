@@ -4,7 +4,9 @@
 //! the fine print, in full and in view.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
-use jiji_forge::{AutoLandStatus, MergeMethod, PublishStack, SubmitStepStatus};
+use jiji_forge::{
+    AutoLandStatus, MergeMethod, PublishStack, SubmitAction, SubmitOptions, SubmitStepStatus,
+};
 
 use crate::logic::landing::{sentence, steps_label};
 use crate::logic::publish::{
@@ -375,6 +377,45 @@ impl PublishView {
                     .collect(),
             ));
         }
+        let toggle = |id: &'static str, label: &'static str, checked, options: SubmitOptions| {
+            h_flex()
+                .gap(px(8.))
+                .text_size(px(TEXT_S))
+                .text_color(t.text2)
+                .child(checkbox(
+                    id,
+                    label,
+                    Some(checked),
+                    cx,
+                    cx.listener(move |this, _, _, cx| {
+                        if !this.executing() {
+                            this.submit_options = options;
+                            if let Some(head) = this.plan_head.clone() {
+                                this.load_plan(head, cx);
+                            }
+                        }
+                    }),
+                ))
+                .child(label)
+        };
+        if plan
+            .actions
+            .iter()
+            .any(|step| matches!(step, SubmitAction::CreatePr { .. }))
+        {
+            sections.side.push(
+                toggle(
+                    "submit-draft",
+                    "Open new pull requests as drafts",
+                    plan.options.draft,
+                    SubmitOptions {
+                        draft: !plan.options.draft,
+                        ..self.submit_options
+                    },
+                )
+                .into_any_element(),
+            );
+        }
         // GitHub's own stack: offered once there are two pull requests to
         // link, and always while one exists to dissolve.
         let linked = stack.github_stack.is_some();
@@ -398,28 +439,15 @@ impl PublishView {
                             cx,
                         ),
                     )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .text_size(px(TEXT_S))
-                            .text_color(t.text2)
-                            .child(checkbox(
-                                "submit-stack-link",
-                                "Link as a GitHub stack",
-                                Some(wanted),
-                                cx,
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.executing() {
-                                        return;
-                                    }
-                                    this.stack_link = stack_link_after_click(linked, wanted);
-                                    if let Some(head) = this.plan_head.clone() {
-                                        this.load_plan(head, cx);
-                                    }
-                                }),
-                            ))
-                            .child("Link as a GitHub stack"),
-                    )
+                    .child(toggle(
+                        "submit-stack-link",
+                        "Link as a GitHub stack",
+                        wanted,
+                        SubmitOptions {
+                            stack: stack_link_after_click(linked, wanted),
+                            ..self.submit_options
+                        },
+                    ))
                     .child(self.para(
                         "GitHub shows the pull requests as one stack and lands them together. \
                          It has no auto-merge for stacked pull requests, and other tools must \

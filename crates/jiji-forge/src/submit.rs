@@ -17,7 +17,7 @@
 //! comment from [`crate::comment`], edited in place on later submits.
 //!
 //! New PRs open ready for review unless the plan is switched to drafts
-//! ([`SubmitPlan::open_new_prs_as_drafts`]); an existing PR's draft flag
+//! ([`SubmitOptions::draft`]); an existing PR's draft flag
 //! is never changed here — [`crate::readiness`] owns that.
 //!
 //! Two things about GitHub shape the order a plan runs in. GitHub closes
@@ -100,6 +100,9 @@ pub enum StackLink {
 pub struct SubmitOptions {
     #[serde(default)]
     pub stack: StackLink,
+    /// Only new PRs are opened as drafts.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 impl SubmitOptions {
@@ -265,26 +268,6 @@ pub struct SubmitPlan {
     /// plan creates a PR whose body folds it in — so the panel can say new
     /// descriptions start from it.
     pub pr_template_path: Option<String>,
-}
-
-impl SubmitPlan {
-    /// Open the PRs this plan creates as drafts. PRs that already exist
-    /// keep their state; the plan says so for any open for review.
-    pub fn open_new_prs_as_drafts(&mut self) {
-        for action in &mut self.actions {
-            if let SubmitAction::CreatePr { draft, .. } = action {
-                *draft = true;
-            }
-        }
-        for segment in &self.segments {
-            if let Some(pr) = segment.pr.as_ref().filter(|pr| !pr.is_draft) {
-                self.warnings.push(format!(
-                    "#{} ({}) is already open for review and stays that way",
-                    pr.number, segment.bookmark
-                ));
-            }
-        }
-    }
 }
 
 /// Per-action result of executing a plan.
@@ -877,6 +860,12 @@ pub fn plan_submit(
 
         match &pr {
             Some(pr) => {
+                if options.draft && !pr.is_draft {
+                    warnings.push(format!(
+                        "#{} ({name}) is already open for review and stays that way",
+                        pr.number
+                    ));
+                }
                 if pr.base_branch != effective_base {
                     rebases.push((
                         pr.number,
@@ -952,7 +941,7 @@ pub fn plan_submit(
                     // repo's PR template (when trunk carries one) rides
                     // below the managed section as user-space text.
                     body: new_pr_body(&body, &title, pr_template),
-                    draft: false,
+                    draft: options.draft,
                 });
             }
         }
@@ -2780,7 +2769,10 @@ mod tests {
             &by_bookmark(head),
             &NoComments,
             None,
-            &SubmitOptions { stack },
+            &SubmitOptions {
+                stack,
+                draft: false,
+            },
         )
         .unwrap()
     }
@@ -3598,18 +3590,30 @@ mod tests {
         }
     }
 
-    fn plan_with_all_action_kinds() -> SubmitPlan {
+    fn plan_with_all_action_kinds(draft: bool) -> SubmitPlan {
         let mut snap = stack_snapshot();
         snap.bookmarks[1].target = "a2".into();
         snap.nodes[1].bookmarks = vec!["auth".into()];
         snap.nodes[2].bookmarks = vec![];
         let prs = pr_state(vec![open_pr(7, "profile", "main")], false);
-        plan_submit(&snap, &prs, &forge_repo(), &by_bookmark("profile"), &NoComments, None, &SubmitOptions::default()).unwrap()
+        plan_submit(
+            &snap,
+            &prs,
+            &forge_repo(),
+            &by_bookmark("profile"),
+            &NoComments,
+            None,
+            &SubmitOptions {
+                draft,
+                ..Default::default()
+            },
+        )
+        .unwrap()
     }
 
     #[test]
     fn execute_batches_pushes_then_walks_pr_actions() {
-        let plan = plan_with_all_action_kinds();
+        let plan = plan_with_all_action_kinds(false);
         let vcs = StubVcs::default();
         let forge = StubForge::default();
         let outcome = execute_submit(&plan, &vcs, &forge).unwrap();
@@ -3652,8 +3656,8 @@ mod tests {
 
     #[test]
     fn draft_plans_open_new_prs_as_drafts_and_leave_existing_ones_alone() {
-        let mut plan = plan_with_all_action_kinds();
-        plan.open_new_prs_as_drafts();
+        let plan = plan_with_all_action_kinds(true);
+        assert!(plan.options.draft);
         // #7 already exists and is open for review; it is noted, not converted.
         assert!(
             plan.warnings.iter().any(|w| w.starts_with("#7 (profile)")),
@@ -3758,7 +3762,7 @@ mod tests {
 
     #[test]
     fn execute_stops_at_the_first_failure() {
-        let plan = plan_with_all_action_kinds();
+        let plan = plan_with_all_action_kinds(false);
         // The push fails: nothing else runs.
         let vcs = StubVcs { fail: true, ..Default::default() };
         let forge = StubForge::default();
@@ -3797,7 +3801,7 @@ mod tests {
         );
 
         // A plan with blockers refuses outright.
-        let mut blocked = plan_with_all_action_kinds();
+        let mut blocked = plan_with_all_action_kinds(false);
         blocked.blockers.push("something is wrong".into());
         let err = execute_submit(&blocked, &vcs, &forge).unwrap_err();
         assert_eq!(err.code(), "plan_failed");
@@ -4404,7 +4408,10 @@ mod tests {
             &by_bookmark(head),
             github,
             None,
-            &SubmitOptions { stack },
+            &SubmitOptions {
+                stack,
+                draft: false,
+            },
         )
         .unwrap()
     }
@@ -4477,7 +4484,10 @@ mod tests {
 
     #[test]
     fn the_setting_stands_in_only_for_a_publish_that_was_not_told() {
-        let told = |stack| SubmitOptions { stack };
+        let told = |stack| SubmitOptions {
+            stack,
+            draft: false,
+        };
         // Off, nothing changes.
         assert_eq!(told(StackLink::Follow).under_setting(false).stack, StackLink::Follow);
         // On, a publish that was told nothing links new stacks.
@@ -5300,7 +5310,10 @@ mod tests {
                 &by_bookmark("lower"),
                 &github,
                 None,
-                &SubmitOptions { stack },
+                &SubmitOptions {
+                    stack,
+                    draft: false,
+                },
             );
             assert!(
                 matches!(result, Err(ForgeError::Plan(reason)) if reason.contains("incomplete"))

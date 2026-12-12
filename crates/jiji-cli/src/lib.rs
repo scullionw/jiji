@@ -513,6 +513,7 @@ fn publish(vcs: &LocalVcs, args: PublishArgs, out: &mut Output) -> Result<i32> {
         no_stack,
     } = args;
     let options = publish_options(
+        draft,
         stack,
         no_stack,
         prefs::link_new_stacks(&prefs::data_dir()),
@@ -533,7 +534,7 @@ fn publish(vcs: &LocalVcs, args: PublishArgs, out: &mut Output) -> Result<i32> {
         client: &forge.client,
         repo: &forge.repo,
     };
-    let mut plan = plan_submit(
+    let plan = plan_submit(
         &snapshot,
         &forge.prs,
         &forge.repo,
@@ -542,9 +543,6 @@ fn publish(vcs: &LocalVcs, args: PublishArgs, out: &mut Output) -> Result<i32> {
         template.as_ref(),
         &options,
     )?;
-    if draft {
-        plan.open_new_prs_as_drafts();
-    }
     out.preflight(&output::submit_plan(&plan))?;
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {
         execute_submit(&plan, vcs, &side)
@@ -675,8 +673,14 @@ fn finish_take_over(
 /// the command reads it from the app's preferences). Either flag is this
 /// publish's own choice and wins over the setting; without one, the
 /// setting decides.
-fn publish_options(stack: bool, no_stack: bool, link_new_stacks: bool) -> SubmitOptions {
+fn publish_options(
+    draft: bool,
+    stack: bool,
+    no_stack: bool,
+    link_new_stacks: bool,
+) -> SubmitOptions {
     SubmitOptions {
+        draft,
         stack: match (stack, no_stack) {
             (true, _) => StackLink::Link,
             (_, true) => StackLink::Unlink,

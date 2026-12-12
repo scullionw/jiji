@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use gpui::{div, prelude::*, px, Anchor, AnyElement, Context, FontWeight, Window};
 use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
-    AutoLandStatus, LandAction, LandSegment, PublishStack, StackLink, SubmitHead, SubmitOptions,
+    AutoLandStatus, LandAction, LandSegment, PublishStack, SubmitHead, SubmitOptions,
 };
 
 use self::ledger::{Columns, Line};
@@ -59,7 +59,7 @@ impl PublishView {
         self.ship_loading = false;
         self.land_method = None;
         self.land_bypass = false;
-        self.stack_link = StackLink::Follow;
+        self.submit_options = SubmitOptions::default();
         self.more.reset();
         // A question about a pull request belongs to the stack it was
         // asked on. What a take-over did stays on its card until it has
@@ -92,10 +92,9 @@ impl PublishView {
         self.plan_loading = true;
         cx.notify();
         // What this card was told wins; untouched, the setting decides.
-        let options = SubmitOptions {
-            stack: self.stack_link,
-        }
-        .under_setting(self.app.read(cx).link_new_stacks());
+        let options = self
+            .submit_options
+            .under_setting(self.app.read(cx).link_new_stacks());
         let planned = self.app.read(cx).bg(cx, move |host| {
             host.submit_plan(&repo, &head, Some(options))
         });

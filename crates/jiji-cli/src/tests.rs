@@ -117,7 +117,7 @@ fn publish_follows_the_setting_unless_this_publish_was_told() {
     };
     let told = |args: &[&str], setting: bool| {
         let (stack, no_stack) = flags(args);
-        publish_options(stack, no_stack, setting).stack
+        publish_options(false, stack, no_stack, setting).stack
     };
     // Not told: as before with the setting off, new stacks linked with it on.
     assert_eq!(told(&[], false), StackLink::Follow);

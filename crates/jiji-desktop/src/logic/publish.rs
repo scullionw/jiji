@@ -527,7 +527,10 @@ mod tests {
             head_bookmark: "profile".into(),
             remote: "origin".into(),
             base_branch: "main".into(),
-            options: jiji_forge::SubmitOptions { stack },
+            options: jiji_forge::SubmitOptions {
+                stack,
+                draft: false,
+            },
             segments: Vec::new(),
             actions: if links {
                 vec![SubmitAction::LinkStack {
