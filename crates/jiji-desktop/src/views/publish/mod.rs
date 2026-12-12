@@ -19,7 +19,7 @@ use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
     AutoLandStatus, LandOptions, LandOutcome, LandPlan, MergeMethod, PrSummary, PublishStack,
     RepoPrState, ShipOutcome, SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan,
-    SubmitStepStatus, TakeOverOutcome, TakeOverPlan, TokenSource,
+    TakeOverOutcome, TakeOverPlan, TokenSource,
 };
 
 use crate::app::{app, AppEvent, AppModel, ForgePhase, UiIntent};
@@ -462,7 +462,7 @@ impl PublishView {
                 self.connected(cx),
             )
         };
-        if !ready || self.stacks.is_empty() {
+        if !ready || self.stacks.is_empty() || self.finished().is_some() {
             return;
         }
         let current = self.selected_stack();
@@ -738,47 +738,6 @@ impl PublishView {
             section = section.child(content(cx));
         }
         section
-    }
-
-    /// The per-step results of an executed plan.
-    fn result_steps(
-        &self,
-        steps: Vec<(SubmitStepStatus, String, Option<String>)>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let t = theme(cx);
-        let mut list = v_flex().text_size(px(TEXT_S)).text_color(t.text1);
-        for (status, text, detail) in steps {
-            let (glyph, color) = match status {
-                SubmitStepStatus::Done => ("✓", t.ok),
-                SubmitStepStatus::Failed => ("×", t.danger),
-                SubmitStepStatus::Skipped => ("–", t.text3),
-            };
-            let mut body = v_flex().flex_1().min_w_0().child(text);
-            if let Some(detail) = detail {
-                body = body.child(div().text_color(t.text3).child(detail));
-            }
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .py(px(3.))
-                    .line_height(gpui::relative(1.5))
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .font_family(t.mono.clone())
-                            .text_color(color)
-                            .child(glyph),
-                    )
-                    .child(body),
-            );
-        }
-        list.into_any_element()
     }
 
     /// A line across the page: something is off, and what to do about it.
@@ -1265,7 +1224,7 @@ impl PublishView {
                 &format!("job-round-{}", job.head_bookmark),
                 "Last round",
                 Some(format!("{count} step{}", if count == 1 { "" } else { "s" })),
-                |cx| self.result_steps(steps, cx),
+                |cx| self.ran_list(steps, cx).into_any_element(),
                 cx,
             )));
         }
@@ -2257,6 +2216,19 @@ mod tests {
             let outcome = view.ship_outcome.as_ref().expect("the ship ran");
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
+        // Shipping the final stack can leave no row to carry its result.
+        bench.publish.update(cx, |view, cx| {
+            view.stacks.clear();
+            view.settle_selection(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+        assert!(visual.debug_bounds("finished-stack").is_some());
+        let done = visual.debug_bounds("Done").unwrap().center();
+        visual.simulate_click(done, gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("finished-stack").is_none());
         let snapshot = bench
             .model
             .read_with(cx, |model, _| model.snapshot().cloned().unwrap());

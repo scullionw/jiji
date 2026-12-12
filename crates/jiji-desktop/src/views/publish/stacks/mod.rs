@@ -807,9 +807,13 @@ impl PublishView {
         // The room the detail has: the window, less the rail and the
         // stack browser.
         let width = f32::from(window.viewport_size().width) - crate::theme::RAIL_W - BROWSER_W;
-        let detail = match self.selected_stack().map(std::borrow::Cow::into_owned) {
-            Some(stack) => self.render_detail(&stack, snapshot, jobs, width, cx),
-            None => div()
+        let detail = match (
+            self.selected_stack().map(std::borrow::Cow::into_owned),
+            self.finished(),
+        ) {
+            (Some(stack), _) => self.render_detail(&stack, snapshot, jobs, width, cx),
+            (None, Some((action, failed))) => self.finished_stack(action, failed, cx),
+            (None, None) => div()
                 .flex_1()
                 .min_w_0()
                 .child(if self.stacks.is_empty() {

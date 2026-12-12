@@ -115,7 +115,11 @@ impl PublishView {
     }
 
     /// The steps of a run that happened, each with how it went.
-    fn ran_list(&self, steps: Vec<Ran>, cx: &Context<Self>) -> gpui::Div {
+    pub(in crate::views::publish) fn ran_list(
+        &self,
+        steps: Vec<Ran>,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let t = theme(cx);
         let mut list = v_flex().gap(px(8.));
         for (status, text, detail) in steps {
@@ -571,6 +575,55 @@ impl PublishView {
                 .push(self.notes("What this means", plan.warnings.clone(), false, cx));
         }
         sections
+    }
+
+    pub(in crate::views::publish) fn finished(&self) -> Option<(&'static str, bool)> {
+        match self.mode {
+            Mode::Land => Some(("Landing", self.land_outcome.as_ref()?.failed)),
+            Mode::Ship => Some(("Ship", self.ship_outcome.as_ref()?.failed)),
+            Mode::Publish => None,
+        }
+    }
+
+    /// The stack itself may have disappeared into trunk. Keep the steps
+    /// visible until the user dismisses them or chooses another stack.
+    pub(super) fn finished_stack(
+        &self,
+        action: &str,
+        failed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sections = if self.mode == Mode::Ship {
+            self.ship_sections(cx)
+        } else {
+            self.land_sections(None, cx)
+        };
+        let summary = format!(
+            "{action} {}",
+            if failed { "interrupted" } else { "complete" }
+        );
+        let done = Box::new(
+            |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| {
+                this.ship_outcome = None;
+                this.land_outcome = None;
+                this.selected = None;
+                this.settle_selection(cx);
+                cx.notify();
+            },
+        );
+        v_flex()
+            .debug_selector(|| "finished-stack".into())
+            .flex_1()
+            .min_w_0()
+            .child(self.notice("finished", summary, failed, Some(("Done", done)), cx))
+            .child(
+                div()
+                    .id("finished-steps")
+                    .overflow_y_scroll()
+                    .p(px(16.))
+                    .children(sections.ran.map(|(_, steps)| self.ran_list(steps, cx))),
+            )
+            .into_any_element()
     }
 
     /// The plan section under the line, or nothing when there is no plan
