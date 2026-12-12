@@ -273,11 +273,7 @@ mod tests {
     /// again.
     #[test]
     fn give_back_is_offered_for_the_pull_request_a_branch_was_taken_over_for() {
-        use jiji_core::RepoBackend as _;
-        let dir = crate::testing::scratch("give-back-rows");
-        std::fs::create_dir_all(dir.join(".jj")).unwrap();
-        let mut snapshot = jiji_core::MockBackend::default().open(&dir).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut snapshot = crate::testing::snapshot();
         snapshot.taken_over = vec![jiji_core::snapshot::TakenOver {
             bookmark: "watcher-fix".into(),
             remote: "origin".into(),

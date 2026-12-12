@@ -755,7 +755,7 @@ pub fn row_bookmarks<'a>(snapshot: &'a RepoSnapshot, row: &NodeRow) -> Vec<&'a B
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::{MockBackend, RepoBackend};
+    use crate::testing::snapshot;
 
     #[test]
     fn a_viewport_builds_its_rows_and_one_either_side() {
@@ -813,11 +813,6 @@ mod tests {
         }
     }
 
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-graph-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
 
     fn node(id: &str, parents: &[&str], kind: NodeKind, minute: u32) -> GraphNode {
         GraphNode {

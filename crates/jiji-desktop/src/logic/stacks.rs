@@ -156,13 +156,7 @@ pub fn shippable_stacks(snapshot: &RepoSnapshot) -> Vec<ShippableStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::{MockBackend, RepoBackend};
-
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-stacks-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
+    use crate::testing::snapshot;
 
     #[test]
     fn the_active_stack_leads_and_every_stack_has_a_head() {

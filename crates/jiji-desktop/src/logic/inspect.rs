@@ -354,13 +354,7 @@ pub fn valid_range(snapshot: &RepoSnapshot, ids: &[String]) -> bool {
 mod tests {
     use super::*;
     use jiji_core::snapshot::squash_description;
-    use jiji_core::{MockBackend, RepoBackend};
-
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-inspect-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
+    use crate::testing::snapshot;
 
     #[test]
     fn ranges_stay_inside_one_workstream() {

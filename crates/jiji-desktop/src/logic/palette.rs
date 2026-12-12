@@ -1130,13 +1130,7 @@ pub fn palette_results(ctx: &PaletteContext, query: &str) -> Vec<PaletteItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::{MockBackend, RepoBackend};
-
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-palette-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
+    use crate::testing::snapshot;
 
     fn context<'a>(
         snapshot: Option<&'a RepoSnapshot>,

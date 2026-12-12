@@ -37,6 +37,11 @@ pub fn press(window: AnyWindowHandle, keys: &str, cx: &mut TestAppContext) {
     }
 }
 
+/// Pure logic tests need no workspace on disk.
+pub fn snapshot() -> jiji_core::RepoSnapshot {
+    jiji_core::mock::mock_snapshot(Path::new("/mock/repo"))
+}
+
 /// An empty directory of the test's own, under the system's temporary
 /// folder.
 pub fn scratch(name: &str) -> PathBuf {

@@ -200,13 +200,7 @@ pub fn plan_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::{MockBackend, RepoBackend};
-
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-dnd-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
+    use crate::testing::snapshot;
 
     /// A mutable change with a mutable child: (parent, child).
     fn stacked_pair(snapshot: &RepoSnapshot) -> (&GraphNode, &GraphNode) {

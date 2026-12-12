@@ -145,13 +145,11 @@ pub fn can_resolve(snapshot: &RepoSnapshot, node_id: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::{MockBackend, RepoBackend};
+    use crate::testing::snapshot;
 
     #[test]
     fn the_mock_inbox_groups_in_urgency_order() {
-        let dir = std::env::temp_dir().join(format!("jiji-conflicts-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        let snapshot = MockBackend::default().open(&dir).unwrap();
+        let snapshot = snapshot();
         let groups = group_conflicts(&snapshot);
         let total: usize = groups.iter().map(|group| group.items.len()).sum();
         assert_eq!(total, snapshot.conflicts.len());
@@ -173,11 +171,6 @@ mod tests {
 
     use jiji_core::snapshot::{GraphNode, WorkspaceSummary};
 
-    fn base() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-conflicts-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
 
     fn node(id: &str, kind: NodeKind) -> GraphNode {
         GraphNode {
@@ -222,7 +215,7 @@ mod tests {
             nodes,
             working_copy: "wc".into(),
             resolve_tool: Some("smerge".into()),
-            ..base()
+            ..snapshot()
         }
     }
 

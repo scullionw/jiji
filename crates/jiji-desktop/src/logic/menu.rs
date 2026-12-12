@@ -1248,13 +1248,7 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
 mod tests {
     use super::*;
     use jiji_core::snapshot::{DiffLine, NodeKind};
-    use jiji_core::{MockBackend, RepoBackend};
-
-    fn snapshot() -> RepoSnapshot {
-        let dir = std::env::temp_dir().join(format!("jiji-menu-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(dir.join(".jj"));
-        MockBackend::default().open(&dir).unwrap()
-    }
+    use crate::testing::snapshot;
 
     fn ids(sections: &[MenuSection]) -> Vec<&'static str> {
         sections.iter().flatten().map(|item| item.id).collect()
