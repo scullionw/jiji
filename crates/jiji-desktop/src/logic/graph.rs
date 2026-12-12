@@ -674,12 +674,12 @@ pub fn node_row_height(density: RowDensity) -> f32 {
 
 /// The rows a graph viewport has built, given each row's top and, last,
 /// the list's height: those on screen, and one either side for the list's
-/// padding and a row the edge cuts. A scroll re-renders the pane at the
-/// offset it then paints at, so however far a fling goes in one frame it
-/// never reveals a row that frame did not build; building more costs every
-/// frame of the fling.
+/// padding and a row the edge cuts. GPUI clamps the scroll offset after
+/// layout. Build the rows it will paint even if a fling overshoots.
 pub fn rows_in_view(tops: &[f32], scroll_top: f32, viewport: f32) -> std::ops::Range<usize> {
     let rows = tops.len().saturating_sub(1);
+    let height = tops.last().copied().unwrap_or_default();
+    let scroll_top = scroll_top.clamp(0., (height - viewport).max(0.));
     let first = tops
         .partition_point(|top| *top <= scroll_top)
         .saturating_sub(2);
@@ -776,12 +776,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_show_builds_nothing_and_beyond_the_rows_builds_their_edge() {
+    fn overshooting_either_end_keeps_the_whole_viewport_drawn() {
         assert_eq!(rows_in_view(&[0.], 0., 800.), 0..0);
-        let tops = tops_of(&[30., 30.]);
-        // Scrolled far above or below, only the row by that edge is built.
-        assert_eq!(rows_in_view(&tops, -800., 600.), 0..1);
-        assert_eq!(rows_in_view(&tops, 600., 600.), 1..2);
+        let tops = tops_of(&[30.; 100]);
+        assert_eq!(rows_in_view(&tops, -800., 600.), 0..21);
+        assert_eq!(rows_in_view(&tops, 99_000., 600.), 79..100);
     }
 
     #[test]
@@ -790,8 +789,8 @@ mod tests {
             .map(|i| if i % 7 == 0 { 18. } else { 64. * 20.8 + 10.4 })
             .collect();
         let tops = tops_of(&heights);
-        let mut top = -1200.;
-        while top < tops[500] + 1200. {
+        let mut top = 0.;
+        while top < tops[500] - 820. {
             let built = rows_in_view(&tops, top, 820.);
             let crossed: Vec<usize> = (0..500)
                 .filter(|&i| tops[i + 1] > top && tops[i] < top + 820.)
