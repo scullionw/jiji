@@ -513,6 +513,17 @@ impl PublishView {
                     )),
             );
         }
+        if index + 1 < line.stack.segments.len() && merged.is_none() && !segment.changes.is_empty()
+        {
+            if let Some(name) = segment.bookmark.clone() {
+                second = second.child(self.text_button(
+                    SharedString::from(format!("seg-through-{key}")),
+                    "Plan through here",
+                    move |this, _, cx| this.target_through(Some(name.clone()), cx),
+                    cx,
+                ));
+            }
+        }
         // A pull request that was someone else's and was taken over says
         // so where its row was, with the way back beside it.
         if let (Some(taken), false) = (&segment.taken_over, merged.is_some()) {

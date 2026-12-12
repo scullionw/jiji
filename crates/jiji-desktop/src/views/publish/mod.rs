@@ -7,6 +7,7 @@
 mod review;
 mod stacks;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -70,6 +71,7 @@ pub struct PublishView {
 
     page: Page,
     selected: Option<String>,
+    through: Option<String>,
     query: Entity<TextInput>,
     show_local: bool,
     mode: Mode,
@@ -261,6 +263,7 @@ impl PublishView {
             connection: PopoverState::new(cx),
             page: Page::Stacks,
             selected: None,
+            through: None,
             query,
             show_local: false,
             mode: Mode::Land,
@@ -341,9 +344,13 @@ impl PublishView {
         self.publishing || self.landing || self.shipping || self.queueing || self.taking_over
     }
 
-    fn selected_stack(&self) -> Option<&PublishStack> {
+    fn selected_stack(&self) -> Option<Cow<'_, PublishStack>> {
         let key = self.selected.as_deref()?;
-        self.stacks.iter().find(|stack| stack.key == key)
+        let stack = self.stacks.iter().find(|stack| stack.key == key)?;
+        match &self.through {
+            Some(name) => stack.through_bookmark(name).map(Cow::Owned),
+            None => Some(Cow::Borrowed(stack)),
+        }
     }
 
     /// The remote every plan of this repo uses; job states don't carry it.
@@ -426,6 +433,7 @@ impl PublishView {
                                 .find(|stack| head.is_some() && stack.head_change == head)
                             {
                                 this.selected = Some(stack.key.clone());
+                                this.through = None;
                             }
                         }
                     }
@@ -453,7 +461,7 @@ impl PublishView {
         if !ready || self.stacks.is_empty() {
             return;
         }
-        let current = self.selected_stack().cloned();
+        let current = self.selected_stack();
         match current {
             None => {
                 let pick = self
@@ -480,7 +488,7 @@ impl PublishView {
                     && self.ship_outcome.is_none()
                     && self.takeover_for.is_none();
                 if connected && idle && stack.submit_head.is_some() {
-                    self.select_stack(&stack.key, cx);
+                    self.plan_selected(stack.into_owned(), cx);
                 }
             }
         }
@@ -538,6 +546,7 @@ impl PublishView {
                 self.ask_give_back(number, cx);
             }
             Some(UiIntent::Land { bookmark }) => {
+                self.through = None;
                 self.selected = self
                     .stacks
                     .iter()
@@ -547,6 +556,7 @@ impl PublishView {
                 self.load_land_plan(bookmark, cx);
             }
             Some(UiIntent::Ship { head }) => {
+                self.through = None;
                 self.selected = self
                     .stacks
                     .iter()
@@ -823,6 +833,7 @@ impl PublishView {
         let label = label.into();
         div()
             .id(id.into())
+            .debug_selector(|| label.to_string())
             .role(gpui::Role::Button)
             .aria_label(label.trim_end_matches(['↗', ' ', '…']).to_owned())
             .tabbable(cx)
@@ -847,7 +858,7 @@ impl PublishView {
 
     fn refresh_selected(&mut self, cx: &mut Context<Self>) {
         self.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
-        let Some(stack) = self.selected_stack().cloned() else {
+        let Some(stack) = self.selected_stack().map(Cow::into_owned) else {
             return;
         };
         if self.executing() {
@@ -1559,6 +1570,37 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(fixture.github().prs.iter().any(|pr| pr.summary.is_draft));
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
+    #[gpui::test]
+    fn a_stack_can_be_planned_through_an_intermediate_bookmark(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-through", &fixture, true, cx);
+        let mut visual = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+        // Place the action in the middle of the window under the Finder drop target.
+        visual.simulate_resize(gpui::size(gpui::px(1080.), gpui::px(705.)));
+        visual.run_until_parked();
+        let at = visual.debug_bounds("Plan through here").unwrap().center();
+        visual.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bench.land(cx).head_bookmark, "diff-model");
+        bench.publish.update(cx, |view, cx| {
+            let stack = view.selected_stack().unwrap();
+            assert_eq!(stack.pr_count, 1);
+            assert_eq!(stack.segments[0].pr.as_ref().unwrap().number, 41);
+            view.load_plan(stack.submit_head.clone().unwrap(), cx);
+        });
+        cx.run_until_parked();
+        bench.publish.update(cx, |view, cx| {
+            let segments = &view.plan.as_ref().unwrap().segments;
+            assert_eq!(segments.len(), 1);
+            assert_eq!(segments[0].bookmark, "diff-model");
+            view.target_through(None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(bench.land(cx).head_bookmark, "diff-virtualization");
+        assert!(fixture.take_asked().is_empty());
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 

@@ -822,8 +822,8 @@ impl PublishView {
         self.ship_error = None;
         self.ship_loading = false;
         self.ship_seq += 1;
-        if let Some(key) = self.selected.clone() {
-            self.select_stack(&key, cx);
+        if let Some(stack) = self.selected_stack().map(std::borrow::Cow::into_owned) {
+            self.plan_selected(stack, cx);
         }
     }
 }

@@ -40,6 +40,23 @@ impl PublishView {
             return;
         };
         self.selected = Some(stack.key.clone());
+        self.through = None;
+        self.plan_selected(stack, cx);
+    }
+
+    pub(super) fn target_through(&mut self, through: Option<String>, cx: &mut Context<Self>) {
+        if self.executing() {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.through, through);
+        if let Some(stack) = self.selected_stack().map(std::borrow::Cow::into_owned) {
+            self.plan_selected(stack, cx);
+        } else {
+            self.through = previous;
+        }
+    }
+
+    pub(super) fn plan_selected(&mut self, stack: PublishStack, cx: &mut Context<Self>) {
         self.page = Page::Stacks;
         self.plan_seq += 1;
         self.land_seq += 1;
@@ -352,7 +369,14 @@ impl PublishView {
                     .text_color(t.text1)
                     .child(truncated(stack.title.clone())),
             );
-        if width >= 780. {
+        if self.through.is_some() {
+            bar = bar.child(self.text_button(
+                "stack-full",
+                "Show full stack",
+                |this, _, cx| this.target_through(None, cx),
+                cx,
+            ));
+        } else if width >= 780. {
             let mut facts = h_flex()
                 .flex_shrink_0()
                 .gap(px(7.))
@@ -677,7 +701,7 @@ impl PublishView {
         // The room the detail has: the window, less the rail and the
         // stack browser.
         let width = f32::from(window.viewport_size().width) - crate::theme::RAIL_W - BROWSER_W;
-        let detail = match self.selected_stack().cloned() {
+        let detail = match self.selected_stack().map(std::borrow::Cow::into_owned) {
             Some(stack) => self.render_detail(&stack, snapshot, jobs, width, cx),
             None => div()
                 .flex_1()
