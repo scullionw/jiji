@@ -10,7 +10,7 @@ use jiji_forge::PrSummary;
 use super::PublishView;
 use crate::logic::menu::{bookmark_taken, review_bookmark};
 use crate::logic::pr::checks_glyph;
-use crate::logic::publish::{rerun_summary, review_head};
+use crate::logic::publish::{rerun_summary, review_head, review_matches};
 use crate::theme::{theme, RADIUS_L, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
 use crate::ui::{
     btn, h_flex, input::field, plan_panel, ref_label, scrollbar, tooltip, truncated, v_flex,
@@ -93,10 +93,19 @@ impl PublishView {
         .detach();
     }
 
+    fn lookup_number(&self, cx: &gpui::App) -> Option<u64> {
+        let text = self.lookup.read(cx).text().trim();
+        text.strip_prefix('#')
+            .unwrap_or(text)
+            .parse()
+            .ok()
+            .filter(|&n| n > 0)
+    }
+
     /// The by-number lookup feeding the same panel.
     pub(super) fn lookup_pr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let number = self.lookup.read(cx).text().trim().parse::<u64>().ok();
-        let (Some(number), Some(repo)) = (number.filter(|n| *n > 0), self.repo_path(cx)) else {
+        let number = self.lookup_number(cx);
+        let (Some(number), Some(repo)) = (number, self.repo_path(cx)) else {
             return;
         };
         if self.lookup_busy {
@@ -176,10 +185,17 @@ impl PublishView {
             )
         };
         let source = prs.zip(owner);
-        let count = source.as_ref().map_or(0, |(prs, _)| prs.report.prs.len());
-        let lookup_text = self.lookup.read(cx).text().trim().to_owned();
-        let lookup_valid =
-            !lookup_text.is_empty() && lookup_text.bytes().all(|b| b.is_ascii_digit());
+        let query = self.lookup.read(cx).text().trim().to_lowercase();
+        let all = source
+            .as_ref()
+            .map_or(&[][..], |(prs, _)| prs.report.prs.as_slice());
+        let matches = (!query.is_empty()).then(|| {
+            all.iter()
+                .enumerate()
+                .filter_map(|(i, pr)| review_matches(pr, &query).then_some(i))
+                .collect::<Vec<_>>()
+        });
+        let count = matches.as_ref().map_or(all.len(), Vec::len);
 
         let mut page = v_flex().flex_1().min_h_0().child(
             h_flex()
@@ -197,6 +213,8 @@ impl PublishView {
                         .text_color(t.text2)
                         .child(if prs_loading && source.is_none() {
                             "Finding pull requests…".to_owned()
+                        } else if matches.is_some() {
+                            format!("{count} of {} open", all.len())
                         } else {
                             format!(
                                 "{count} open pull request{}",
@@ -205,7 +223,12 @@ impl PublishView {
                         }),
                 )
                 .child(div().flex_1())
-                .child(field(&self.lookup, window, cx).w(px(110.)).h(px(26.)))
+                .child(
+                    field(&self.lookup, window, cx)
+                        .w(px(362.))
+                        .min_w(px(140.))
+                        .h(px(26.)),
+                )
                 .child(
                     btn(
                         "review-lookup",
@@ -215,7 +238,7 @@ impl PublishView {
                             "Look up"
                         },
                     )
-                    .disabled(self.lookup_busy || !lookup_valid)
+                    .disabled(self.lookup_busy || self.lookup_number(cx).is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.lookup_pr(window, cx))),
                 ),
         );
@@ -359,6 +382,8 @@ impl PublishView {
                         .text_color(t.text3)
                         .child(if prs_loading {
                             "Finding pull requests…"
+                        } else if !query.is_empty() {
+                            "No open pull requests match. Press Escape in the search field to clear it."
                         } else {
                             "No open pull requests."
                         }),
@@ -370,7 +395,10 @@ impl PublishView {
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|index| this.review_row(&prs.report.prs[index], &owner, cx))
+                    .map(|i| {
+                        let index = matches.as_ref().map_or(i, |ids| ids[i]);
+                        this.review_row(&prs.report.prs[index], &owner, cx)
+                    })
                     .collect()
             }),
         );
@@ -476,6 +504,11 @@ impl PublishView {
                             } else {
                                 "Open"
                             }))
+                            .when_some(pr.author.as_ref(), |row, author| {
+                                row.child(
+                                    div().max_w(px(132.)).child(truncated(format!("@{author}"))),
+                                )
+                            })
                             .child(div().w(px(1.)).h(px(9.)).flex_shrink_0().bg(t.border1))
                             .child(
                                 div()

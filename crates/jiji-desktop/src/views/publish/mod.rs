@@ -193,8 +193,8 @@ impl PublishView {
         });
         let lookup = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("PR number")
-                .label("Pull request number")
+                .placeholder("Search PRs, #number, @author, is:draft, ci:failed")
+                .label("Filter pull requests or look up a PR number")
         });
         let subscriptions = vec![
             cx.observe_in(&app, window, |this, _, _, cx| {
@@ -229,7 +229,20 @@ impl PublishView {
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Submit => this.lookup_pr(window, cx),
-                    _ => cx.notify(),
+                    InputEvent::Cancel | InputEvent::Change => {
+                        if matches!(event, InputEvent::Cancel) {
+                            this.lookup.update(cx, |input, cx| input.set_text("", cx));
+                            window.focus(&this.focus, cx);
+                        }
+                        this.lookup_error = None;
+                        this.review_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(Default::default());
+                        cx.notify();
+                    }
+                    _ => {}
                 },
             ),
         ];
@@ -1286,9 +1299,12 @@ impl Render for PublishView {
             .flex_col()
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
             .on_action(cx.listener(|this, _: &FindStack, window, cx| {
-                if this.page == Page::Stacks {
-                    this.query.update(cx, |input, cx| input.focus(window, cx));
-                }
+                let field = if this.page == Page::Stacks {
+                    &this.query
+                } else {
+                    &this.lookup
+                };
+                field.update(cx, |input, cx| input.focus(window, cx));
             }))
             .child(self.render_page_bar(window, cx));
         let loading = matches!(phase, ForgePhase::Idle | ForgePhase::Loading);
@@ -1573,6 +1589,14 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("review-row-219").is_some());
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("TOPIC-117");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-row-117").is_some());
+        assert!(cx.debug_bounds("review-row-219").is_none());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-row-41").is_some());
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 

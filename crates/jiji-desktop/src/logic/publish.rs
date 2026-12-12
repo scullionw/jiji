@@ -471,6 +471,29 @@ pub fn review_head(pr: &PrSummary, owner: &str) -> String {
     }
 }
 
+/// All words must match the same PR. A bare number also feeds the
+/// by-number lookup for a closed PR or a PR absent from this refresh.
+pub fn review_matches(pr: &PrSummary, query: &str) -> bool {
+    use jiji_forge::ChecksRollup::*;
+    let author = pr.author.as_deref().unwrap_or_default();
+    query.split_whitespace().all(|term| match term {
+        "is:draft" => pr.is_draft,
+        "is:ready" => !pr.is_draft,
+        "ci:failed" | "ci:failing" => pr.checks == Failing,
+        "ci:passing" => pr.checks == Passing,
+        "ci:pending" | "ci:running" => pr.checks == Pending,
+        "ci:none" => pr.checks == None,
+        _ if term.starts_with('@') => author.to_ascii_lowercase().starts_with(&term[1..]),
+        _ if term.starts_with('#') => pr.number.to_string().starts_with(&term[1..]),
+        _ => {
+            [pr.title.as_str(), &pr.head_branch, &pr.base_branch, author]
+                .iter()
+                .any(|s| s.to_lowercase().contains(term))
+                || pr.number.to_string().starts_with(term)
+        }
+    })
+}
+
 /// The re-run answer as one plain line. Empty on both sides is the honest
 /// "Actions cannot see that failure" story.
 pub fn rerun_summary(report: &CiRerunReport) -> String {
@@ -671,6 +694,29 @@ mod tests {
 
     fn row_of(pr: PrSummary) -> (String, bool) {
         (review_head(&pr, "o"), crate::logic::menu::can_rerun(&pr))
+    }
+
+    #[test]
+    fn review_filters_combine_with_titles_branches_and_numbers() {
+        let pr = watcher(|p| {
+            p.author = Some("Kim".into());
+            p.is_draft = true;
+            p.checks = ChecksRollup::Failing;
+        });
+        assert!(review_matches(
+            &pr,
+            "add watcher-fix main @kim is:draft ci:failed #213"
+        ));
+        for miss in [
+            "@tim",
+            "is:ready",
+            "ci:passing",
+            "ci:pending",
+            "ci:none",
+            "#7",
+        ] {
+            assert!(!review_matches(&pr, miss), "{miss}");
+        }
     }
 
     #[test]
