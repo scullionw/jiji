@@ -28,7 +28,7 @@ use jj_lib::diff_presentation::unified::{
 };
 use jj_lib::diff_presentation::LineCompareMode;
 use jj_lib::evolution;
-use jj_lib::fileset::{self, FilesetAliasesMap, FilesetDiagnostics, FilesetParseContext};
+use jj_lib::fileset::{self, FilesetDiagnostics, FilesetParseContext};
 use jj_lib::config::ConfigGetError;
 use jj_lib::git::{
     self, load_default_fetch_bookmarks, GitFetch, GitFetchRefExpression, GitProgress,
@@ -73,7 +73,7 @@ use jj_lib::workspace::{
 use pollster::FutureExt as _;
 
 use crate::backend::{validate_repo_path, BackendError, RepoBackend};
-use crate::settings::{load_settings, load_user_settings, revset_aliases, UserConfigSource};
+use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset_aliases, UserConfigSource};
 use crate::snapshot::*;
 
 pub mod hidden;
@@ -4323,7 +4323,6 @@ fn resolve_revset_with(
         cwd: workspace.workspace_root().to_owned(),
         base: workspace.workspace_root().to_owned(),
     };
-    let fileset_aliases = FilesetAliasesMap::new();
     let extensions = RevsetExtensions::default();
     let context = RevsetParseContext {
         aliases_map: aliases,
@@ -4331,7 +4330,7 @@ fn resolve_revset_with(
         user_email: settings.user_email(),
         current_time: jiff::ZonedDateTime::now(),
         default_ignored_remote: Some(REMOTE_NAME_FOR_LOCAL_GIT_REPO),
-        fileset_aliases_map: &fileset_aliases,
+        fileset_aliases_map: &fileset_aliases(settings),
         extensions: &extensions,
         workspace: Some(RevsetWorkspaceContext {
             path_converter: &path_converter,
@@ -4990,9 +4989,8 @@ fn snapshot_working_copy(
         cwd: workspace_root.clone(),
         base: workspace_root,
     };
-    let fileset_aliases = FilesetAliasesMap::new();
     let fileset_ctx = FilesetParseContext {
-        aliases_map: &fileset_aliases,
+        aliases_map: &fileset_aliases(&settings),
         path_converter: &path_converter,
     };
     let start_tracking = fileset::parse(&mut FilesetDiagnostics::new(), &auto_track, &fileset_ctx)
@@ -8582,6 +8580,26 @@ mod tests {
         let over = backend.open_with(dir.path(), &SnapshotView::All).unwrap();
         assert!(over.truncated);
         assert!(node_by_description(&over, "one more").diverged_here());
+    }
+
+    #[test]
+    fn fileset_aliases_apply_to_tracking_and_revsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        build_colocated_repo(root, &backend);
+        write_repo_config(root, "snapshot.auto-track = 'code()'\n[fileset-aliases]\n'code()' = 'glob:\"*.rs\"'");
+        std::fs::write(root.join("keep.rs"), "tracked").unwrap();
+        std::fs::write(root.join("skip.log"), "local").unwrap();
+        backend.refresh(root).unwrap();
+        let (workspace, repo) = backend.load_repo_at_head(root).unwrap();
+        let matches = |files| {
+            let text = format!("@ & files({files})");
+            let expr = resolve_revset_text(&workspace, repo.as_ref(), &text).unwrap();
+            !collect_revset(expr, repo.as_ref(), 1).unwrap().is_empty()
+        };
+        assert!(matches("code()"));
+        assert!(!matches("\"skip.log\""));
     }
 
     #[test]

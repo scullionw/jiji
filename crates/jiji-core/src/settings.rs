@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use jj_lib::config::{ConfigLayer, ConfigResolutionContext, ConfigSource, StackedConfig};
+use jj_lib::dsl_util::{AliasDeclarationParser, AliasesMap};
+use jj_lib::fileset::FilesetAliasesMap;
 use jj_lib::revset::RevsetAliasesMap;
 use jj_lib::settings::UserSettings;
 use jj_lib::store_factories::read_commit_backend_type;
@@ -333,17 +335,29 @@ fn load_path(
     }
 }
 
-/// All `revset-aliases` across layers, later layers overriding earlier ones.
+pub(crate) fn revset_aliases(settings: &UserSettings) -> RevsetAliasesMap {
+    aliases(settings, "revset-aliases")
+}
+
+pub(crate) fn fileset_aliases(settings: &UserSettings) -> FilesetAliasesMap {
+    aliases(settings, "fileset-aliases")
+}
+
+/// Later layers override earlier ones.
 /// Invalid alias *declarations* are skipped with a warning (like the CLI);
 /// invalid *definitions* surface when the alias is actually parsed.
-pub(crate) fn revset_aliases(settings: &UserSettings) -> RevsetAliasesMap {
-    let mut aliases = RevsetAliasesMap::new();
+fn aliases<P>(settings: &UserSettings, key: &'static str) -> AliasesMap<P, String>
+where
+    P: AliasDeclarationParser + Default,
+    P::Error: std::fmt::Display,
+{
+    let mut aliases = AliasesMap::<P, String>::new();
     for layer in settings.config().layers() {
-        let table = match layer.look_up_table("revset-aliases") {
+        let table = match layer.look_up_table(key) {
             Ok(Some(table)) => table,
             Ok(None) => continue,
             Err(item) => {
-                tracing::warn!(?item, "revset-aliases is not a table; ignoring layer");
+                tracing::warn!(?item, key, "expected an alias table");
                 continue;
             }
         };
@@ -357,7 +371,7 @@ pub(crate) fn revset_aliases(settings: &UserSettings) -> RevsetAliasesMap {
                         .map_err(|err| err.to_string())
                 });
             if let Err(reason) = result {
-                tracing::warn!(decl, reason, "skipping unloadable revset alias");
+                tracing::warn!(key, decl, reason, "skipping invalid alias");
             }
         }
     }
