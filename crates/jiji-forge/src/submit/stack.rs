@@ -360,32 +360,6 @@ fn retarget_number(action: &SubmitAction) -> Option<u64> {
     }
 }
 
-/// Whether the open pull requests in `open` are every open member of
-/// GitHub stack `stack`: the lowest of them is based on the stack's own
-/// base (members below it have merged; a stack lands from the bottom),
-/// the highest sits in the stack's last seat, and none is missing in
-/// between.
-pub(crate) fn sees_whole_stack(open: &[PrSummary], stack: u64) -> bool {
-    let mut seats: Vec<(&PrSummary, &crate::pr::StackSeat)> = open
-        .iter()
-        .filter_map(|pr| {
-            pr.stack
-                .as_ref()
-                .filter(|s| s.number == stack)
-                .map(|s| (pr, s))
-        })
-        .collect();
-    seats.sort_by_key(|(_, seat)| seat.position);
-    let (Some((bottom, low)), Some((_, high))) = (seats.first(), seats.last()) else {
-        return false;
-    };
-    bottom.base_branch == low.base
-        && high.position == high.size
-        && seats
-            .windows(2)
-            .all(|pair| pair[1].1.position == pair[0].1.position + 1)
-}
-
 /// Someone else's pull requests that sit on top of `head`, the top branch
 /// of a chain, as one line: the one based on `head`, the one based on
 /// that one's branch, and so on up. These are the ones a GitHub stack of

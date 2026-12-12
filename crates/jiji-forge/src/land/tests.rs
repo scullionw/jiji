@@ -5638,11 +5638,22 @@ fn a_branch_other_pull_requests_are_based_on_is_not_taken_for_a_leftover() {
         plan.blockers
     );
 
+    let partial = pr_state(vec![], true);
+    assert!(plan_land(
+        &snap,
+        &partial,
+        &forge_repo(),
+        "auth",
+        &forge,
+        &at_plan(),
+        &opts()
+    )
+    .is_err());
+
     // Asked for by name, it is not deleted, and nothing is retargeted.
     for (prs, wanted) in [
         (pr_state(vec![theirs.clone()], false), "#50 is still based on it"),
         (prs, "#7 and #50 are still based on it"),
-        (pr_state(vec![], true), "cannot tell whether one is based on it"),
     ] {
         let plan =
             plan_land(&snap, &prs, &forge_repo(), "auth", &forge, &at_plan(), &opts()).unwrap();

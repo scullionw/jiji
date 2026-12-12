@@ -1215,7 +1215,7 @@ impl PublishView {
 impl Render for PublishView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let (phase, has_repo, forge_error, prs_error, truncated, jobs) = {
+        let (phase, has_repo, forge_error, prs_error, jobs) = {
             let model = self.app.read(cx);
             let forge = &model.forge;
             let jobs: Vec<AutoLandStatus> =
@@ -1231,7 +1231,6 @@ impl Render for PublishView {
                     .is_some_and(|status| status.repo.is_some()),
                 forge.error.clone(),
                 forge.prs_error.clone(),
-                forge.prs.as_ref().is_some_and(|prs| prs.report.truncated),
                 jobs,
             )
         };
@@ -1313,18 +1312,6 @@ impl Render for PublishView {
                 Some(("Retry", Box::new(|this, _, cx| this.refresh_selected(cx)))),
                 cx,
             ));
-        }
-        if truncated {
-            root = root.child(
-                self.notice(
-                    "notice-truncated",
-                    "The list of open pull requests is incomplete. Refresh to try again."
-                        .to_owned(),
-                    false,
-                    None,
-                    cx,
-                ),
-            );
         }
         // The selected stack's live job is told by its own verdict; every
         // other job — another stack's, an interrupted or finished one —

@@ -42,8 +42,6 @@ pub struct GitHub {
     pub token: Option<TokenSource>,
     pub login: String,
     pub prs: Vec<Pull>,
-    /// The open-PR query hit its cap.
-    pub truncated: bool,
     /// The next open-PR query fails, with this message, once.
     pub refuse_prs: Option<String>,
     /// The repository's merge settings.
@@ -205,7 +203,6 @@ impl Fixture {
             token: Some(TokenSource::GhCli),
             login: "dev".into(),
             prs: Vec::new(),
-            truncated: false,
             refuse_prs: None,
             squash: true,
             rebase: true,
@@ -348,7 +345,7 @@ impl ForgeClient for Fixture {
                 .filter(|pull| pull.summary.state == PrState::Open)
                 .map(|pull| github.summary(pull))
                 .collect(),
-            truncated: github.truncated,
+            truncated: false,
         };
         Ok(RepoPrState::new(report, &repo.owner))
     }

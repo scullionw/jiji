@@ -39,7 +39,7 @@
 //! pushes, pull requests and comments. Land handles already-merged PRs.
 
 mod stack;
-pub(crate) use stack::{on_top_of, sees_whole_stack};
+pub(crate) use stack::on_top_of;
 
 use jiji_core::snapshot::{GraphNode, RepoSnapshot, SyncState, TakenOver};
 use jiji_core::BackendError;
@@ -540,13 +540,7 @@ pub fn plan_submit(
 ) -> Result<SubmitPlan, ForgeError> {
     repo.check_remote(snapshot)?;
     crate::remote::check_push(snapshot, &repo.remote)?;
-    // Only a complete list can find both a PR based on trunk and every
-    // dependent that moving its branch could close.
-    if prs.report.truncated {
-        return Err(ForgeError::Plan(
-            "The list of open pull requests is incomplete. Refresh and try again.".into(),
-        ));
-    }
+    prs.require_complete()?;
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
     let prs = chosen.as_ref();
     let mut parts = crate::stacks::stack_segments(snapshot, prs, head).map_err(ForgeError::Plan)?;

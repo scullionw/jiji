@@ -201,7 +201,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             } else {
                 local_count
             };
-            let warnings = snapshot_warnings(&snapshot, forge.as_ref());
+            let warnings = snapshot_warnings(&snapshot);
             out.emit(
                 &json!({"repoPath": snapshot.repo_path, "trunk": snapshot.trunk_bookmark,
                 "stacks": stacks, "localHidden": hidden, "warnings": warnings}),
@@ -224,7 +224,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             if let Some(plan) = &plan {
                 text.push_str(&output::land_plan(plan));
             }
-            let warnings = snapshot_warnings(&snapshot, forge.as_ref());
+            let warnings = snapshot_warnings(&snapshot);
             for warning in &warnings {
                 text.push_str(&format!("\nNote: {warning}\n"));
             }
@@ -377,16 +377,10 @@ fn read_forge(snapshot: &RepoSnapshot, offline: bool) -> Result<Option<ForgeCont
     ForgeContext::connect(snapshot).map(Some)
 }
 
-fn snapshot_warnings(snapshot: &RepoSnapshot, forge: Option<&ForgeContext>) -> Vec<String> {
+fn snapshot_warnings(snapshot: &RepoSnapshot) -> Vec<String> {
     let mut warnings = Vec::new();
     if snapshot.truncated {
         warnings.push("Local history is truncated; some stacks may be incomplete.".into());
-    }
-    if forge.is_some_and(|f| f.prs.report.truncated) {
-        warnings.push(
-            "The list of open pull requests is incomplete. Refresh to try again."
-                .into(),
-        );
     }
     warnings
 }

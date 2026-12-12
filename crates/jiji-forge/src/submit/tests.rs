@@ -2886,30 +2886,6 @@ fn a_publish_that_stops_after_dissolving_a_stack_says_it_is_not_linked_again() {
     assert!(github.stack_of(90).is_empty());
 }
 
-#[test]
-fn a_stack_is_seen_whole_only_with_its_bottom_its_top_and_all_between() {
-    let member = |number: u64, base: &str, position: u32, size: u32| PrSummary {
-        stack: Some(StackSeat { number: 90, position, size, base: "main".into() }),
-        ..open_pr(number, "x", base)
-    };
-    // Both of two.
-    assert!(sees_whole_stack(&[member(1, "main", 1, 2), member(7, "lower", 2, 2)], 90));
-    // The upper one alone: its base is the branch of one not seen.
-    assert!(!sees_whole_stack(&[member(7, "lower", 2, 2)], 90));
-    // The bottom one merged: the next is based on trunk, and nothing
-    // open is below it.
-    assert!(sees_whole_stack(&[member(7, "main", 2, 3), member(9, "upper", 3, 3)], 90));
-    // The top one not seen.
-    assert!(!sees_whole_stack(
-        &[member(1, "main", 1, 4), member(7, "lower", 2, 4), member(9, "upper", 3, 4)],
-        90
-    ));
-    // One in the middle not seen.
-    assert!(!sees_whole_stack(&[member(1, "main", 1, 3), member(9, "upper", 3, 3)], 90));
-    // None of it.
-    assert!(!sees_whole_stack(&[], 90));
-}
-
 /// A base this publish does not push is, here, where the last fetch
 /// left it. GitHub can have it somewhere else by now, at commits that
 /// are not here: whether the branch pushed against it ends up inside

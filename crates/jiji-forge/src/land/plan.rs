@@ -146,12 +146,11 @@ fn landed_under<'a>(
     if !node.is_settled() {
         return Ok(None);
     }
-    let shared = prs.report.truncated
-        || prs
-            .report
-            .prs
-            .iter()
-            .any(|pr| pr.base_branch == base && pr.number != own);
+    let shared = prs
+        .report
+        .prs
+        .iter()
+        .any(|pr| pr.base_branch == base && pr.number != own);
     if shared {
         return Ok(None);
     }
@@ -268,12 +267,6 @@ fn landed_head_plan(
                 [one] => format!("#{one} is"),
                 many => format!("{} are", number_list(many)),
             }
-        )));
-    } else if prs.report.truncated {
-        blockers.push(LandBlocker::needs_user(format!(
-            "\u{201c}{head_bookmark}\u{201d} landed (#{}), but the list of open pull requests is incomplete. \
-             Jiji cannot tell whether one is based on it, and does not delete a branch that may have one",
-            merged.number
         )));
     }
     let actions = if blockers.is_empty() {
@@ -465,6 +458,7 @@ pub fn plan_land(
     options: &LandOptions,
 ) -> Result<LandPlan, ForgeError> {
     repo.check_remote(snapshot)?;
+    prs.require_complete()?;
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
@@ -494,12 +488,6 @@ pub fn plan_land(
     let mut blockers = push_blockers(snapshot, repo, raw_segments.iter().map(|raw| raw.bookmark));
     if let Some(reason) = crate::stacks::pending_base(snapshot, below, &repo.remote) {
         blockers.push(LandBlocker::needs_user(reason));
-    }
-    if prs.report.truncated {
-        warnings.push(
-            "The list of open pull requests is incomplete. A stack PR may appear to be missing."
-                .to_owned(),
-        );
     }
     // Pull requests that rest on this stack and are someone else's: based
     // on one of its branches, with a branch that is no bookmark here.

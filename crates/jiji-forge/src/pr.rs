@@ -166,6 +166,17 @@ impl RepoPrState {
         Self { report, by_branch }
     }
 
+    // The client returns complete listings. Also guard callers building
+    // a plan directly from the public single-page parser.
+    pub(crate) fn require_complete(&self) -> Result<(), ForgeError> {
+        if self.report.truncated {
+            return Err(ForgeError::Plan(
+                "The list of open pull requests is incomplete. Refresh and try again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether `pr` is the one this repository's own branch of that name
     /// has. A pull request from a fork has a branch name too, and it may
     /// be the name of a bookmark here; it names nothing here. A plan

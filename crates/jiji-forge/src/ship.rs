@@ -268,6 +268,9 @@ pub fn plan_ship(
     head_id: &str,
 ) -> Result<ShipPlan, ForgeError> {
     crate::remote::check_push(snapshot, remote)?;
+    if let Some(prs) = prs {
+        prs.require_complete()?;
+    }
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.
     let chosen = prs.map(|prs| crate::takeover::for_plans(prs, snapshot, Some(remote)));
@@ -511,11 +514,7 @@ pub fn plan_ship(
                 .copied()
                 .filter(|member| !shipped.iter().any(|pr| pr.number == member.number))
                 .collect();
-            if prs.report.truncated && !crate::submit::sees_whole_stack(&prs.report.prs, stack) {
-                // Not dissolved unseen. The refusal for a list that was
-                // cut short, below, says so for the whole plan.
-                refused.push(stack);
-            } else if !left.is_empty() {
+            if !left.is_empty() {
                 refused.push(stack);
                 // By author where the branch is no bookmark here: the
                 // user's own need no name.
@@ -605,26 +604,6 @@ pub fn plan_ship(
                  before it can be",
                 pr.base_branch, trunk.name
             ));
-        }
-        // GitHub answered only part of the open pull requests. A pull
-        // request of this work that the answer lacks would be left open
-        // on a branch below it (that is how Ship used to leave them all),
-        // and one of someone else's on a shipped branch would not be seen
-        // at all. Ship does not go by a list it cannot call complete.
-        let published = chain.iter().flat_map(|node| &node.bookmarks).any(|name| {
-            snapshot
-                .bookmarks
-                .iter()
-                .any(|b| b.name == *name && b.is_local && !b.is_trunk && b.remote.is_some())
-        });
-        if prs.report.truncated && published {
-            blockers.push(
-                "The list of open pull requests is incomplete, so \
-                 Ship cannot tell which are open for this work or rest on it. It would leave \
-                 the ones it does not see as they are, and it does not dissolve a GitHub stack \
-                 it cannot see whole \u{2014} land the stack instead"
-                    .to_owned(),
-            );
         }
         // A pull request that is not one of this work's, whose head is
         // one of the commits that ship: a bookmark was moved onto their
@@ -2072,17 +2051,7 @@ mod tests {
         for pr in &mut partial.report.prs {
             pr.stack.as_mut().unwrap().size = 3;
         }
-        let plan = plan_ship(&snap, Some(&partial), "origin", "b2").unwrap();
-        assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
-        assert!(
-            plan.blockers[0].contains("it does not dissolve a GitHub stack it cannot see whole"),
-            "{:?}",
-            plan.blockers
-        );
-        assert!(!plan
-            .actions
-            .iter()
-            .any(|a| matches!(a, ShipAction::Unstack { .. })));
+        assert!(plan_ship(&snap, Some(&partial), "origin", "b2").is_err());
 
         // A stack that starts on the shipped work, with nothing of what
         // ships in it, is not this plan's to dissolve and does not stop
@@ -2519,36 +2488,6 @@ mod tests {
         );
     }
 
-    /// An incomplete listing can omit a
-    /// pull request of the shipped work can be missing from the answer
-    /// (it would be left open, as every upper one used to be), and so can
-    /// someone else's on a shipped branch. Ship does not guess: published
-    /// work is refused, and work with no branch on GitHub still ships.
-    #[test]
-    fn a_list_of_pull_requests_that_is_cut_short_stops_a_ship_of_published_work() {
-        let (snap, prs) = published_pair();
-        // Only the lower pull request is in the answer.
-        let mut report = prs.report.clone();
-        report.prs.truncate(1);
-        report.truncated = true;
-        let cut = RepoPrState::new(report, "o");
-        let plan = plan_ship(&snap, Some(&cut), "origin", "b2").unwrap();
-        assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
-        assert!(
-            plan.blockers[0].starts_with(
-                "The list of open pull requests is incomplete, so \
-                 Ship cannot tell which are open for this work or rest on it"
-            ),
-            "{:?}",
-            plan.blockers
-        );
-        // Nothing of this work was ever pushed: there is no pull request
-        // to miss.
-        let unpublished = stack_on_trunk();
-        let none = RepoPrState::new(PrStateReport { prs: vec![], truncated: true }, "o");
-        let plan = plan_ship(&unpublished, Some(&none), "origin", "b2").unwrap();
-        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-    }
 
     /// After the push the work is in. What GitHub says of each pull
     /// request is told as it is, and is never a failed ship.
