@@ -649,6 +649,7 @@ impl WorkbenchView {
     ) -> AnyElement {
         let acting = self.header.acting;
         let alone = self.header.rebase_alone;
+        let filtered = snapshot.may_hide_descendants();
         let descendants = descendants_of(snapshot, &node.id);
         let count = descendants.len();
         let wc_above = descendants.iter().any(|d| d.id == snapshot.working_copy);
@@ -661,13 +662,17 @@ impl WorkbenchView {
             .filter_map(|id| find_node(snapshot, id).filter(|_| !unchanged))
             .collect();
         let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap();
-        if count > 0 {
+        if count > 0 || filtered {
             let this = cx.entity().downgrade();
             controls = controls.child(segmented(
                 "rebase-mode",
                 "Rebase scope",
                 vec![
-                    Segment::text(false, format!("With {}", counted(count, "descendant"))),
+                    Segment::text(false, if filtered {
+                        "With descendants".to_owned()
+                    } else {
+                        format!("With {}", counted(count, "descendant"))
+                    }),
                     Segment::text(true, "Only this change"),
                 ],
                 &alone,
@@ -702,7 +707,9 @@ impl WorkbenchView {
             );
             if alone {
                 items.push((format!("Only this change moves onto {onto}."), false));
-                if count > 0 {
+                if filtered {
+                    items.push(("Any descendants, including hidden ones, stay behind.".into(), false));
+                } else if count > 0 {
                     let parents = node
                         .parents
                         .iter()
@@ -717,6 +724,8 @@ impl WorkbenchView {
                         false,
                     ));
                 }
+            } else if filtered {
+                items.push((format!("This change and all descendants, including hidden ones, move onto {onto}."), false));
             } else if count > 0 {
                 items.push((
                     format!(

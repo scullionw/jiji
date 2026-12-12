@@ -9,7 +9,7 @@
 
 use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot};
 
-use super::inspect::{descendants_of, find_node};
+use super::inspect::{descendants_of, find_node, is_ancestor};
 use crate::logic::text::{counted, short_id};
 
 /// Which backend call a drop makes: with descendants, or only this change.
@@ -79,19 +79,20 @@ pub fn plan_drop(
     }
 
     let descendants = descendants_of(snapshot, source_id);
-    let target_in_stack = descendants.iter().any(|d| d.id == target.id);
+    let target_in_stack = is_ancestor(snapshot, source_id, target_id);
+    let filtered = snapshot.may_hide_descendants();
     // Dropping below its own descendants has exactly one legal meaning —
     // the lone move that reorders the stack — so the gesture degrades to
     // it and the plan says so instead of refusing.
     let forced_alone = target_in_stack && !alone;
-    let op = if target_in_stack || (alone && !descendants.is_empty()) {
+    let op = if target_in_stack || alone {
         DropOp::Move
     } else {
         DropOp::Rebase
     };
 
     let sole_parent = source.parents.len() == 1 && source.parents[0] == target.id;
-    if sole_parent && op == DropOp::Rebase {
+    if sole_parent && (op == DropOp::Rebase || (!filtered && descendants.is_empty())) {
         return DropPlan::Refused(format!(
             "Already the parent of {} — nothing would move",
             short_id(&source.id, 4)
@@ -108,7 +109,9 @@ pub fn plan_drop(
     let is_child_target = target.parents.contains(&source.id);
 
     let summary = if op == DropOp::Rebase {
-        if descendants.is_empty() {
+        if filtered {
+            format!("Rebase onto {dest} — including hidden descendants")
+        } else if descendants.is_empty() {
             format!("Rebase onto {dest}")
         } else {
             format!(
@@ -135,7 +138,9 @@ pub fn plan_drop(
             "{dest} is inside the dragged stack, so this change moves alone."
         ));
     }
-    if op == DropOp::Move && !descendants.is_empty() {
+    if op == DropOp::Move && filtered {
+        consequences.push("Any descendants, including hidden ones, stay behind.".into());
+    } else if op == DropOp::Move && !descendants.is_empty() {
         consequences.push(if sole_parent {
             format!(
                 "It stays on {parents_label}; {} reparent onto {parents_label}.",
@@ -379,10 +384,18 @@ mod tests {
     }
 
     #[test]
-    fn option_means_nothing_without_descendants() {
-        let (op, _, summary, _) = allowed(plan_drop(&stacked(), "top", "side", true));
-        assert_eq!(op, DropOp::Rebase);
-        assert_eq!(summary, "Rebase onto side");
+    fn option_never_takes_children_hidden_by_a_revset_or_row_limit() {
+        let mut snapshot = stacked();
+        snapshot.nodes.retain(|n| n.id != "mid" && n.id != "top");
+        for view in [jiji_core::snapshot::SnapshotView::Mine, snapshot.view.clone()] {
+            snapshot.view = view;
+            snapshot.truncated = snapshot.view.includes_all_workstreams();
+            assert_eq!(allowed(plan_drop(&snapshot, "low", "side", true)).0, DropOp::Move);
+            assert_eq!(allowed(plan_drop(&snapshot, "low", "base", true)).0, DropOp::Move);
+            let (op, _, text, _) = allowed(plan_drop(&snapshot, "low", "side", false));
+            assert_eq!(op, DropOp::Rebase);
+            assert!(text.contains("hidden"));
+        }
     }
 
     #[test]

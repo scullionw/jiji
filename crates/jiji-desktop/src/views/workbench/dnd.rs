@@ -362,6 +362,7 @@ impl WorkbenchView {
         let t = theme(cx);
         let source = find_node(&self.snapshot, &self.drag.source)?;
         let descendants = descendants_of(&self.snapshot, &source.id).len();
+        let filtered = self.snapshot.may_hide_descendants();
         // The scope chip states what travels before a target is even
         // hovered; over a target the plan's op is authoritative.
         let alone = match &self.drag.plan {
@@ -409,7 +410,7 @@ impl WorkbenchView {
                     .text_color(t.text2)
                     .child(truncated(title.to_owned())),
             );
-        if descendants > 0 {
+        if descendants > 0 || filtered {
             let (fg, bg) = if alone {
                 (t.warn, Theme::fade(t.warn, 0.14))
             } else {
@@ -427,6 +428,8 @@ impl WorkbenchView {
                     .text_color(fg)
                     .child(if alone {
                         "alone".to_owned()
+                    } else if filtered {
+                        "+ descendants".to_owned()
                     } else {
                         format!(
                             "+{descendants} descendant{}",
@@ -507,7 +510,7 @@ impl WorkbenchView {
             .overflow_hidden()
             .text_size(px(TEXT_XS))
             .text_color(t.text3);
-        if descendants > 0 {
+        if descendants > 0 || filtered {
             hints = hints
                 .child(key("⌥"))
                 .child(if self.drag.alone {

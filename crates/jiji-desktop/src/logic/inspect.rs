@@ -195,7 +195,8 @@ pub fn rebase_changes_nothing(
 ) -> bool {
     node.parents == destinations
         && node.parent_count as usize == node.parents.len()
-        && (with_descendants || descendants_of(snapshot, &node.id).is_empty())
+        && (with_descendants
+            || (!snapshot.may_hide_descendants() && descendants_of(snapshot, &node.id).is_empty()))
 }
 
 /// Candidate destinations for moving files out of one change (`jj squash

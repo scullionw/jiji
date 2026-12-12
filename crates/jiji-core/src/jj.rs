@@ -3772,7 +3772,7 @@ fn build_snapshot(
     } else {
         (Vec::new(), false)
     };
-    let truncated = extra_truncated || (view_keeps_default_set(view_choice) && own_truncated);
+    let truncated = extra_truncated || (view_choice.includes_all_workstreams() && own_truncated);
 
     // Commits the graph draws as first-class rows. Lens views that replace
     // the default set still pin the working copy — the "where am I" anchor
@@ -3785,7 +3785,7 @@ fn build_snapshot(
                 drawn_ids.push(id.clone());
             }
         };
-        if view_keeps_default_set(view_choice) {
+        if view_choice.includes_all_workstreams() {
             own_ids.iter().for_each(&mut draw);
         }
         if let Some(wc) = &wc_commit_id {
@@ -4453,17 +4453,6 @@ fn view_revset_text(view: &SnapshotView) -> Option<String> {
     }
 }
 
-/// Whether the view draws the default mutable set alongside its own commits
-/// (an additive lens) or replaces it, keeping only the working copy pinned.
-fn view_keeps_default_set(view: &SnapshotView) -> bool {
-    matches!(
-        view,
-        SnapshotView::Workstreams | SnapshotView::Team | SnapshotView::Recent
-    )
-}
-
-/// Refuses to rewrite commits jj considers immutable, using the same
-/// `immutable_heads()` expression the snapshot renders.
 /// The opening move both resolve verbs share (external tool and
 /// take-a-side): parse the path, find the conflict in the commit's tree,
 /// and materialize its file content. Refuses paths that are not conflicted

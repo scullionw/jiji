@@ -37,6 +37,12 @@ impl Default for SnapshotView {
     }
 }
 
+impl SnapshotView {
+    pub fn includes_all_workstreams(&self) -> bool {
+        matches!(self, Self::Workstreams | Self::Team | Self::Recent)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoSnapshot {
@@ -91,6 +97,13 @@ pub struct RepoSnapshot {
     /// `None` too when the working copy is a merge or sits on the root.
     #[serde(default)]
     pub working_copy_stands_for: Option<String>,
+}
+
+impl RepoSnapshot {
+    /// A view can hide children even when the change looks like a tip.
+    pub fn may_hide_descendants(&self) -> bool {
+        self.truncated || !self.view.includes_all_workstreams()
+    }
 }
 
 /// A branch someone else made that was taken over here: it is a bookmark
