@@ -3741,23 +3741,60 @@ struct TrunkRef {
 /// colocated and internal git backends alike. jj's hidden `git` remote for
 /// the colocated repo is excluded, like everywhere else it is hidden.
 /// Repos without a git backend have none.
+// Recognize literal OpenSSH aliases without invoking ssh. Even ssh -G
+// may run Match exec. Leave ambiguous or indirect rules alone.
+fn ssh_hostname<'a>(config: &'a str, alias: &str) -> Option<&'a str> {
+    let mut active = true;
+    for line in config.lines() {
+        let line = line.split('#').next()?.trim();
+        let Some((key, args)) = line.split_once([' ', '\t', '=']) else {
+            continue;
+        };
+        let args = args.trim_start_matches([' ', '\t', '=']);
+        if key.eq_ignore_ascii_case("host") {
+            if args.contains(['!', '?', '*']) && args != "*" {
+                return None;
+            }
+            active = args == "*"
+                || args
+                    .split_whitespace()
+                    .any(|h| h.eq_ignore_ascii_case(alias));
+        } else if key.eq_ignore_ascii_case("match") || active && key.eq_ignore_ascii_case("include")
+        {
+            return None;
+        } else if active && key.eq_ignore_ascii_case("hostname") {
+            return (!args.is_empty()
+                && args
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)))
+            .then_some(args);
+        }
+    }
+    None
+}
+
 fn git_remotes(store: &Arc<Store>) -> Vec<GitRemote> {
     use gix::remote::Direction::{Fetch, Push};
     use gix::url::Scheme;
 
     // Use Git's effective addresses in both directions. HTTP userinfo can
     // contain a token in either field and never belongs in a snapshot.
+    let ssh = std::cell::OnceCell::new();
     let address = |url: &gix::Url| {
-        if url.user().is_some() || url.password().is_some() {
-            let mut url = url.clone();
-            url.set_password(None);
-            if matches!(url.scheme, Scheme::Http | Scheme::Https) {
-                url.set_user(None);
+        let mut url = url.clone();
+        url.set_password(None);
+        if matches!(url.scheme, Scheme::Http | Scheme::Https) {
+            url.set_user(None);
+        } else if url.scheme == Scheme::Ssh {
+            let config = ssh.get_or_init(|| {
+                let home = std::env::home_dir().filter(|p| p.is_absolute() && !cfg!(test))?;
+                std::fs::read_to_string(home.join(".ssh/config")).ok()
+            });
+            if let Some(host) = url.host().and_then(|h| ssh_hostname(config.as_deref()?, h)) {
+                url.host = Some(host.into());
             }
-            url.to_string()
-        } else {
-            url.to_string()
         }
+        url.to_string()
     };
     let Ok(git_backend) = git::get_git_backend(store) else {
         return Vec::new();

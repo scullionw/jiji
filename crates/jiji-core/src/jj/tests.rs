@@ -6587,6 +6587,24 @@ fn bare_branch(bare: &Path, name: &str) -> Option<String> {
 }
 
 #[test]
+fn ssh_aliases_use_the_first_literal_hostname() {
+    let config = "Host other\n HostName git.example\nHost work github-work\n HostName = github.com # account\nHost *\n HostName other";
+    assert_eq!(ssh_hostname(config, "GITHUB-work"), Some("github.com"));
+    assert_eq!(ssh_hostname(config, "other"), Some("git.example"));
+    for rule in [
+        "Include file",
+        "Match exec cmd",
+        "Host github-*",
+        "HostName %h",
+    ] {
+        assert_eq!(
+            ssh_hostname(&format!("{rule}\n{config}"), "github-work"),
+            None
+        );
+    }
+}
+
+#[test]
 fn snapshots_distinguish_push_destinations_from_fetch_urls() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

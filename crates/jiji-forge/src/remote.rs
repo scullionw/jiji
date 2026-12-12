@@ -83,7 +83,13 @@ impl ForgeRepo {
 /// and GitHub Enterprise subdomains (`company.github.com`).
 pub fn parse_github_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
     let (host, path) = split_host_and_path(url)?;
-    let host = host.to_ascii_lowercase();
+    let host = if host.eq_ignore_ascii_case("ssh.github.com")
+        && (url.starts_with("ssh://") || url.starts_with("git@"))
+    {
+        "github.com".into()
+    } else {
+        host.to_ascii_lowercase()
+    };
     if !is_github_host(&host) {
         return None;
     }
@@ -270,6 +276,10 @@ mod tests {
     #[test]
     fn parses_ssh_urls() {
         assert_eq!(repo("git@github.com:o/r.git").unwrap().owner, "o");
+        assert_eq!(
+            repo("ssh://git@ssh.github.com:443/o/r").unwrap().host,
+            "github.com"
+        );
         assert_eq!(repo("ssh://git@github.com/o/r.git").unwrap().name, "r");
         let with_port = repo("ssh://git@github.com:22/o/r.git").unwrap();
         assert_eq!(with_port.host, "github.com");
