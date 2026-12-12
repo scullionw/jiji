@@ -3974,6 +3974,7 @@ version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "clru",
  "futures",
  "gix",
  "jiff 1.1.1",

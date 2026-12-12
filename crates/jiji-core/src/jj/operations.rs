@@ -2,55 +2,80 @@
 use super::*;
 use jj_lib::refs::{diff_named_ref_targets, diff_named_remote_refs};
 
-pub(super) fn build(repo: &Arc<ReadonlyRepo>) -> Result<Vec<OperationItem>, BackendError> {
-    // Walking newest first, the last parent is usually the next operation.
-    let mut last: Option<(ViewId, View)> = None;
-    let mut operations = Vec::new();
-    for op in
-        blocking_iter(op_walk::walk_ancestors(&[repo.operation().clone()])).take(MAX_OPERATIONS)
-    {
-        let op = op.map_err(snapshot_err)?;
-        let mut effects = Vec::new();
-        // The root and operation merges have no single comparison base.
-        if op.parent_ids().len() == 1 {
-            let parent = pollster::block_on(op.parents())
-                .map_err(snapshot_err)?
-                .pop()
-                .expect("single parent");
-            if parent.view_id() != op.view_id() {
-                let before = pollster::block_on(parent.view()).map_err(snapshot_err)?;
-                let loaded;
-                let after = match &last {
-                    _ if op.view_id() == repo.operation().view_id() => repo.view(),
-                    Some((id, view)) if id == op.view_id() => view,
-                    _ => {
-                        loaded = pollster::block_on(op.view()).map_err(snapshot_err)?;
-                        &loaded
-                    }
-                };
-                effects = op_effects(repo.store(), &before, after);
-                last = Some((parent.view_id().clone(), before));
-            }
-        }
-        let more_effects = effects.len().saturating_sub(MAX_OP_EFFECTS) as u32;
-        effects.truncate(MAX_OP_EFFECTS);
-        let metadata = op.metadata();
-        operations.push(OperationItem {
-            id: short_operation_id(op.id()),
-            description: metadata.description.clone(),
-            timestamp: format_timestamp(&metadata.time.end),
-            is_current: op.id() == repo.op_id(),
-            user: format!("{}@{}", metadata.username, metadata.hostname),
-            workspace: metadata
-                .workspace_name
-                .as_ref()
-                .map(|name| name.as_str().to_owned()),
-            is_snapshot: metadata.is_snapshot,
-            effects,
-            more_effects,
-        });
+// The full operation hash covers metadata, parents and view. Keep several
+// tabs' worth of summaries, never the views or a lock across store reads.
+pub(super) struct Cache(std::sync::Mutex<clru::CLruCache<OperationId, OperationItem>>);
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(clru::CLruCache::new(
+            std::num::NonZeroUsize::new(4 * MAX_OPERATIONS).unwrap(),
+        )))
     }
-    Ok(operations)
+}
+
+impl Cache {
+    pub(super) fn build(
+        &self,
+        repo: &Arc<ReadonlyRepo>,
+    ) -> Result<Vec<OperationItem>, BackendError> {
+        // Walking newest first, the last parent is usually the next operation.
+        let mut last: Option<(ViewId, View)> = None;
+        let mut operations = Vec::new();
+        for op in
+            blocking_iter(op_walk::walk_ancestors(&[repo.operation().clone()])).take(MAX_OPERATIONS)
+        {
+            let op = op.map_err(snapshot_err)?;
+            let current = op.id() == repo.op_id();
+            if let Some(mut item) = self.0.lock().unwrap().get(op.id()).cloned() {
+                item.is_current = current;
+                operations.push(item);
+                continue;
+            }
+            let mut effects = Vec::new();
+            // The root and operation merges have no single comparison base.
+            if op.parent_ids().len() == 1 {
+                let parent = pollster::block_on(op.parents())
+                    .map_err(snapshot_err)?
+                    .pop()
+                    .expect("single parent");
+                if parent.view_id() != op.view_id() {
+                    let before = pollster::block_on(parent.view()).map_err(snapshot_err)?;
+                    let loaded;
+                    let after = match &last {
+                        _ if op.view_id() == repo.operation().view_id() => repo.view(),
+                        Some((id, view)) if id == op.view_id() => view,
+                        _ => {
+                            loaded = pollster::block_on(op.view()).map_err(snapshot_err)?;
+                            &loaded
+                        }
+                    };
+                    effects = op_effects(repo.store(), &before, after);
+                    last = Some((parent.view_id().clone(), before));
+                }
+            }
+            let more_effects = effects.len().saturating_sub(MAX_OP_EFFECTS) as u32;
+            effects.truncate(MAX_OP_EFFECTS);
+            let metadata = op.metadata();
+            let item = OperationItem {
+                id: short_operation_id(op.id()),
+                description: metadata.description.clone(),
+                timestamp: format_timestamp(&metadata.time.end),
+                is_current: current,
+                user: format!("{}@{}", metadata.username, metadata.hostname),
+                workspace: metadata
+                    .workspace_name
+                    .as_ref()
+                    .map(|name| name.as_str().to_owned()),
+                is_snapshot: metadata.is_snapshot,
+                effects,
+                more_effects,
+            };
+            self.0.lock().unwrap().put(op.id().clone(), item.clone());
+            operations.push(item);
+        }
+        Ok(operations)
+    }
 }
 
 fn op_effects(store: &Arc<Store>, before: &View, after: &View) -> Vec<OpEffect> {

@@ -174,19 +174,21 @@ pub struct JjBackend {
     /// Where user-level jj config comes from. The default discovers it like
     /// the jj CLI; tests pin it so they never read the developer's machine.
     user_config: UserConfigSource,
+    operations: operations::Cache,
 }
 
 impl Default for JjBackend {
     fn default() -> Self {
-        Self {
-            user_config: UserConfigSource::Discover,
-        }
+        Self::with_user_config(UserConfigSource::Discover)
     }
 }
 
 impl JjBackend {
     pub fn with_user_config(user_config: UserConfigSource) -> Self {
-        Self { user_config }
+        Self {
+            user_config,
+            operations: operations::Cache::default(),
+        }
     }
 
     fn load_workspace(&self, path: &Path) -> Result<Workspace, BackendError> {
@@ -658,7 +660,7 @@ impl RepoBackend for JjBackend {
 
     fn open_with(&self, path: &Path, view: &SnapshotView) -> Result<RepoSnapshot, BackendError> {
         let (workspace, repo) = self.load_repo_at_head(path)?;
-        build_snapshot(&workspace, &repo, view)
+        build_snapshot(&workspace, &repo, view, &self.operations)
     }
 
     fn refresh(&self, path: &Path) -> Result<RepoSnapshot, BackendError> {
@@ -737,7 +739,7 @@ impl RepoBackend for JjBackend {
         // Building reads only the repo already loaded; other writers need
         // not wait for it.
         drop(write);
-        build_snapshot(&workspace, &repo, view)
+        build_snapshot(&workspace, &repo, view, &self.operations)
     }
 
     fn watch(
@@ -3715,6 +3717,7 @@ fn build_snapshot(
     workspace: &Workspace,
     repo: &Arc<ReadonlyRepo>,
     view_choice: &SnapshotView,
+    operations: &operations::Cache,
 ) -> Result<RepoSnapshot, BackendError> {
     let repo_ref: &dyn Repo = repo.as_ref();
     let view = repo.view();
@@ -3955,7 +3958,7 @@ fn build_snapshot(
 
     let mut conflicts = file_conflicts(&mutable_commits, &wc_commit_id, &change_ids);
     let bookmarks = build_bookmarks(repo_ref, &trunk, &mut conflicts, &mut change_ids)?;
-    let operations = operations::build(repo)?;
+    let operations = operations.build(repo)?;
 
     let current_name = workspace.workspace_name().as_str().to_owned();
     let staleness = current_workspace_staleness(workspace, repo)?;
@@ -8505,6 +8508,9 @@ mod tests {
         pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
         let repo = pollster::block_on(tx.commit("rearrange bookmarks")).unwrap();
 
+        let backend = test_backend();
+        assert!(backend.open(dir.path()).unwrap().operations[0].is_current);
+
         // Op 3: rewrite the bookmarked commit in place (same change id, like
         // a describe). The bookmark and working copy follow the rewrite, but
         // at change granularity nothing moved.
@@ -8519,7 +8525,11 @@ mod tests {
         pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
         pollster::block_on(tx.commit("describe the change")).unwrap();
 
-        let snapshot = test_backend().open(dir.path()).unwrap();
+        let snapshot = backend.open(dir.path()).unwrap();
+        assert_eq!(
+            snapshot.operations,
+            test_backend().open(dir.path()).unwrap().operations
+        );
         let find = |desc: &str| {
             snapshot
                 .operations

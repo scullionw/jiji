@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
+clru.workspace = true
 futures.workspace = true
 jiff.workspace = true
 jj-lib.workspace = true
