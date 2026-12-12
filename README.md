@@ -28,6 +28,7 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   tree, combined diffs across a stack, a change's evolution
   (`jj evolog`), and line annotation (`jj file annotate`). With the diff focused,
   `[` and `]` jump between files. Hold Option to jump between hunks.
+  Use ⌘+ and ⌘− to resize the diff text, and ⌘0 to reset it.
 - **Rewrite directly.** Describe, new, edit, squash, split down to single
   lines, abandon, and revert. Preview which ancestors will absorb edits
   and what stays behind. Drag a change onto a new parent to rebase it.

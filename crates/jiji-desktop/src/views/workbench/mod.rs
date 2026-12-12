@@ -27,6 +27,7 @@ use gpui::{
 use jiji_core::snapshot::RepoSnapshot;
 
 use crate::app::{app, AppEvent, AppModel, UiIntent, WorkbenchMode};
+use crate::diff::model::CODE_SIZE;
 use crate::logic::graph::{
     build_focus_model, build_graph_model, node_row_height, resolve_focused_workstream,
     selectable_ids, FocusModel, GraphModel, GraphRow, RowDensity, ELISION_ROW_HEIGHT,
@@ -52,6 +53,9 @@ actions!(
         GoToWorkingCopy,
         GraphMode,
         FocusMode,
+        LargerDiffText,
+        SmallerDiffText,
+        ResetDiffText,
         /// ⌘↵ in a tray: confirm it.
         TrayConfirm,
         /// ↵ in a tray whose list is the whole decision.
@@ -89,6 +93,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("@", GoToWorkingCopy, bare),
         KeyBinding::new("g", GraphMode, bare),
         KeyBinding::new("w", FocusMode, bare),
+        KeyBinding::new("cmd-=", LargerDiffText, Some("Workbench")),
+        KeyBinding::new("cmd-+", LargerDiffText, Some("Workbench")),
+        KeyBinding::new("cmd-shift-=", LargerDiffText, Some("Workbench")),
+        KeyBinding::new("cmd--", SmallerDiffText, Some("Workbench")),
+        KeyBinding::new("cmd-0", ResetDiffText, Some("Workbench")),
         // The evolution pane's timeline; free keys while it is closed.
         KeyBinding::new("left", ScrubOlder, bare),
         KeyBinding::new("right", ScrubNewer, bare),
@@ -323,9 +332,13 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
-        if this.app.read(cx).store.pref::<bool>("diff.wrap") == Some(true) {
-            this.set_wrap(true, cx);
-        }
+        let store = &this.app.read(cx).store;
+        let wrap = store.pref("diff.wrap").unwrap_or(false);
+        let size = store
+            .pref("diff.font_size")
+            .unwrap_or(CODE_SIZE)
+            .clamp(10, 24);
+        this.set_text_layout(wrap, size, cx);
         this.take_intents(window, cx);
         this
     }
@@ -848,6 +861,9 @@ impl Render for WorkbenchView {
                 .size_full()
                 .flex()
                 .flex_row()
+                .on_action(cx.listener(|this, _: &LargerDiffText, _, cx| this.zoom(1, cx)))
+                .on_action(cx.listener(|this, _: &SmallerDiffText, _, cx| this.zoom(-1, cx)))
+                .on_action(cx.listener(|this, _: &ResetDiffText, _, cx| this.zoom(0, cx)))
                 .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                 .on_action(cx.listener(|this, _: &PageNext, _, cx| {
@@ -1068,6 +1084,28 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn zoom_tracks_both_diffs_and_resets(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("zoom", cx);
+        let view = workbench(window, cx);
+        let graph = view.read_with(cx, |v, _| v.graph_focus.clone());
+        window
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
+            .unwrap();
+        for (key, size) in [("cmd-=", 13), ("cmd-+", 14), ("cmd--", 13), ("cmd-0", 12)] {
+            crate::testing::press(window.into(), key, cx);
+            view.read_with(cx, |v, cx| {
+                assert_eq!(v.surface.read(cx).font_size, size);
+                assert_eq!(v.evolution.surface.read(cx).font_size, size);
+                assert_eq!(
+                    model.read(cx).store.pref::<u8>("diff.font_size"),
+                    Some(size)
+                );
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

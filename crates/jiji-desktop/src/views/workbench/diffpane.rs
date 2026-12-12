@@ -751,7 +751,7 @@ impl WorkbenchView {
                 "Wrap long lines"
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_wrap(!wrap, cx);
+                this.set_text_layout(!wrap, this.surface.read(cx).font_size, cx);
                 this.app
                     .update(cx, |m, _| m.store.set_pref("diff.wrap", &!wrap));
             }));
@@ -762,9 +762,23 @@ impl WorkbenchView {
             .child(tree)
     }
 
-    pub(super) fn set_wrap(&self, wrap: bool, cx: &mut Context<Self>) {
+    pub(super) fn zoom(&self, step: i8, cx: &mut Context<Self>) {
+        let text = self.surface.read(cx);
+        let size = if step == 0 {
+            super::CODE_SIZE
+        } else {
+            text.font_size.saturating_add_signed(step).clamp(10, 24)
+        };
+        if text.font_size != size {
+            self.set_text_layout(text.wrap, size, cx);
+            self.app
+                .update(cx, |m, _| m.store.set_pref("diff.font_size", &size));
+        }
+    }
+
+    pub(super) fn set_text_layout(&self, wrap: bool, size: u8, cx: &mut Context<Self>) {
         for surface in [&self.surface, &self.evolution.surface] {
-            surface.update(cx, |s, cx| s.set_wrap(wrap, cx));
+            surface.update(cx, |s, cx| s.set_text_layout(wrap, size, cx));
         }
         cx.notify();
     }

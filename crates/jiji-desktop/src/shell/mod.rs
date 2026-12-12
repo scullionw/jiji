@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use crate::app::{app, AppEvent, AppModel, Overlay, Section, UiIntent, SECTIONS};
+use crate::views::workbench::{LargerDiffText, ResetDiffText, SmallerDiffText};
 use crate::theme::{theme, FONT_UI, RADIUS_M, RAIL_W, TEXT_M};
 use crate::ui::focus::{FocusNext, FocusPrev, Return, Trap};
 use crate::ui::{
@@ -193,6 +194,11 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Graph Panel", ToggleGraph),
+                MenuItem::separator(),
+                MenuItem::action("Increase Diff Font Size", LargerDiffText),
+                MenuItem::action("Decrease Diff Font Size", SmallerDiffText),
+                MenuItem::action("Reset Diff Font Size", ResetDiffText),
+                MenuItem::separator(),
                 MenuItem::action("Refresh", Refresh),
                 MenuItem::separator(),
                 MenuItem::action(

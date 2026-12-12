@@ -273,7 +273,7 @@ impl DiffSurface {
                     element.layout_as_root(size(space, space), window, cx);
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         element.prepaint_at(
-                            point(px(x + 5.), px(y + (LINE_H - 14.) / 2.)),
+                            point(px(x + 5.), px(y + (layout.line_h - 14.) / 2.)),
                             window,
                             cx,
                         );

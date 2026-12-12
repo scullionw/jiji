@@ -26,7 +26,8 @@ pub type LineId = u32;
 pub type Expansion = HashMap<(usize, usize), u32>;
 
 /// 12px code at line-height 1.5 (`--text-code` × `--lh-code`).
-pub const LINE_H: f32 = 18.;
+pub const CODE_SIZE: u8 = 12;
+pub const LINE_H: f32 = CODE_SIZE as f32 * 1.5;
 /// An elision band is one and a half rows.
 pub const GAP_H: f32 = 27.;
 /// 30px file header plus its bottom hairline.
@@ -218,12 +219,12 @@ pub enum Row {
 }
 
 impl Row {
-    fn height(&self) -> f32 {
+    fn height(&self, line_h: f32) -> f32 {
         match self {
             Row::FileHeader { .. } => HEADER_H,
             Row::Pad => PAD_H,
             Row::Gap { .. } | Row::PickHunk(_) => GAP_H,
-            Row::Line { .. } | Row::Split { .. } => LINE_H,
+            Row::Line { .. } | Row::Split { .. } => line_h,
             Row::Note { .. } => NOTE_H,
             Row::Image { .. } => IMAGE_H,
             Row::Region { side: None, .. } => REGION_H,
@@ -233,6 +234,7 @@ impl Row {
 }
 
 pub struct Layout {
+    pub line_h: f32,
     pub rows: Vec<Row>,
     /// Prefix sum of row heights; `tops[i]` is row i's top and the last
     /// entry is the content height.
@@ -250,6 +252,7 @@ pub struct Layout {
 impl Layout {
     fn new() -> Self {
         Self {
+            line_h: LINE_H,
             rows: Vec::new(),
             tops: vec![0.],
             file_rows: Vec::new(),
@@ -261,7 +264,7 @@ impl Layout {
 
     fn push(&mut self, row: Row) {
         let top = self.height();
-        self.tops.push(top + row.height());
+        self.tops.push(top + row.height(self.line_h));
         self.rows.push(row);
         self.row_files
             .push(self.file_rows.len().saturating_sub(1) as u32);
@@ -297,8 +300,14 @@ impl Layout {
 
     /// This layout with the bodies of collapsed files left out: their
     /// headers stay, so the file list still reads top to bottom.
-    pub fn displayed(&self, collapsed: &[bool], picking: Option<&[FileModel]>) -> Layout {
+    pub fn displayed(
+        &self,
+        collapsed: &[bool],
+        picking: Option<&[FileModel]>,
+        size: u8,
+    ) -> Layout {
         let mut out = Layout::new();
+        out.line_h = size as f32 * 1.5;
         for (file, &start) in self.file_rows.iter().enumerate() {
             let end = self
                 .file_rows
@@ -386,7 +395,7 @@ impl Layout {
                 }
                 _ => {}
             }
-            self.tops[i + 1] = self.tops[i] + row.height() + parts as f32 * LINE_H;
+            self.tops[i + 1] = self.tops[i] + row.height(self.line_h) + parts as f32 * self.line_h;
         }
     }
 
@@ -1621,7 +1630,10 @@ mod tests {
             let second = layout.jump(first, true, true).unwrap();
             assert_eq!(layout.jump(second, true, false), Some(first));
             assert_eq!(layout.jump(second, true, true), None);
-            assert_eq!(layout.displayed(&[true], None).jump(0., true, true), None);
+            assert_eq!(
+                layout.displayed(&[true], None, CODE_SIZE).jump(0., true, true),
+                None
+            );
         }
         assert_eq!(hunks, two_hunks());
     }
