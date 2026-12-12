@@ -13,7 +13,7 @@ use crate::theme::{theme, RADIUS_L, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
 
 /// Floating surfaces: menus, popovers, the palette, drag cards. Opaque,
 /// one hairline, the system's only shadow.
-pub fn popover(cx: &App) -> Div {
+pub fn popover_surface(cx: &App) -> Div {
     let t = theme(cx);
     div()
         .bg(t.bg2)
@@ -23,7 +23,10 @@ pub fn popover(cx: &App) -> Div {
         .shadow(t.popover_shadow())
         .text_color(t.text1)
         .text_size(px(TEXT_M))
-        .occlude()
+}
+
+pub fn popover(cx: &App) -> Div {
+    popover_surface(cx).occlude()
 }
 
 /// A group heading inside a popover or menu.

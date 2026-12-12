@@ -21,7 +21,9 @@ use gpui::{
 use crate::app::{app, AppEvent, AppModel, Section, UiIntent, SECTIONS};
 use crate::theme::{theme, FONT_UI, RADIUS_M, RAIL_W, TEXT_M};
 use crate::ui::focus::{FocusNext, FocusPrev, Return, Trap};
-use crate::ui::{icon, input, popover, tooltip, v_flex, IconName, PopoverState, Tabbable as _};
+use crate::ui::{
+    icon, input, popover_surface, tooltip, v_flex, IconName, PopoverState, Tabbable as _,
+};
 
 actions!(
     jiji,
@@ -671,7 +673,8 @@ impl Shell {
                 style.visible().bg(scrim).border_2().border_color(accent)
             })
             .child(
-                popover(cx)
+                // GPUI hit-tests even invisible children. Leave the center clickable.
+                popover_surface(cx)
                     .flex()
                     .flex_row()
                     .items_center()

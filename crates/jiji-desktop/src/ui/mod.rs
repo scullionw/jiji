@@ -40,7 +40,9 @@ pub use self::page::{
     page_notice, plan_actions, plan_panel, plan_title, tray, PAGE_PAD,
 };
 pub use self::pinned::pinned;
-pub use self::popover::{menu_label, menu_row, popover, popover_layer, PopoverState};
+pub use self::popover::{
+    menu_label, menu_row, popover, popover_layer, popover_surface, PopoverState,
+};
 pub use self::scroll::{pan_scrollbar, scrollbar, vertical_only, wheel_first, AxisLock, ScrollY};
 pub use self::select::selectable;
 pub use self::text::{
