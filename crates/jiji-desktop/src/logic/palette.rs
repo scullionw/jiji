@@ -327,7 +327,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     IconName::Split,
                     intent(UiIntent::Split {
                         into: false,
-                        path: None,
+                        pick: None,
                     }),
                 )
                 .hint(at.clone())
@@ -341,7 +341,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     IconName::Split,
                     intent(UiIntent::Split {
                         into: true,
-                        path: None,
+                        pick: None,
                     }),
                 )
                 .hint(at.clone())

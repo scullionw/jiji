@@ -11,7 +11,7 @@ use jiji_forge::{ChecksRollup, PrState, PrSummary};
 use super::conflicts::merge_tool_label;
 use super::inspect::{action_availability, find_node, CompareMode};
 use super::merge::can_merge;
-use super::split::{can_select_hunks, can_select_lines, hunk_coords};
+use super::split::{can_select_hunks, can_select_lines, hunk_coords, Part, Preselect};
 use crate::app::{Section, UiIntent};
 use crate::host::integrations::AppInfo;
 use crate::ui::IconName;
@@ -258,8 +258,8 @@ pub fn can_rerun(pr: &PrSummary) -> bool {
 
 /// The hunk a rendered line belongs to, matched on whichever side the row
 /// carries.
-pub fn hunk_at(hunks: &[DiffHunk], line: (Option<u32>, Option<u32>)) -> Option<&DiffHunk> {
-    hunks.iter().find(|hunk| {
+pub fn hunk_at(hunks: &[DiffHunk], line: (Option<u32>, Option<u32>)) -> Option<(usize, &DiffHunk)> {
+    hunks.iter().enumerate().find(|(_, hunk)| {
         let coords = hunk_coords(hunk);
         let in_new = line
             .1
@@ -551,7 +551,7 @@ fn change_menu(
             IconName::Split,
             intent(UiIntent::Split {
                 into: false,
-                path: None,
+                pick: None,
             }),
         ));
     }
@@ -731,7 +731,7 @@ fn diff_menu(
     ];
     let clicked_hunk = line.and_then(|line| hunk_at(hunks, line));
     if !hunks.is_empty() {
-        if let Some(hunk) = clicked_hunk {
+        if let Some((_, hunk)) = clicked_hunk {
             copies.push(copy_item(
                 "diff.copyHunk",
                 "Copy Hunk as Patch",
@@ -749,24 +749,20 @@ fn diff_menu(
     let node = find_node(snapshot, change_id);
     if let (true, Some(node)) = (mutable, node) {
         let mut mutate = Vec::new();
-        if action_availability(snapshot, node).split {
-            mutate.push(MenuItem::new(
-                "diff.moveFile",
-                "Move File to Another Change…",
-                IconName::Split,
-                MenuAction::Intent(UiIntent::Split {
-                    into: true,
-                    path: Some(file.path.clone()),
-                }),
-            ));
-        }
-        if let (Some(hunk), Some(line), true) = (clicked_hunk, line, can_select_hunks(file)) {
+        let mut parts = Vec::new();
+        if let (Some((i, hunk)), Some(line), true) = (clicked_hunk, line, can_select_hunks(file)) {
             let restore = |hunk: SplitHunk| MenuAction::RestoreHunk {
                 commit_id: node.commit_id.clone(),
                 path: file.path.clone(),
                 hunk,
             };
             if let Some(index) = line_index_at(hunk, line).filter(|_| can_select_lines(hunk)) {
+                parts.push((
+                    "diff.splitLine",
+                    "diff.moveLine",
+                    "Line",
+                    Part::Line(i, index),
+                ));
                 mutate.push(
                     MenuItem::new(
                         "diff.restoreLine",
@@ -781,6 +777,7 @@ fn diff_menu(
                 );
             }
             if hunks.len() > 1 {
+                parts.push(("diff.splitHunk", "diff.moveHunk", "Hunk", Part::Hunk(i)));
                 mutate.push(
                     MenuItem::new(
                         "diff.restoreHunk",
@@ -791,6 +788,44 @@ fn diff_menu(
                     .danger(),
                 );
             }
+        }
+        if action_availability(snapshot, node).split {
+            let start = |into, part| {
+                MenuAction::Intent(UiIntent::Split {
+                    into,
+                    pick: Some(Preselect {
+                        commit_id: node.commit_id.clone(),
+                        path: file.path.clone(),
+                        part,
+                    }),
+                })
+            };
+            let file = MenuItem::new(
+                "diff.moveFile",
+                "Move File to Another Change…",
+                IconName::Split,
+                start(true, Part::File),
+            );
+            let item = if parts.is_empty() {
+                file
+            } else {
+                let mut options = Vec::new();
+                for (split, move_, name, part) in parts {
+                    options.push(MenuItem::plain(
+                        split,
+                        format!("Split This {name}…"),
+                        start(false, part),
+                    ));
+                    options.push(MenuItem::plain(
+                        move_,
+                        format!("Move This {name}…"),
+                        start(true, part),
+                    ));
+                }
+                options.push(file);
+                MenuItem::submenu("diff.pick", "Split or Move", IconName::Split, options)
+            };
+            mutate.insert(0, item);
         }
         mutate.push(
             MenuItem::new(
@@ -1374,7 +1409,7 @@ mod tests {
         added.status = FileStatus::Added;
         assert!(unified_patch(&added, None).starts_with("--- /dev/null\n+++ b/src/a.rs\n"));
         assert_eq!(line_index_at(&hunks[0], (Some(11), None)), Some(1));
-        assert_eq!(hunk_at(hunks, (None, Some(41))).unwrap().old_start, 40);
+        assert_eq!(hunk_at(hunks, (None, Some(41))).unwrap().1.old_start, 40);
         assert!(hunk_at(hunks, (None, Some(99))).is_none());
     }
 
@@ -1801,7 +1836,11 @@ mod tests {
             find(&menu, "diff.moveFile").unwrap().action,
             Some(MenuAction::Intent(UiIntent::Split {
                 into: true,
-                path: Some("src/lib.rs".into())
+                pick: Some(Preselect {
+                    commit_id: "caaaa".into(),
+                    path: "src/lib.rs".into(),
+                    part: Part::File
+                })
             }))
         );
         let discard = find(&menu, "diff.restoreFile").unwrap();
@@ -1854,6 +1893,22 @@ mod tests {
             new_lines: 2,
             lines: None,
         };
+        for (id, into, part) in [
+            ("diff.splitLine", false, Part::Line(1, 2)),
+            ("diff.moveHunk", true, Part::Hunk(1)),
+        ] {
+            assert_eq!(
+                find(&menu, id).unwrap().action,
+                Some(MenuAction::Intent(UiIntent::Split {
+                    into,
+                    pick: Some(Preselect {
+                        commit_id: "caaaa".into(),
+                        path: "src/lib.rs".into(),
+                        part
+                    })
+                }))
+            );
+        }
         let discard = find(&menu, "diff.restoreHunk").unwrap();
         assert!(discard.danger);
         assert_eq!(
@@ -2256,8 +2311,8 @@ mod tests {
     #[test]
     fn a_line_finds_the_hunk_covering_it_on_either_side_or_none() {
         let hunks = hunks_at_1_and_10();
-        assert_eq!(hunk_at(&hunks, (None, Some(2))), Some(&hunks[0]));
-        assert_eq!(hunk_at(&hunks, (Some(10), None)), Some(&hunks[1]));
+        assert_eq!(hunk_at(&hunks, (None, Some(2))), Some((0, &hunks[0])));
+        assert_eq!(hunk_at(&hunks, (Some(10), None)), Some((1, &hunks[1])));
         assert_eq!(hunk_at(&hunks, (Some(5), Some(5))), None);
     }
 

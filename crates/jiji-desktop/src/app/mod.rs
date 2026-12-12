@@ -120,10 +120,10 @@ pub enum UiIntent {
     /// the merge's first parent.
     Merge,
     /// `into` opens the split panel in its move-into-an-existing-change
-    /// mode; `path` preselects one file.
+    /// mode. A menu pick belongs to the exact commit that was displayed.
     Split {
         into: bool,
-        path: Option<String>,
+        pick: Option<crate::logic::split::Preselect>,
     },
     Squash,
     Abandon,

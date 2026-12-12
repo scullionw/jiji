@@ -101,6 +101,13 @@ pub enum Part {
     Line(usize, u32),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preselect {
+    pub commit_id: String,
+    pub path: String,
+    pub part: Part,
+}
+
 impl Part {
     pub fn checked(self, pick: Option<&SplitPick>) -> Option<bool> {
         let hunks = match pick {

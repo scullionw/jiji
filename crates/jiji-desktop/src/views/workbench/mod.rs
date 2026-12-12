@@ -975,7 +975,8 @@ mod tests {
     const CONFLICTED: &str = "src/lib/components/conflicts/ConflictList.svelte";
 
     /// What may change the repository from a diff's menu.
-    const CHANGING: [&str; 5] = [
+    const CHANGING: [&str; 6] = [
+        "diff.pick",
         "diff.moveFile",
         "diff.restoreFile",
         "diff.restoreHunk",
@@ -1620,7 +1621,7 @@ mod tests {
             model.send_intent(
                 crate::app::UiIntent::Split {
                     into: false,
-                    path: None,
+                    pick: None,
                 },
                 cx,
             );
@@ -1647,7 +1648,7 @@ mod tests {
         assert_eq!(
             changing(&fresh),
             [
-                "diff.moveFile",
+                "diff.pick",
                 "diff.restoreLine",
                 "diff.restoreHunk",
                 "diff.restoreFile"
@@ -1998,6 +1999,10 @@ mod tests {
         let backend = jiji_core::JjBackend::default();
         let shown = backend.refresh(root).unwrap();
         let working_copy = shown.working_copy.clone();
+        let commit_id = crate::logic::inspect::find_node(&shown, &working_copy)
+            .unwrap()
+            .commit_id
+            .clone();
         let model = crate::testing::install(&dir, cx);
         model.update(cx, |model, cx| model.plant_repo(shown, cx));
         let window = cx.add_window(Shell::new);
@@ -2006,7 +2011,11 @@ mod tests {
             model.send_intent(
                 crate::app::UiIntent::Split {
                     into: false,
-                    path: Some("picked.txt".into()),
+                    pick: Some(crate::logic::split::Preselect {
+                        commit_id,
+                        path: "picked.txt".into(),
+                        part: crate::logic::split::Part::File,
+                    }),
                 },
                 cx,
             )

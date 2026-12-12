@@ -809,15 +809,32 @@ impl WorkbenchView {
             UiIntent::Merge if can_merge(node) && self.header.tray != Tray::Merge => {
                 self.toggle_tray(Tray::Merge, window, cx)
             }
-            UiIntent::Split { into, path } if avail.split && self.header.tray != Tray::Split => {
-                self.toggle_tray(Tray::Split, window, cx);
+            UiIntent::Split { into, pick } if avail.split => {
+                if self.header.acting
+                    || pick.as_ref().is_some_and(|p| p.commit_id != node.commit_id)
+                {
+                    return;
+                }
+                if self.header.tray != Tray::Split {
+                    self.toggle_tray(Tray::Split, window, cx);
+                }
                 self.header.split_into = into;
-                if let Some(path) = path {
-                    split::toggle_file(Rc::make_mut(&mut self.header.split), &path);
+                if let Some(pick) = pick {
+                    if pick.part.checked(self.header.split.get(&pick.path)) != Some(true) {
+                        if pick.part == split::Part::File {
+                            split::toggle_file(Rc::make_mut(&mut self.header.split), &pick.path);
+                        } else if let Some(i) = self
+                            .split_diff()
+                            .and_then(|diff| diff.files.iter().position(|f| f.path == pick.path))
+                        {
+                            self.pick_part(i, pick.part, cx);
+                        }
+                    }
                 }
                 if into {
                     self.focus_filter_or_list(window, cx);
                 }
+                cx.notify();
             }
             UiIntent::Squash
                 if avail.squash && self.header.tray != Tray::Confirm(Confirm::Squash) =>
@@ -1410,7 +1427,7 @@ mod tests {
             model.send_intent(
                 UiIntent::Split {
                     into: false,
-                    path: None,
+                    pick: None,
                 },
                 cx,
             )

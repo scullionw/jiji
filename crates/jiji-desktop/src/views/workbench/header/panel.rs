@@ -589,7 +589,12 @@ mod tests {
             &model,
             UiIntent::Split {
                 into: true,
-                path: Some(path.into()),
+                pick: Some(crate::logic::split::Preselect {
+                    commit_id: view
+                        .read_with(cx, |v, _| v.header_node().unwrap().commit_id.clone()),
+                    path: path.into(),
+                    part: crate::logic::split::Part::File,
+                }),
             },
             cx,
         );
