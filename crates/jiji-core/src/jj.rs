@@ -787,16 +787,17 @@ impl RepoBackend for JjBackend {
         // store for the same base gitignores snapshots use.
         let (workspace, repo) = self.load_repo_at_head(path)?;
         let base_ignores = base_ignores(repo.store()).map_err(snapshot_err)?;
-        let git = git::get_git_backend(repo.store()).ok().map(|backend| {
-            backend
-                .open_git_repo_at_workdir(workspace.workspace_root())
-                .unwrap_or_else(|_| backend.git_repo())
-        });
+        let backend = git::get_git_backend(repo.store()).ok();
+        let checkout =
+            backend.and_then(|b| b.open_git_repo_at_workdir(workspace.workspace_root()).ok());
+        let shared = backend.map(|b| b.git_repo());
         let heads = repo.op_heads_store().clone();
         crate::watch::RepoWatcher::start(
             workspace.workspace_root(),
             workspace.repo_path(),
-            git.as_ref().map(|g| (g.git_dir(), g.common_dir())),
+            shared
+                .as_ref()
+                .map(|g| (checkout.as_ref().map(|c| c.git_dir()), g.common_dir())),
             base_ignores,
             Box::new(move |ops_only| {
                 let head = ops_only.then(|| pollster::block_on(heads.get_op_heads()));

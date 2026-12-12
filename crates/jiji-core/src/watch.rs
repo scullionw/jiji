@@ -51,7 +51,7 @@ impl RepoWatcher {
     pub(crate) fn start(
         workspace_root: &Path,
         repo_path: &Path,
-        git_dirs: Option<(&Path, &Path)>,
+        git_dirs: Option<(Option<&Path>, &Path)>,
         base_ignores: Arc<GitIgnoreFile>,
         on_change: Box<dyn Fn(bool) + Send + 'static>,
     ) -> Result<Self, BackendError> {
@@ -81,12 +81,24 @@ impl RepoWatcher {
         // A linked checkout has a .git file. Its HEAD is private to the
         // worktree, while loose and packed refs live in the shared Git dir.
         if let Some((private, common)) = git_dirs {
-            let canonical = |p: &Path| p.canonicalize().map_err(|e| BackendError::OpenFailed(e.to_string()));
-            let (private, common) = (canonical(private)?, canonical(common)?);
-            if !common.starts_with(&filter.root) {
-                watcher.watch(&common, RecursiveMode::Recursive).map_err(|e| watch_err(&e))?;
+            let mut watch = |dir: &Path, parent: Option<&Path>| {
+                let dir = dir
+                    .canonicalize()
+                    .map_err(|e| BackendError::OpenFailed(e.to_string()))?;
+                if !dir.starts_with(&filter.root)
+                    && !dir.starts_with(&filter.repo_dir)
+                    && !parent.is_some_and(|p| dir.starts_with(p))
+                {
+                    watcher
+                        .watch(&dir, RecursiveMode::Recursive)
+                        .map_err(|e| watch_err(&e))?;
+                }
+                Ok::<_, BackendError>(dir)
+            };
+            let common = watch(common, None)?;
+            if let Some(dir) = private {
+                filter.git_private = watch(dir, Some(&common))?;
             }
-            filter.git_head = private.join("HEAD");
             filter.git_common = common;
         }
         std::thread::Builder::new()
@@ -179,7 +191,7 @@ fn classify(event: &notify::Event, filter: &mut EventFilter) -> Dirty {
 struct EventFilter {
     root: PathBuf,
     repo_dir: PathBuf,
-    git_head: PathBuf,
+    git_private: PathBuf,
     git_common: PathBuf,
     base_ignores: Arc<GitIgnoreFile>,
     /// Chained ignores per directory (relative to the root), built lazily.
@@ -189,7 +201,7 @@ struct EventFilter {
 impl EventFilter {
     fn new(root: PathBuf, repo_dir: PathBuf, base_ignores: Arc<GitIgnoreFile>) -> Self {
         Self {
-            git_head: root.join(".git/HEAD"),
+            git_private: root.join(".git"),
             git_common: root.join(".git"),
             root,
             repo_dir,
@@ -204,7 +216,10 @@ impl EventFilter {
     }
 
     fn is_relevant(&mut self, path: &Path) -> bool {
-        if path == self.git_head {
+        if path
+            .strip_prefix(&self.git_private)
+            .is_ok_and(|rel| rel == Path::new("HEAD") || rel == Path::new("config.worktree"))
+        {
             return true;
         }
         if let Ok(rel) = path.strip_prefix(&self.git_common) {
@@ -352,7 +367,12 @@ mod tests {
 
         let common = root.with_file_name("primary").join(".git");
         filter.git_common = common.clone();
-        filter.git_head = common.join("worktrees/agent/HEAD");
+        // A non-colocated workspace shares refs, but not the primary HEAD.
+        assert!(!filter.is_relevant(&common.join("HEAD")));
+        assert!(!filter.is_relevant(&common.join("config.worktree")));
+        filter.git_private = common.join("worktrees/agent");
+        assert!(filter.is_relevant(&common.join("worktrees/agent/config.worktree")));
+        assert!(!filter.is_relevant(&common.join("worktrees/other/config.worktree")));
         assert!(filter.is_relevant(&common.join("refs/heads/main")));
         assert!(filter.is_relevant(&common.join("packed-refs")));
         assert!(filter.is_relevant(&common.join("worktrees/agent/HEAD")));
@@ -460,14 +480,14 @@ mod tests {
         std::fs::create_dir_all(root.join("ignored")).unwrap();
 
         let git = tempfile::tempdir().unwrap();
-        let private = git.path().join("worktrees/linked");
-        std::fs::create_dir_all(&private).unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let private = external.path();
         std::fs::create_dir_all(git.path().join("refs/heads")).unwrap();
         let (tx, rx) = mpsc::channel();
         let _watcher = RepoWatcher::start(
             root,
             &root.join(".jj/repo"),
-            Some((&private, git.path())),
+            Some((Some(private), git.path())),
             GitIgnoreFile::empty(),
             Box::new(move |ops_only| {
                 tx.send(ops_only).ok();
@@ -497,6 +517,7 @@ mod tests {
         );
         for path in [
             private.join("HEAD"),
+            private.join("config.worktree"),
             git.path().join("refs/heads/main"),
             git.path().join("config"),
         ] {
