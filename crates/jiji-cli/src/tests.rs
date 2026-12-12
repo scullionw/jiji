@@ -260,10 +260,14 @@ fn repository_detection_accepts_nested_files_and_paths_with_spaces() {
 #[test]
 fn only_one_cli_writer_can_own_a_repository_and_drop_releases_it() {
     let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("sibling");
+    std::fs::create_dir_all(dir.path().join(".jj/repo")).unwrap();
+    std::fs::create_dir_all(other.join(".jj")).unwrap();
+    std::fs::write(other.join(".jj/repo"), "../../.jj/repo").unwrap();
     let lock = MutationLock::acquire(dir.path()).unwrap();
-    assert!(MutationLock::acquire(dir.path()).is_err());
+    assert!(matches!(MutationLock::acquire(&other), Err(e) if e.code == "cli_busy"));
     drop(lock);
-    assert!(MutationLock::acquire(dir.path()).is_ok());
+    assert!(MutationLock::acquire(&other).is_ok());
 }
 
 #[test]

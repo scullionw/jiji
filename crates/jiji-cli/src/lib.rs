@@ -1008,8 +1008,7 @@ fn open_app(path: &Path, out: &mut Output) -> Result<i32> {
 struct MutationLock(File);
 impl MutationLock {
     fn acquire(repo: &Path) -> Result<Self> {
-        let path = repo.join(".jj/jiji/cli.lock");
-        Self::file(&path)
+        Self::file(&jiji_core::settings::repository_path(repo)?.join("jiji/cli.lock"))
     }
     fn file(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

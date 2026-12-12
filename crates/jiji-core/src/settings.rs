@@ -114,6 +114,14 @@ fn config_err(err: impl std::fmt::Display) -> BackendError {
     BackendError::ConfigInvalid(err.to_string())
 }
 
+/// Sibling workspaces point their `.jj/repo` file at the shared repository.
+pub fn repository_path(workspace_root: &Path) -> Result<PathBuf, BackendError> {
+    DefaultWorkspaceLoaderFactory
+        .create(workspace_root)
+        .map(|loader| loader.repo_path().to_owned())
+        .map_err(|err| BackendError::OpenFailed(err.to_string()))
+}
+
 /// Builds `UserSettings` for the workspace at `workspace_root`, layering
 /// like the CLI: jj-lib defaults → Jiji's default aliases → environment base
 /// (operation user/host) → user config → repo config → workspace config.
@@ -129,12 +137,10 @@ pub(crate) fn load_settings(
     let workspace_root = workspace_root
         .canonicalize()
         .unwrap_or_else(|_| workspace_root.to_owned());
-    let loader = DefaultWorkspaceLoaderFactory
-        .create(&workspace_root)
-        .map_err(|err| BackendError::OpenFailed(err.to_string()))?;
+    let repo = repository_path(&workspace_root)?;
     let scope_roots = scoped_config_roots(user_config);
     if let Some(path) = scoped_config_path(
-        loader.repo_path(),
+        &repo,
         "config-id",
         "config.toml",
         "repos",
@@ -154,11 +160,7 @@ pub(crate) fn load_settings(
             .map_err(config_err)?;
     }
 
-    resolved_settings(
-        &config,
-        Some(loader.repo_path()),
-        Some(loader.workspace_root()),
-    )
+    resolved_settings(&config, Some(&repo), Some(&workspace_root))
 }
 
 /// Settings for creating a repo that does not exist yet: defaults and user
