@@ -28,8 +28,9 @@ the CLI current. The standalone Cargo installation updates independently.
 Both can be installed at once. The shell runs the one whose folder comes
 first on `PATH`; `which -a jiji` lists them in that order. The Cargo one does
 not update with the app, so an old one there keeps running ahead of a newer
-app. With its launcher installed, the app looks for another `jiji` (in
-Cargo's `bin`, `~/.local/bin`, `~/bin` and its own `PATH`) and asks it for
+app. With its launcher installed, the app looks for another `jiji` in
+Cargo's `bin`, `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`
+and its own `PATH`. It asks the other installation for
 `--version`, nothing else. If one answers with another version, or does not
 answer, the app says where it is: once after installing the launcher, and
 under "Command line" in Settings. It cannot tell which of the two your shell
@@ -156,6 +157,16 @@ managed descriptions, and stack comments. `submit` is an alias. New PRs
 open ready for review; `--draft` opens them as drafts instead, so GitHub
 requests no reviews (code owners included) until they are marked ready.
 Existing PRs keep their state either way.
+
+For GitHub stacks the fetch URL and the single push URL must name the
+same repository. You can fetch over HTTPS and push over SSH. Jiji checks
+the URLs after Git's rewrites and recognizes simple `Host` / `HostName`
+aliases in `~/.ssh/config`. It doesn't run SSH to evaluate `Match` rules.
+You can still inspect a stack with `status` if the push URL needs fixing.
+
+Before pushing, Jiji checks the outgoing commits against the
+`git.private-commits` revset in your jj config. A private ancestor
+blocks the push even when the tip is public.
 
 GitHub closes a PR as merged the moment its branch is inside its base
 branch, whatever that base is, and a merged PR cannot be reopened. Two
@@ -1093,10 +1104,11 @@ fork PRs work too. Existing local bookmark names are refused. CI reruns target
 failed GitHub Actions jobs on the PR's current head; refusals return a nonzero
 exit code. Both operations support `--dry-run`.
 
-Authentication uses the app's existing resolution chain: system keychain,
-environment token (`GITHUB_TOKEN` / `GH_TOKEN`), then the `gh` CLI. Tokens are accepted on stdin for login and
-are never printed. Logout removes only Jiji's keychain entry; environment and
-`gh` credentials remain managed by their respective tools.
+Jiji checks the system keychain first. For github.com it then tries
+`GITHUB_TOKEN` and `GH_TOKEN`, even if `GH_HOST` names another host.
+Finally it asks `gh` for credentials for the repository's host. Login reads
+the token from stdin and never prints it. Logout removes only Jiji's
+keychain entry.
 
 ## JSON and exit codes
 
