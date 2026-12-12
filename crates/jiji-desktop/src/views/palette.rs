@@ -195,6 +195,7 @@ impl Palette {
             match action {
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
+                PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),
                 PaletteAction::NewTab => model.new_tab(cx),
                 PaletteAction::CloseTab => model.close_active_tab(cx),
                 PaletteAction::ReopenTab => model.reopen_closed_tab(cx),

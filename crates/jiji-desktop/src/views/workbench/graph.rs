@@ -1310,9 +1310,8 @@ impl WorkbenchView {
         let bookmarks = row_bookmarks(style.snapshot, row);
         // Other workspaces whose working copy this is; the open one's is
         // the `@` node itself.
-        let workspaces: Vec<&str> = (style.snapshot.workspaces.iter())
+        let workspaces: Vec<_> = (style.snapshot.workspaces.iter())
             .filter(|w| !w.is_current && w.working_copy_node.as_deref() == Some(&node.id))
-            .map(|w| w.name.as_str())
             .collect();
         let mut labels = RowLabels::new(
             style.label_room(node, title, gutter_w),
@@ -1328,12 +1327,36 @@ impl WorkbenchView {
             );
         }
         // Whose working copy this is comes first, as jj names it: `review@`.
-        for name in workspaces {
-            let shown = format!("{name}@");
+        for ws in workspaces {
+            let shown = format!("{}@", ws.name);
             let natural = mono_width(&shown).min(REF_MAX) + LABEL_PAD;
-            if let Some(granted) = labels.grant(natural, REF_MIN + LABEL_PAD, &shown) {
-                let label = ref_label(None, shown, cx);
-                labels.add(label.when(granted < natural, |label| label.max_w(px(granted))));
+            let Some(granted) = labels.grant(natural, REF_MIN + LABEL_PAD, &shown) else {
+                continue;
+            };
+            let label = ref_label(None, shown.clone(), cx)
+                .when(granted < natural || mono_width(&shown) > REF_MAX, |el| {
+                    el.max_w(px(granted))
+                });
+            if let Some(path) = ws.path.clone() {
+                let selector = format!("workspace-{}", ws.name);
+                labels.add(
+                    label
+                        .id(gpui::SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .role(Role::Button)
+                        .aria_label(format!("Open workspace {}", ws.name))
+                        .cursor_pointer()
+                        .hover(|el| el.text_color(t.accent_strong).border_color(t.accent))
+                        .tooltip(tooltip(format!("Open {shown} in a tab — {path}")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.app
+                                .update(cx, |model, cx| model.open_workspace(&path, cx));
+                        })),
+                );
+            } else {
+                labels.add(label);
             }
         }
         for (bx, bookmark) in bookmarks.into_iter().enumerate() {

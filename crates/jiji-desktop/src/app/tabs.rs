@@ -218,6 +218,15 @@ impl AppModel {
         self.activate_tab(self.tabs[next].id, cx);
     }
 
+    /// A removed workspace must never fall back to an enclosing repository.
+    pub fn open_workspace(&mut self, path: &str, cx: &mut Context<Self>) {
+        if std::path::Path::new(path).join(".jj").is_dir() {
+            self.open_repo_at(path.to_owned(), cx);
+        } else {
+            self.set_error(format!("No workspace found at {path}"), cx);
+        }
+    }
+
     /// Open a repo somewhere sensible: the tab that already shows it (or is
     /// already opening it), the active tab while it is free, or a new tab.
     ///

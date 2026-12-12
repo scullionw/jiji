@@ -24,6 +24,7 @@ use crate::ui::IconName;
 pub enum PaletteAction {
     ChooseRepo,
     OpenRecent(String),
+    OpenWorkspace(String),
     NewTab,
     CloseTab,
     ReopenTab,
@@ -816,6 +817,22 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         );
     }
     if let Some(snapshot) = ctx.snapshot {
+        for workspace in snapshot.workspaces.iter().filter(|w| !w.is_current) {
+            if let Some(path) = &workspace.path {
+                items.push(
+                    item(
+                        format!("workspace.{}", workspace.name),
+                        "Workspaces",
+                        format!("Open {}@", workspace.name),
+                        IconName::Workspaces,
+                        PaletteAction::OpenWorkspace(path.clone()),
+                    )
+                    .hint(path.clone())
+                    .keywords("switch workspace folder worktree")
+                    .secondary(true),
+                );
+            }
+        }
         items.push(
             item(
                 "repo.refresh",

@@ -203,9 +203,12 @@ impl WorkspacesView {
                 this.app.update(cx, |model, cx| {
                     let snapshot = model.host.snapshot_for(&repo);
                     let workspaces = snapshot.iter().flat_map(|s| s.workspaces.iter());
-                    let added = workspaces.filter(|w| w.name == added);
-                    let folders = added.filter_map(|w| w.path.as_ref().map(PathBuf::from));
-                    model.open_paths(folders.collect(), cx);
+                    if let Some(folder) = workspaces
+                        .filter(|w| w.name == added)
+                        .find_map(|w| w.path.as_deref())
+                    {
+                        model.open_workspace(folder, cx);
+                    }
                 });
             },
             cx,
@@ -444,13 +447,14 @@ impl WorkspacesView {
                     .opacity(0.)
                     .group_hover(id("group"), |el| el.opacity(1.));
             }
-            let folders: Vec<PathBuf> =
-                folder.iter().filter(|_| !missing).map(Into::into).collect();
-            let open = btn(id("open"), "Open").small().disabled(folders.is_empty());
+            let open = btn(id("open"), "Open")
+                .small()
+                .disabled(missing || folder.is_none());
             let open = open.on_click(cx.listener(move |this, _, _, cx| {
-                let folders = folders.clone();
-                this.app
-                    .update(cx, |model, cx| model.open_paths(folders, cx));
+                if let Some(folder) = &folder {
+                    this.app
+                        .update(cx, |model, cx| model.open_workspace(folder, cx));
+                }
             }));
             let forget = key.clone();
             let ask = cx.listener(move |this, _, window, cx| {
@@ -624,6 +628,30 @@ mod tests {
         cx.run_until_parked();
         create("agent", &mut cx);
         opened_beside(&model, &repo, &cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn graph_and_palette_share_a_sibling_tab(cx: &mut TestAppContext) {
+        let (dir, model, repo, mut cx) = page("workspace-switch", Section::Workbench, cx);
+        std::fs::create_dir_all(format!("{repo}-review/.jj")).unwrap();
+        let badge = cx.debug_bounds("workspace-review").unwrap().center();
+        cx.simulate_click(badge, Modifiers::none());
+        cx.run_until_parked();
+        let review = format!("{repo}-review");
+        assert_eq!(
+            model.read_with(&cx, |m, _| m.repo_path()),
+            Some(review.clone())
+        );
+        model.update(&mut cx, |m, cx| m.open_repo_at(repo, cx));
+        cx.simulate_keystrokes("cmd-k");
+        cx.simulate_input("review@");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        model.read_with(&cx, |m, _| {
+            assert_eq!(m.repo_path(), Some(review));
+            assert_eq!(m.tabs.len(), 2);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
