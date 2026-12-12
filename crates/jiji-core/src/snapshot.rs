@@ -158,9 +158,29 @@ pub struct TakeOverRequest<'a> {
     pub head: Option<&'a str>,
 }
 
+/// One request supplies both the preview and its operation-pinned execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseRequest {
+    /// A linear run, newest first. Only its oldest member may be a merge.
+    pub sources: Vec<String>,
+    pub destinations: Vec<String>,
+    pub with_descendants: bool,
+}
+
+impl RebaseRequest {
+    pub fn single(source: &str, destinations: &[String], with_descendants: bool) -> Self {
+        Self {
+            sources: vec![source.to_owned()],
+            destinations: destinations.to_vec(),
+            with_descendants,
+        }
+    }
+}
+
 /// Changes affected by the rebase, including those outside the visible graph.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RebasePreview {
+    /// Descendants outside the selected run.
     pub descendants: usize,
     pub includes_working_copy: bool,
 }

@@ -94,7 +94,7 @@ pub enum MockMutation {
     Split { id: String, selection: Vec<SplitSelection>, description: String },
     SquashInto { id: String, selection: Vec<SplitSelection>, destination: String },
     /// Onto `destinations`, the new parents in order.
-    Rebase { id: String, destinations: Vec<String>, with_descendants: bool },
+    Rebase(RebaseRequest),
     CreateBookmark { name: String, target: String },
     MoveBookmark { name: String, target: String },
     RenameBookmark { old: String, new: String },
@@ -489,11 +489,17 @@ pub fn mutation_outcome(
             };
             Ok(recorded(format!("Moved {moved} from {id} into {destination}"), id))
         }
-        MockMutation::Rebase {
-            id,
-            destinations,
-            with_descendants,
-        } => {
+        MockMutation::Rebase(RebaseRequest { sources, destinations, with_descendants }) => {
+            let Some(id) = sources.last() else {
+                return refused("No changes selected.".into());
+            };
+            for pair in sources.windows(2) {
+                let source = find(&pair[0])?;
+                require_mutable(source)?;
+                if source.parents.as_slice() != std::slice::from_ref(&pair[1]) {
+                    return refused("Select one contiguous stack.".into());
+                }
+            }
             let node = find(id)?;
             require_mutable(node)?;
             if destinations.is_empty() {
@@ -508,7 +514,7 @@ pub fn mutation_outcome(
                         "{destination} is named twice; a merge takes each parent once"
                     )));
                 }
-                if id == destination {
+                if sources.contains(destination) {
                     return Err(BackendError::MutationFailed(format!(
                         "cannot rebase {id} onto itself"
                     )));
@@ -521,7 +527,7 @@ pub fn mutation_outcome(
             }
             let onto = crate::jj::name_list(destinations);
             let already_in_place = node.parents == *destinations;
-            let descendants = mock_descendant_count(snapshot, id);
+            let descendants = mock_descendant_count(snapshot, id).saturating_sub(sources.len() - 1);
             if already_in_place && (*with_descendants || descendants == 0) {
                 return Ok(MutationOutcome {
                     operation_id: None,
@@ -538,6 +544,8 @@ pub fn mutation_outcome(
                         if descendants == 1 { "" } else { "s" }
                     )
                 }
+            } else if sources.len() > 1 {
+                format!("Moved {} changes onto {onto}", sources.len())
             } else if already_in_place {
                 format!(
                     "Moved {descendants} descendant{} of {id} onto {onto}",
@@ -1415,11 +1423,12 @@ pub fn apply_mutation(
                 effects,
             );
         }
-        MockMutation::Rebase {
-            id,
+        MockMutation::Rebase(RebaseRequest {
+            sources,
             destinations,
             with_descendants,
-        } => {
+        }) => {
+            let Some(id) = sources.last() else { return };
             // A rebase rewrites commits in place at change granularity:
             // bookmarks and the working copy follow the same change ids, so
             // the operation reports no effects — matching the real backend.
@@ -1428,7 +1437,15 @@ pub fn apply_mutation(
                 None => return,
             };
             if !with_descendants {
-                reparent_children(snapshot, id, &old_parents);
+                for node in snapshot
+                    .nodes
+                    .iter_mut()
+                    .filter(|n| !sources.contains(&n.id))
+                {
+                    for source in sources {
+                        replace_parent(node, source, &old_parents);
+                    }
+                }
             }
             let commit = {
                 let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else {
@@ -2164,13 +2181,13 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
         MockMutation::SquashInto { destination, .. } => {
             format!("squash commits into {}", commit_of(destination))
         }
-        MockMutation::Rebase {
-            id,
+        MockMutation::Rebase(RebaseRequest {
+            sources,
             with_descendants,
             ..
-        } => format!(
+        }) => format!(
             "rebase commit {}{}",
-            commit_of(id),
+            sources.last().map_or_else(String::new, |id| commit_of(id)),
             if *with_descendants { " and descendants" } else { "" }
         ),
         MockMutation::CreateBookmark { name, target } => {
@@ -2437,14 +2454,19 @@ fn remove_node(snapshot: &mut RepoSnapshot, id: &str) -> Option<GraphNode> {
 /// Children of a removed node adopt its parents in place.
 fn reparent_children(snapshot: &mut RepoSnapshot, removed: &str, new_parents: &[String]) {
     for node in &mut snapshot.nodes {
-        if let Some(position) = node.parents.iter().position(|p| p == removed) {
-            node.parents.remove(position);
-            for parent in new_parents.iter().rev() {
-                if !node.parents.contains(parent) {
-                    node.parents.insert(position, parent.clone());
-                }
+        replace_parent(node, removed, new_parents);
+    }
+}
+
+fn replace_parent(node: &mut GraphNode, removed: &str, new_parents: &[String]) {
+    if let Some(position) = node.parents.iter().position(|p| p == removed) {
+        node.parents.remove(position);
+        for parent in new_parents.iter().rev() {
+            if !node.parents.contains(parent) {
+                node.parents.insert(position, parent.clone());
             }
         }
+        node.parent_count = node.parents.len() as u32;
     }
 }
 

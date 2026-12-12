@@ -30,7 +30,9 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   `[` and `]` jump between files. Hold Option to jump between hunks.
 - **Rewrite directly.** Describe, new, edit, squash, split down to single
   lines, absorb, abandon, revert, and drag a change onto a new parent to
-  rebase it. Merge trunk or other branches in with a change that has
+  rebase it. Shift-click along a stack to review several changes together.
+  Press `R` to move the selection, `S` to combine it into the oldest change,
+  or `A` to abandon it. Merge trunk or other branches in with a change that has
   several parents (`jj new A B`), which rewrites nothing. Each action is
   one jj operation: undo it from the status bar, or restore any point in
   the operation log.

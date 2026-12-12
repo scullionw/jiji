@@ -1064,29 +1064,13 @@ impl RepoBackend for JjBackend {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         check_operation(&repo, operation_id, "squash")?;
-        let mut commits = Vec::with_capacity(sources.len());
-        let mut expected = None;
-        for id in sources {
-            let commit = resolve_change_commit_for_mutation(&repo, id)?;
-            if expected
-                .as_ref()
-                .is_some_and(|parent| parent != commit.id())
-            {
-                return Err(BackendError::MutationFailed(
-                    "Select one contiguous stack to squash.".into(),
-                ));
-            }
-            let [parent_id] = commit.parent_ids() else {
-                return Err(BackendError::MutationFailed(format!(
-                    "{id} needs exactly one parent to squash"
-                )));
-            };
-            expected = Some(parent_id.clone());
-            commits.push(commit);
-        }
-        let parent_id =
-            expected.ok_or_else(|| BackendError::MutationFailed("No changes to squash.".into()))?;
-        let parent = repo.store().get_commit(&parent_id).map_err(snapshot_err)?;
+        let commits = rebase::chain(&repo, sources)?;
+        let [parent_id] = commits[commits.len() - 1].parent_ids() else {
+            return Err(BackendError::MutationFailed(
+                "Squash needs a single parent.".into(),
+            ));
+        };
+        let parent = repo.store().get_commit(parent_id).map_err(snapshot_err)?;
         let parent_display = display_id(repo.as_ref(), &parent);
         // Immutability includes ancestors, so a mutable destination proves
         // every descendant in the verified chain is mutable too.
@@ -1707,15 +1691,6 @@ impl RepoBackend for JjBackend {
         })
     }
 
-    fn rebase_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-        destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], true)
-    }
-
     fn rebase_onto_trunk(
         &self,
         path: &Path,
@@ -1902,22 +1877,11 @@ impl RepoBackend for JjBackend {
         branches_resting_on(repo.as_ref(), &known)
     }
 
-    fn move_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-        destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
-    }
-
     fn preview_rebase(
         &self,
         path: &Path,
         operation_id: &str,
-        change_id: &str,
-        destinations: &[String],
-        with_descendants: bool,
+        request: &RebaseRequest,
     ) -> Result<Option<RebasePreview>, BackendError> {
         let (workspace, repo) = self.load_repo_at_head(path)?;
         if short_operation_id(repo.op_id()) != operation_id {
@@ -1925,40 +1889,40 @@ impl RepoBackend for JjBackend {
                 "The repository changed. Refresh to check this rebase.".into(),
             ));
         }
-        let (source, _) =
-            rebase::inputs(&workspace, &repo, change_id, destinations, with_descendants)?;
-        rebase::preview(&workspace, &repo, source).map(Some)
+        let inputs = rebase::inputs(&workspace, &repo, request)?;
+        rebase::preview(&workspace, &repo, inputs).map(Some)
     }
 
     fn rebase_at_operation(
         &self,
         path: &Path,
-        change_id: &str,
-        destination_ids: &[String],
-        with_descendants: bool,
+        request: &RebaseRequest,
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         check_operation(&repo, operation_id, "rebase")?;
-        let (commit, destinations) = rebase::inputs(
-            &workspace,
-            &repo,
-            change_id,
-            destination_ids,
-            with_descendants,
-        )?;
-        let onto = name_list(destination_ids);
-
-        let (target, op_description) = match with_descendants {
-            true => (
+        let rebase::Inputs {
+            root: commit,
+            selected,
+            destinations,
+        } = rebase::inputs(&workspace, &repo, request)?;
+        let change_id = &request.sources[selected.len() - 1];
+        let onto = name_list(&request.destinations);
+        let with_descendants = request.with_descendants;
+        let count = selected.len();
+        let (target, op_description) = if with_descendants {
+            (
                 MoveCommitsTarget::Roots(vec![commit.id().clone()]),
                 format!("rebase commit {} and descendants", commit.id().hex()),
-            ),
-            false => (
-                MoveCommitsTarget::Commits(vec![commit.id().clone()]),
-                format!("rebase commit {}", commit.id().hex()),
-            ),
+            )
+        } else {
+            let description = if count == 1 {
+                format!("rebase commit {}", commit.id().hex())
+            } else {
+                format!("rebase {count} commits")
+            };
+            (MoveCommitsTarget::Commits(selected), description)
         };
         let mut tx = repo.start_transaction();
         let stats = pollster::block_on(move_commits(
@@ -2016,6 +1980,7 @@ impl RepoBackend for JjBackend {
                     if n == 1 { "" } else { "s" }
                 )
             }
+            false if count > 1 => format!("Moved {count} changes onto {onto}"),
             false => format!("Moved {change_id} onto {onto}"),
         };
         Ok(MutationOutcome {
@@ -11951,7 +11916,11 @@ mod tests {
         let op = &before.operations[0].id;
         let check = |from: &str, onto: &str, stack| {
             backend
-                .preview_rebase(root, op, from, &[onto.into()], stack)
+                .preview_rebase(
+                    root,
+                    op,
+                    &RebaseRequest::single(from, &[onto.into()], stack),
+                )
                 .unwrap()
                 .unwrap()
         };
@@ -11967,7 +11936,11 @@ mod tests {
         );
         std::fs::write(root.join("saved"), "after the preview").unwrap();
         assert!(backend
-            .rebase_at_operation(root, &theirs, std::slice::from_ref(&ours), true, Some(op))
+            .rebase_at_operation(
+                root,
+                &RebaseRequest::single(&theirs, std::slice::from_ref(&ours), true),
+                Some(op)
+            )
             .unwrap_err()
             .to_string()
             .contains("check the rebase again"));
@@ -11977,7 +11950,7 @@ mod tests {
         );
         backend.rebase_change(root, &theirs, &ours).unwrap();
         assert!(backend
-            .preview_rebase(root, op, &theirs, &[ours], true)
+            .preview_rebase(root, op, &RebaseRequest::single(&theirs, &[ours], true))
             .is_err());
         assert_eq!(
             backend
@@ -11989,6 +11962,50 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn rebase_range_keeps_its_order_and_leaves_unselected_children_on_the_old_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        build_test_repo(path);
+        let backend = test_backend();
+        let before = backend.open(path).unwrap();
+        let lower = node_by_description(&before, "feat: first change")
+            .id
+            .clone();
+        let dest = node_by_description(&before, "wip: side experiment")
+            .id
+            .clone();
+        let old = before.trunk_target.unwrap();
+        let upper = before.working_copy;
+        backend.describe(path, &upper, "upper").unwrap();
+        let child = backend
+            .new_change(path, &upper)
+            .unwrap()
+            .target_change
+            .unwrap();
+        let before = backend.open(path).unwrap();
+        let op = &before.operations[0].id;
+        let mut plan = RebaseRequest {
+            sources: vec![upper.clone(), lower.clone()],
+            destinations: vec![upper.clone()],
+            with_descendants: false,
+        };
+        assert!(backend.rebase_at_operation(path, &plan, Some(op)).is_err());
+        plan.destinations = vec![dest.clone()];
+        let preview = backend.preview_rebase(path, op, &plan).unwrap().unwrap();
+        assert_eq!(preview.descendants, 1);
+        assert!(preview.includes_working_copy);
+        backend.rebase_at_operation(path, &plan, Some(op)).unwrap();
+        let after = backend.open(path).unwrap();
+        assert_eq!(after.operations.len(), before.operations.len() + 1);
+        let parent = |id: &str| after.nodes.iter().find(|n| n.id == id).unwrap().parents[0].clone();
+        assert_eq!(parent(&lower), dest);
+        assert_eq!(parent(&upper), lower);
+        assert_eq!(parent(&child), old);
+        backend.undo(path).unwrap();
+        assert_eq!(backend.open(path).unwrap().nodes, before.nodes);
     }
 
     #[test]
@@ -12208,9 +12225,7 @@ mod tests {
             .preview_rebase(
                 dir.path(),
                 &op,
-                &side_id,
-                std::slice::from_ref(&trunk_id),
-                true,
+                &RebaseRequest::single(&side_id, std::slice::from_ref(&trunk_id), true),
             )
             .unwrap()
             .unwrap();

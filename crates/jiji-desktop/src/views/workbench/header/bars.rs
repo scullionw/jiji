@@ -51,6 +51,8 @@ impl WorkbenchView {
         let span = format!("{} → {}", short_id(root, 8), short_id(&ids[0], 8));
         let from =
             crate::logic::inspect::range_compare_from(&self.snapshot, ids).unwrap_or_default();
+        let enabled = self.range_enabled();
+        let linear = enabled && self.linear_range();
         h_flex()
             .min_h(px(TOOLBAR_H))
             .flex_wrap()
@@ -65,7 +67,7 @@ impl WorkbenchView {
                     .child(format!("{} changes", ids.len()))
                     .tooltip(tooltip(format!("Combined diff of {span} against {from}"))),
             )
-            .when(self.diff_width > 630., |bar| {
+            .when(self.diff_width > 695., |bar| {
                 bar.child(
                     div()
                         .font_family(t.mono.clone())
@@ -75,9 +77,18 @@ impl WorkbenchView {
             })
             .child(div().flex_1())
             .child(
+                btn("range-rebase", "Rebase")
+                    .small()
+                    .disabled(!linear)
+                    .tooltip("Move the selected changes together (R)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_tray(Tray::Rebase, window, cx)
+                    })),
+            )
+            .child(
                 btn("range-squash", "Squash")
                     .small()
-                    .disabled(!self.range_enabled() || !self.linear_range())
+                    .disabled(!linear)
                     .tooltip("Combine a linear selection into its oldest change (S)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_tray(Tray::Confirm(Confirm::Squash), window, cx)
@@ -87,7 +98,7 @@ impl WorkbenchView {
                 btn("range-abandon", "Abandon")
                     .small()
                     .danger()
-                    .disabled(!self.range_enabled())
+                    .disabled(!enabled)
                     .tooltip("Review abandoning the selected changes (A)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx)

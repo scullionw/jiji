@@ -3,7 +3,9 @@
 //! and bookmark create and manage.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Window};
-use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RebasePreview, RepoSnapshot};
+use jiji_core::snapshot::{
+    BookmarkState, GraphNode, NodeKind, RebasePreview, RebaseRequest, RepoSnapshot,
+};
 
 use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
@@ -24,7 +26,7 @@ use crate::ui::{
 use crate::views::workbench::WorkbenchView;
 
 pub(super) struct RebaseCheck {
-    key: (String, String, Vec<String>, bool),
+    key: (String, RebaseRequest),
     answer: Option<Result<Option<RebasePreview>, String>>,
     _task: gpui::Task<()>,
 }
@@ -661,17 +663,12 @@ impl WorkbenchView {
 
     /// Only check a settled choice. Replacing or closing the plan drops
     /// the task, so scrubbing the list cannot publish an old answer.
-    fn check_rebase(&mut self, node: &GraphNode, destinations: &[String], cx: &mut Context<Self>) {
+    fn check_rebase(&mut self, destinations: &[String], cx: &mut Context<Self>) {
         if destinations.is_empty() {
             self.header.rebase_check = None;
             return;
         }
-        let key = (
-            self.op_id(),
-            node.id.clone(),
-            destinations.to_vec(),
-            !self.header.rebase_alone,
-        );
+        let key = (self.op_id(), self.header.rebase_request(destinations));
         if self
             .header
             .rebase_check
@@ -680,7 +677,7 @@ impl WorkbenchView {
         {
             return;
         }
-        let (op, source, dests, stack) = key.clone();
+        let (op, request) = key.clone();
         let repo = self.snapshot.repo_path.clone();
         let host = self.app.read(cx).host.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -690,7 +687,7 @@ impl WorkbenchView {
             let answer = cx
                 .background_spawn(async move {
                     host.backend()
-                        .preview_rebase(std::path::Path::new(&repo), &op, &source, &dests, stack)
+                        .preview_rebase(std::path::Path::new(&repo), &op, &request)
                         .map_err(|err| err.to_string())
                 })
                 .await;
@@ -718,16 +715,19 @@ impl WorkbenchView {
         let acting = self.header.acting;
         let alone = self.header.rebase_alone;
         let chosen = self.chosen_dests(cx);
-        let unchanged = rebase_changes_nothing(snapshot, node, &chosen, !alone);
+        let selected = self.header.selection().len();
+        let ranged = selected > 1;
+        let unchanged = rebase_changes_nothing(snapshot, node, &chosen, !alone, &self.header.range);
         let active = if unchanged { &[][..] } else { &chosen[..] };
-        self.check_rebase(node, active, cx);
+        self.check_rebase(active, cx);
         let dests: Vec<_> = active
             .iter()
             .filter_map(|id| find_node(snapshot, id))
             .collect();
         let check = self.header.rebase_check.as_ref();
         let verified = check.and_then(|c| c.answer.as_ref()?.as_ref().ok()?.as_ref());
-        let descendants = descendants_of(snapshot, &node.id);
+        let mut descendants = descendants_of(snapshot, &node.id);
+        descendants.retain(|d| !self.header.range.contains(&d.id));
         let count = verified.map_or(descendants.len(), |r| r.descendants);
         let wc_above = verified.map_or_else(
             || descendants.iter().any(|d| d.id == snapshot.working_copy),
@@ -746,7 +746,7 @@ impl WorkbenchView {
                     } else {
                         format!("With {}", counted(count, "descendant"))
                     }),
-                    Segment::text(true, "Only this change"),
+                    Segment::text(true, if ranged { "Only selected" } else { "Only this change" }),
                 ],
                 &alone,
                 cx,
@@ -800,7 +800,12 @@ impl WorkbenchView {
                     if alone { " onto the old parents" } else { "" }
                 )
             };
-            items.push((format!("Move this change onto {onto}.{impact}"), false));
+            let what = if ranged {
+                "the selection"
+            } else {
+                "this change"
+            };
+            items.push((format!("Move {what} onto {onto}.{impact}"), false));
             if node.parents.len() > 1 && dests.len() == 1 {
                 items.push((
                     format!(
@@ -810,7 +815,7 @@ impl WorkbenchView {
                     false,
                 ));
             }
-            if node.id == snapshot.working_copy {
+            if self.header.selection().contains(&snapshot.working_copy) {
                 items.push(("The working copy moves with it.".into(), false));
             } else if wc_above && !alone {
                 items.push(("The working copy follows the rebase.".into(), false));
@@ -853,10 +858,23 @@ impl WorkbenchView {
             .on_click(cx.listener(|this, _, window, cx| this.submit_rebase(window, cx)))
             .into_any_element(),
         ];
+        let title = if ranged {
+            format!("Rebase **{selected} changes**")
+        } else {
+            format!("Rebase **{}**", short_id(&node.id, 4))
+        };
         let mut tray = self
-            .tray(false, "Rebase this change", cx)
+            .tray(
+                false,
+                if ranged {
+                    "Rebase selected changes"
+                } else {
+                    "Rebase this change"
+                },
+                cx,
+            )
             .child(self.tray_title(
-                &format!("Rebase **{}**", short_id(&node.id, 4)),
+                &title,
                 format!("\u{201c}{}\u{201d}", title_or_none(&node.description)),
                 cx,
             ))
@@ -885,7 +903,7 @@ impl WorkbenchView {
             } else if unchanged {
                 "Already there, nothing to rebase — Space or ⌘-click adds a destination"
             } else {
-                "Pick the destination this change moves onto — ↑↓ or click; Space or ⌘-click for several"
+                "Pick a destination with ↑↓ or a click. Space or ⌘-click adds another."
             }
             .into(),
             buttons,

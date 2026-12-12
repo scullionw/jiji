@@ -1071,6 +1071,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn range_rebase_defaults_to_the_selection_and_excludes_it_from_destinations(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, model, window) = mock_workbench("range-rebase", cx);
+        let view = workbench(window, cx);
+        model.update(cx, |m, cx| {
+            m.select_node(Some("lwnouzpy".into()), cx);
+            m.extend_selection("mvkortsq".into(), cx);
+        });
+        cx.run_until_parked();
+        let graph = view.read_with(cx, |v, _| v.graph_focus.clone());
+        window
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
+            .unwrap();
+        crate::testing::press(window.into(), "r", cx);
+        let moving = view.read_with(cx, |v, _| v.rewrite_preview().unwrap().0);
+        assert_eq!(
+            moving,
+            ["lwnouzpy".to_owned(), "mvkortsq".to_owned()]
+                .into_iter()
+                .collect()
+        );
+        view.update(cx, |v, cx| {
+            v.header.dest = Some("lwnouzpy".into());
+            v.drop_gone_picks();
+            assert!(v.header.dest.is_none());
+            v.header.dest = Some("swkmlnxu".into());
+            cx.notify();
+        });
+        crate::testing::press(window.into(), "cmd-enter", cx);
+        model.read_with(cx, |m, _| {
+            let parents = |id: &str| {
+                &m.snapshot()
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .unwrap()
+                    .parents
+            };
+            assert_eq!(parents("lwnouzpy"), &["mvkortsq"]);
+            assert_eq!(parents("mvkortsq"), &["swkmlnxu"]);
+            assert_eq!(parents("ktpqsmxw"), &["nzpwlxvr"]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn range_actions_confirm_and_undo_as_one_operation(cx: &mut TestAppContext) {
         use super::header::{Confirm, Tray};
         for (key, confirm, left) in [("a", Confirm::Abandon, 0), ("s", Confirm::Squash, 1)] {

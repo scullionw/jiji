@@ -19,7 +19,9 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, ScrollHandle, Task,
     UniformListScrollHandle, Window,
 };
-use jiji_core::snapshot::{ChangeDiff, GraphNode, MutationOutcome, NodeKind, RepoSnapshot};
+use jiji_core::snapshot::{
+    ChangeDiff, GraphNode, MutationOutcome, NodeKind, RebaseRequest, RepoSnapshot,
+};
 
 use super::WorkbenchView;
 use crate::app::UiIntent;
@@ -115,6 +117,14 @@ impl HeaderState {
             self.node.as_slice()
         } else {
             &self.range
+        }
+    }
+
+    fn rebase_request(&self, destinations: &[String]) -> RebaseRequest {
+        RebaseRequest {
+            sources: self.selection().to_vec(),
+            destinations: destinations.to_vec(),
+            with_descendants: !self.rebase_alone,
         }
     }
 
@@ -389,6 +399,7 @@ impl WorkbenchView {
                 // its parents marked, when all of them are in the list:
                 // the rebase is then whatever the user changes in them.
                 self.header.multi = true;
+                self.header.rebase_alone = !self.header.range.is_empty();
                 if let Some(node) = self.header_node().filter(|node| {
                     node.parents.len() > 1 && node.parent_count as usize == node.parents.len()
                 }) {
@@ -558,7 +569,11 @@ impl WorkbenchView {
             return Vec::new();
         };
         match self.header.tray {
-            Tray::Rebase => rebase_destinations(&self.snapshot, id, !self.header.rebase_alone),
+            Tray::Rebase => {
+                let mut list = rebase_destinations(&self.snapshot, id, !self.header.rebase_alone);
+                list.retain(|n| !self.header.range.contains(&n.id));
+                list
+            }
             Tray::Merge => match &self.header.merge.first {
                 Some(first) => merge_candidates(&self.snapshot, first),
                 None => Vec::new(),
@@ -734,6 +749,7 @@ impl WorkbenchView {
         let tray = match key {
             "a" => Tray::Confirm(Confirm::Abandon),
             "s" if self.linear_range() => Tray::Confirm(Confirm::Squash),
+            "r" if self.linear_range() => Tray::Rebase,
             _ => return,
         };
         self.toggle_tray(tray, window, cx);
@@ -753,14 +769,21 @@ impl WorkbenchView {
         let dests = self.chosen_dests(cx);
         let with_descendants = !self.header.rebase_alone;
         let unchanged = self.header_node().is_none_or(|node| {
-            rebase_changes_nothing(&self.snapshot, node, &dests, with_descendants)
+            rebase_changes_nothing(
+                &self.snapshot,
+                node,
+                &dests,
+                with_descendants,
+                &self.header.range,
+            )
         });
         if dests.is_empty() || unchanged {
             return;
         }
         let op = self.op_id();
-        self.mutate_node(window, cx, move |backend, path, id| {
-            backend.rebase_at_operation(path, id, &dests, with_descendants, Some(&op))
+        let request = self.header.rebase_request(&dests);
+        self.mutate_node(window, cx, move |backend, path, _| {
+            backend.rebase_at_operation(path, &request, Some(&op))
         });
     }
 
@@ -930,7 +953,7 @@ impl WorkbenchView {
         match &header.tray {
             Tray::Rebase => {
                 let moving = if header.rebase_alone {
-                    vec![node.id.clone()]
+                    header.selection().to_vec()
                 } else {
                     with_descendants(&node.id)
                 };

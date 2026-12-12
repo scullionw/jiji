@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::snapshot::{
     ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
-    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RebasePreview, RegionChoice, RepoSnapshot, SnapshotView,
+    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RebasePreview, RebaseRequest, RegionChoice, RepoSnapshot, SnapshotView,
     SplitHunk, SplitSelection, TipCheck,
 };
 
@@ -430,7 +430,9 @@ pub trait RepoBackend: Send + Sync {
         path: &Path,
         change_id: &str,
         destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError>;
+    ) -> Result<MutationOutcome, BackendError> {
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], true)
+    }
 
     /// Move a change and all its descendants off landed history and onto
     /// trunk as `remote` has it: the commit of the branch `trunk` on that
@@ -466,7 +468,9 @@ pub trait RepoBackend: Send + Sync {
         path: &Path,
         change_id: &str,
         destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError>;
+    ) -> Result<MutationOutcome, BackendError> {
+        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
+    }
 
     /// Check the destinations against the selected operation without
     /// snapshotting or moving any references. Static fixtures have no trees.
@@ -474,9 +478,7 @@ pub trait RepoBackend: Send + Sync {
         &self,
         _path: &Path,
         _operation_id: &str,
-        _change_id: &str,
-        _destinations: &[String],
-        _with_descendants: bool,
+        _request: &RebaseRequest,
     ) -> Result<Option<RebasePreview>, BackendError> {
         Ok(None)
     }
@@ -497,16 +499,18 @@ pub trait RepoBackend: Send + Sync {
         destinations: &[String],
         with_descendants: bool,
     ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_at_operation(path, change_id, destinations, with_descendants, None)
+        self.rebase_at_operation(
+            path,
+            &RebaseRequest::single(change_id, destinations, with_descendants),
+            None,
+        )
     }
 
     /// A previewed rebase must still match after snapshotting under the write lock.
     fn rebase_at_operation(
         &self,
         path: &Path,
-        change_id: &str,
-        destinations: &[String],
-        with_descendants: bool,
+        request: &RebaseRequest,
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
@@ -1530,15 +1534,6 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn rebase_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-        destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], true)
-    }
-
     fn rebase_onto_trunk(
         &self,
         path: &Path,
@@ -1564,31 +1559,16 @@ impl RepoBackend for MockBackend {
         self.rebase_change(path, change_id, &destination)
     }
 
-    fn move_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-        destination_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
-    }
-
     fn rebase_at_operation(
         &self,
         path: &Path,
-        change_id: &str,
-        destinations: &[String],
-        with_descendants: bool,
+        request: &RebaseRequest,
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         self.mutate_at(
             path,
             operation_id,
-            crate::mock::MockMutation::Rebase {
-                id: change_id.to_owned(),
-                destinations: destinations.to_vec(),
-                with_descendants,
-            },
+            crate::mock::MockMutation::Rebase(request.clone()),
         )
     }
 

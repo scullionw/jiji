@@ -178,11 +178,15 @@ pub fn rebase_changes_nothing(
     node: &GraphNode,
     destinations: &[String],
     with_descendants: bool,
+    selected: &[String],
 ) -> bool {
     node.parents == destinations
         && node.parent_count as usize == node.parents.len()
         && (with_descendants
-            || (!snapshot.may_hide_descendants() && descendants_of(snapshot, &node.id).is_empty()))
+            || (!snapshot.may_hide_descendants()
+                && descendants_of(snapshot, &node.id)
+                    .iter()
+                    .all(|d| selected.contains(&d.id))))
 }
 
 /// Candidate destinations for moving files out of one change (`jj squash
@@ -644,7 +648,13 @@ mod tests {
         let mut snapshot = stack_and_sibling();
         let nothing = |snapshot: &RepoSnapshot, id, onto: &[&str], descendants| {
             let onto: Vec<String> = onto.iter().map(|d| (*d).to_owned()).collect();
-            rebase_changes_nothing(snapshot, find_node(snapshot, id).unwrap(), &onto, descendants)
+            rebase_changes_nothing(
+                snapshot,
+                find_node(snapshot, id).unwrap(),
+                &onto,
+                descendants,
+                &[],
+            )
         };
         assert!(nothing(&snapshot, "mid", &["base"], true));
         assert!(!nothing(&snapshot, "mid", &["base", "side"], true));
