@@ -227,6 +227,12 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub fn stale(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|s| s.workspaces.iter().any(|w| w.is_current && w.is_stale))
+    }
+
     /// Empty, with nothing on its way in: a repo may open here.
     fn is_free(&self) -> bool {
         self.path.is_none() && self.opening.is_none()
@@ -541,6 +547,7 @@ impl AppModel {
             return;
         }
         let first = tab.snapshot.is_none();
+        let was_stale = tab.stale();
         tab.name = Some(snapshot.repo_name.clone());
         tab.snapshot = Some(snapshot);
         let is_active = tab.id == active_id;
@@ -549,6 +556,10 @@ impl AppModel {
         }
         Self::settle_selection(tab);
         if !is_active {
+            // Staleness is local to this workspace, but its badge is also visible in sibling tabs.
+            if was_stale != tab.stale() {
+                cx.notify();
+            }
             return;
         }
         tab.ui.error = None;

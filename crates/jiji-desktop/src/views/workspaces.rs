@@ -413,6 +413,14 @@ impl WorkspacesView {
             .min_w_0()
             .font_family(t.mono.clone())
             .text_color(t.text1);
+        let stale = workspace.is_stale
+            || folder.as_ref().is_some_and(|path| {
+                self.app
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.path.as_ref() == Some(path) && tab.stale())
+            });
         let name = h_flex()
             .w(px(NAME_W))
             .flex_shrink_0()
@@ -420,7 +428,8 @@ impl WorkspacesView {
             .child(name.child(truncated(key.clone())))
             .when(workspace.is_current, |el| {
                 el.child(tag("this one", t.text3))
-            });
+            })
+            .when(stale, |el| el.child(tag("stale", t.warn)));
 
         let focus_row = FocusRow::new(id("row"), window, cx);
         let confirming = self.forgetting.as_ref() == Some(key);

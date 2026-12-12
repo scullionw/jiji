@@ -274,8 +274,11 @@ impl Shell {
             .map(|tab| (tab.id, tab.name.as_deref(), tab.path.as_deref()))
             .collect();
         let titles = tab_titles(&entries);
-        let names: Vec<Option<String>> = model.tabs.iter().map(|tab| tab.name.clone()).collect();
-        let paths: Vec<Option<String>> = model.tabs.iter().map(|tab| tab.path.clone()).collect();
+        let tabs: Vec<_> = model
+            .tabs
+            .iter()
+            .map(|tab| (tab.name.clone(), tab.path.clone(), tab.stale()))
+            .collect();
 
         let mut strip = h_flex()
             .id("tab-strip")
@@ -285,16 +288,21 @@ impl Shell {
             .max_w_full()
             .gap(px(2.))
             .overflow_x_scroll();
-        for (((id, title), path), name) in titles.into_iter().zip(paths).zip(names) {
+        for ((id, title), (name, path, stale)) in titles.into_iter().zip(tabs) {
             let active = id == active_id;
             let group = SharedString::from(format!("tab-{id}"));
             let app = self.app.clone();
             let close_app = self.app.clone();
             let middle_app = self.app.clone();
-            let name_text = match &title.hint {
+            let mut name_text = match &title.hint {
                 Some(hint) => format!("{} ({hint})", title.label),
                 None => title.label.to_string(),
             };
+            let mut hint = path.unwrap_or_else(|| "New tab".into());
+            if stale {
+                name_text.push_str(", stale workspace");
+                hint.push_str("\nStale workspace — open Workspaces to update it");
+            }
             let label = h_flex()
                 .min_w_0()
                 .max_w(px(200.))
@@ -332,13 +340,16 @@ impl Shell {
                 })
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .when_some(path.clone(), |tab, path| tab.aria_description(path))
-                .tooltip(tooltip(path.unwrap_or_else(|| "New tab".into())))
+                .aria_description(hint.clone())
+                .tooltip(tooltip(hint))
                 .on_click(move |_, _, cx| app.update(cx, |m, cx| m.activate_tab(id, cx)))
                 .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                     middle_app.update(cx, |m, cx| m.close_tab(id, cx));
                 })
-                .children(name.map(|name| {
+                .when(stale, |tab| {
+                    tab.child(icon(IconName::Conflicts, 13., t.warn))
+                })
+                .children(name.filter(|_| !stale).map(|name| {
                     let letter = crate::ui::initials(&name)
                         .chars()
                         .take(1)
