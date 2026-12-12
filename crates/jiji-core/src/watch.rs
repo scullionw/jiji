@@ -2,8 +2,8 @@
 //!
 //! `RepoWatcher` watches one workspace for the three kinds of out-of-band
 //! change a refresh must pick up: working-copy file edits, operations
-//! written by another client (the jj CLI in a terminal), and git refs moved
-//! by plain git in a colocated checkout. Events are classified and
+//! written by another client (the jj CLI in a terminal), and Git ref or
+//! remote changes. Events are classified and
 //! debounced here. Distinguish operation-only bursts so callers can skip
 //! work they already published without losing any file or Git ref edits.
 //!
@@ -208,7 +208,8 @@ impl EventFilter {
             return true;
         }
         if let Ok(rel) = path.strip_prefix(&self.git_common) {
-            return rel == Path::new("packed-refs")
+            return rel == Path::new("config")
+                || rel == Path::new("packed-refs")
                 || (rel.starts_with("refs")
                     // jj writes a GC pin per commit, even for a plain save.
                     && !rel.starts_with("refs/jj/keep")
@@ -339,6 +340,8 @@ mod tests {
         let mut filter = test_filter(&root);
 
         assert!(filter.is_relevant(&root.join(".git/HEAD")));
+        assert!(filter.is_relevant(&root.join(".git/config")));
+        assert!(!filter.is_relevant(&root.join(".git/config.lock")));
         assert!(filter.is_relevant(&root.join(".git/refs/heads/main")));
         assert!(filter.is_relevant(&root.join(".git/packed-refs")));
         assert!(!filter.is_relevant(&root.join(".git/HEAD.lock")));
@@ -492,7 +495,11 @@ mod tests {
             rx.recv_timeout(Duration::from_millis(700)).is_err(),
             "burst coalesces into one callback"
         );
-        for path in [private.join("HEAD"), git.path().join("refs/heads/main")] {
+        for path in [
+            private.join("HEAD"),
+            git.path().join("refs/heads/main"),
+            git.path().join("config"),
+        ] {
             std::fs::write(path, "moved").unwrap();
             assert!(!rx.recv_timeout(Duration::from_secs(5)).expect("linked ref change"));
         }
