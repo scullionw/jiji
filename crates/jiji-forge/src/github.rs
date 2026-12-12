@@ -322,7 +322,8 @@ impl GitHubClient {
         number: u64,
     ) -> Result<Option<ExistingComment>, ForgeError> {
         let path = format!("repos/{owner}/{name}/issues/{number}/comments");
-        find_item(
+        scan_pages(
+            None,
             |page| self.get(&format!("{path}?{page}")),
             |id, comment| {
                 let body = comment["body"].as_str().ok_or_else(|| {
@@ -372,7 +373,7 @@ impl GitHubClient {
 
     /// One PR by number (`GET /repos/{owner}/{name}/pulls/{number}`) —
     /// the review flow's by-number lookup, reaching PRs the batched
-    /// open-PR query cannot see (past the 100 cap, or closed).
+    /// open-PR query cannot see, including closed pull requests.
     pub fn pr_by_number(
         &self,
         owner: &str,
@@ -393,10 +394,8 @@ impl GitHubClient {
         head_sha: &str,
     ) -> Result<Vec<crate::ci::WorkflowRun>, ForgeError> {
         let sha: String = url::form_urlencoded::byte_serialize(head_sha.as_bytes()).collect();
-        let answer = self.get(&format!(
-            "repos/{owner}/{name}/actions/runs?head_sha={sha}&per_page=100"
-        ))?;
-        crate::ci::parse_workflow_runs(&answer)
+        let path = format!("repos/{owner}/{name}/actions/runs?head_sha={sha}");
+        crate::ci::read_workflow_runs(|page| self.get(&format!("{path}&{page}")))
     }
 
     /// Re-run only the failed jobs of one workflow run
@@ -430,7 +429,8 @@ impl GitHubClient {
         let head: String =
             url::form_urlencoded::byte_serialize(format!("{owner}:{branch}").as_bytes()).collect();
         let path = format!("repos/{owner}/{name}/pulls?head={head}&state=closed");
-        find_item(
+        scan_pages(
+            None,
             |page| self.get(&format!("{path}&{page}")),
             |_, pr| {
                 let parsed = parse_rest_pr(pr)?;
@@ -886,15 +886,27 @@ impl GitHubClient {
 
 /// GitHub numbers REST pages from one. Keep the request on the same host
 /// and stop as soon as the caller has its answer.
-fn find_item<T>(
+pub(crate) fn scan_pages<T>(
+    field: Option<&str>,
     mut fetch: impl FnMut(&str) -> Result<Value, ForgeError>,
     mut pick: impl FnMut(u64, &Value) -> Result<Option<T>, ForgeError>,
 ) -> Result<Option<T>, ForgeError> {
     let mut seen = std::collections::HashSet::new();
     let mut page = 1;
+    let mut total = None;
     loop {
         let answer = fetch(&format!("per_page=100&page={page}"))?;
-        let rows = answer
+        // Actions wraps the list and caps a filtered search at 1,000 runs.
+        let list = if let Some(field) = field {
+            let count = answer["total_count"].as_u64().ok_or_else(incomplete_runs)?;
+            if count > 1000 || *total.get_or_insert(count) != count {
+                return Err(incomplete_runs());
+            }
+            &answer[field]
+        } else {
+            &answer
+        };
+        let rows = list
             .as_array()
             .ok_or_else(|| ForgeError::Api("Expected a list from GitHub".into()))?;
         for row in rows {
@@ -910,11 +922,20 @@ fn find_item<T>(
                 return Ok(Some(found));
             }
         }
-        if rows.len() < 100 {
-            return Ok(None);
+        let read = seen.len() as u64;
+        if rows.len() < 100 || total.is_some_and(|count| read >= count) {
+            return if total.is_none_or(|count| read == count) {
+                Ok(None)
+            } else {
+                Err(incomplete_runs())
+            };
         }
         page += 1;
     }
+}
+
+fn incomplete_runs() -> ForgeError {
+    ForgeError::Api("The list of workflow runs is incomplete. Check the runs on GitHub.".into())
 }
 
 fn retry_in(seconds: u64) -> ForgeError {
@@ -1163,7 +1184,8 @@ mod tests {
     fn rest_search_stops_at_the_match_and_rejects_repeated_pages() {
         let full = json!((1..=100).map(|id| json!({"id":id})).collect::<Vec<_>>());
         let pick = |id, _: &Value| Ok((id == 101).then_some(id));
-        let found = find_item(
+        let found = scan_pages(
+            None,
             |query| match query {
                 "per_page=100&page=1" => Ok(full.clone()),
                 "per_page=100&page=2" => Ok(json!([{"id":101}, {}])),
@@ -1172,8 +1194,8 @@ mod tests {
             pick,
         );
         assert_eq!(found.unwrap(), Some(101));
-        assert!(find_item(|_| Ok(full.clone()), pick).is_err());
-        assert!(find_item(|_| Ok(json!([])), pick).unwrap().is_none());
+        assert!(scan_pages(None, |_| Ok(full.clone()), pick).is_err());
+        assert!(scan_pages(None, |_| Ok(json!([])), pick).unwrap().is_none());
     }
 
     #[test]

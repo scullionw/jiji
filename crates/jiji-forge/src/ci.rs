@@ -52,30 +52,25 @@ pub struct CiRerunReport {
     pub refused: Vec<String>,
 }
 
-/// Reshape the `GET /actions/runs` answer into [`WorkflowRun`]s. Runs the
-/// answer is missing fields for are refused, not skipped — a malformed
-/// answer should read as such.
-pub fn parse_workflow_runs(data: &Value) -> Result<Vec<WorkflowRun>, ForgeError> {
-    let runs = data["workflow_runs"]
-        .as_array()
-        .ok_or_else(|| ForgeError::Api("unexpected GitHub answer: workflow_runs missing".into()))?;
-    runs.iter()
-        .map(|run| {
-            let id = run["id"].as_u64().ok_or_else(|| {
-                ForgeError::Api("unexpected GitHub answer: workflow run without an id".into())
-            })?;
-            Ok(WorkflowRun {
-                id,
-                workflow_id: run["workflow_id"].as_u64().unwrap_or(id),
-                name: run["name"]
-                    .as_str()
-                    .unwrap_or("unnamed workflow")
-                    .to_owned(),
-                status: run["status"].as_str().unwrap_or_default().to_owned(),
-                conclusion: run["conclusion"].as_str().map(str::to_owned),
-            })
-        })
-        .collect()
+/// Collect the whole search before asking GitHub to re-run any jobs.
+pub(crate) fn read_workflow_runs(
+    fetch: impl FnMut(&str) -> Result<Value, ForgeError>,
+) -> Result<Vec<WorkflowRun>, ForgeError> {
+    let mut runs = Vec::new();
+    crate::github::scan_pages::<()>(Some("workflow_runs"), fetch, |id, run| {
+        runs.push(WorkflowRun {
+            id,
+            workflow_id: run["workflow_id"].as_u64().unwrap_or(id),
+            name: run["name"]
+                .as_str()
+                .unwrap_or("unnamed workflow")
+                .to_owned(),
+            status: run["status"].as_str().unwrap_or_default().to_owned(),
+            conclusion: run["conclusion"].as_str().map(str::to_owned),
+        });
+        Ok(None)
+    })?;
+    Ok(runs)
 }
 
 /// The failed runs worth re-running: the *latest* run of each workflow
@@ -130,20 +125,39 @@ mod tests {
 
     #[test]
     fn parses_the_runs_answer() {
-        let runs = parse_workflow_runs(&json!({
+        let runs = read_workflow_runs(|_| Ok(json!({ "total_count": 2,
             "workflow_runs": [
                 { "id": 11, "workflow_id": 1, "name": "ci", "status": "completed", "conclusion": "failure" },
                 { "id": 12, "workflow_id": 2, "name": "docs", "status": "in_progress", "conclusion": null },
             ]
-        }))
+        })))
         .unwrap();
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].name, "ci");
         assert!(runs[0].is_rerunnable());
         assert!(!runs[1].is_rerunnable());
 
-        let err = parse_workflow_runs(&json!({})).unwrap_err();
-        assert_eq!(err.code(), "api_failed");
+        for malformed in [json!({}), json!([]), json!({"workflow_runs":[]})] {
+            assert!(read_workflow_runs(|_| Ok(malformed.clone())).is_err());
+        }
+    }
+
+    #[test]
+    fn reruns_need_every_page_and_a_consistent_count() {
+        let read = |total| {
+            read_workflow_runs(|page| {
+                let ids = if page.ends_with("page=1") {
+                    1..=100
+                } else {
+                    101..=101
+                };
+                let runs = ids.map(|id| json!({"id":id})).collect::<Vec<_>>();
+                Ok(json!({"total_count": total, "workflow_runs": runs}))
+            })
+        };
+        assert_eq!(read(101).unwrap().len(), 101);
+        assert!(read(102).is_err());
+        assert!(read(1001).is_err());
     }
 
     #[test]
