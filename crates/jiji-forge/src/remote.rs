@@ -33,9 +33,15 @@ impl ForgeRepo {
         format!("{}/{}", self.owner, self.name)
     }
 
+    fn same_project(&self, other: &Self) -> bool {
+        self.host.eq_ignore_ascii_case(&other.host)
+            && self.owner.eq_ignore_ascii_case(&other.owner)
+            && self.name.eq_ignore_ascii_case(&other.name)
+    }
+
     /// A watch may keep its GitHub client while the Git remote changes.
     pub(crate) fn check_push(&self, snapshot: &jiji_core::RepoSnapshot) -> Result<(), ForgeError> {
-        if check_push(snapshot, &self.remote)?.as_ref() != Some(self) {
+        if !check_push(snapshot, &self.remote)?.is_some_and(|r| self.same_project(&r)) {
             return Err(ForgeError::Plan(format!(
                 "Remote {} no longer points to {}/{}. Check the remote before continuing.",
                 self.remote,
@@ -76,16 +82,27 @@ impl ForgeRepo {
 /// and GitHub Enterprise subdomains (`company.github.com`).
 pub fn parse_github_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
     let (host, path) = split_host_and_path(url)?;
-    if !is_github_host(host) {
+    let host = host.to_ascii_lowercase();
+    if !is_github_host(&host) {
         return None;
     }
-    let (owner, name) = parse_owner_name(path)?;
+    let (owner, name) = path.strip_suffix('/').unwrap_or(path).split_once('/')?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    for part in [owner, name] {
+        if matches!(part, "" | "." | "..")
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return None;
+        }
+    }
     Some(ForgeRepo {
         provider: ForgeProvider::GitHub,
         remote: remote_name.to_owned(),
-        host: host.to_owned(),
-        owner,
-        name,
+        host,
+        owner: owner.into(),
+        name: name.into(),
     })
 }
 
@@ -101,9 +118,19 @@ pub(crate) fn check_push(
         .find(|r| r.name == name)
         .ok_or_else(|| ForgeError::Plan(format!("No Git remote named {name}")))?;
     let repo = parse_github_url(name, &remote.url);
-    let matches = remote.push_url.as_deref().is_some_and(|push| {
-        push == remote.url || (repo.is_some() && parse_github_url(name, push) == repo)
-    });
+    let matches = match (&repo, remote.push_url.as_deref()) {
+        (Some(repo), Some(push)) => {
+            parse_github_url(name, push).is_some_and(|target| repo.same_project(&target))
+        }
+        // Plain Git Ship still requires exactly one destination. A malformed
+        // GitHub remote cannot silently become a plain Git target.
+        (None, Some(push)) => {
+            push == remote.url
+                && !split_host_and_path(push)
+                    .is_some_and(|(h, _)| is_github_host(&h.to_ascii_lowercase()))
+        }
+        (_, None) => false,
+    };
     if !matches {
         return Err(ForgeError::Plan(format!(
             "Check the push URL for {name}. This plan needs one push destination matching the fetched repository."
@@ -145,7 +172,11 @@ fn remote_rank(name: &str) -> usize {
 }
 
 fn is_github_host(host: &str) -> bool {
-    host == "github.com" || host.ends_with(".github.com")
+    host == "github.com"
+        || (host.ends_with(".github.com")
+            && host.split('.').all(|s| {
+                !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
 }
 
 fn split_host_and_path(url: &str) -> Option<(&str, &str)> {
@@ -173,17 +204,6 @@ fn strip_ssh_port(host: &str) -> &str {
     }
 }
 
-fn parse_owner_name(path: &str) -> Option<(String, String)> {
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let (owner, rest) = path.split_once('/')?;
-    let name = rest.split('/').next()?.trim();
-    let owner = owner.trim();
-    if owner.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some((owner.to_owned(), name.to_owned()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,12 +220,21 @@ mod tests {
         snap.git_remotes = vec![GitRemote::new("origin", "git@github.com:me/r")];
         for (url, ok) in [
             (Some("https://github.com/me/r.git"), true),
+            (Some("git@github.com:me/r/extra"), false),
+            (Some("https://github.com/Me/R.git"), true),
             (Some("https://github.com/team/r"), false),
             (None, false),
         ] {
             snap.git_remotes[0].push_url = url.map(String::from);
-            assert_eq!(check_push(&snap, "origin").is_ok(), ok);
+            assert_eq!(check_push(&snap, "origin").is_ok(), ok, "{url:?}");
         }
+        snap.git_remotes[0] = GitRemote::new("origin", "git@github.com:ME/r");
+        repo("https://github.com/me/R")
+            .unwrap()
+            .check_push(&snap)
+            .unwrap();
+        snap.git_remotes[0] = GitRemote::new("origin", "git@github.com:me/r/extra");
+        assert!(check_push(&snap, "origin").is_err());
     }
 
     #[test]
@@ -216,8 +245,21 @@ mod tests {
         assert_eq!(r.name, "jiji");
         // No .git suffix.
         assert_eq!(repo("https://github.com/o/r").unwrap().name, "r");
-        // Trailing path segments beyond owner/name are ignored.
-        assert_eq!(repo("https://github.com/o/r/tree/main").unwrap().name, "r");
+        for path in [
+            "o/r/tree/main",
+            "o/.",
+            "../r",
+            "o/..",
+            "o/r?x=1",
+            "o/r#x",
+            "o/r%2fx",
+        ] {
+            assert!(
+                repo(&format!("https://github.com/{path}")).is_none(),
+                "{path}"
+            );
+        }
+        assert!(repo("https://me@company.github.com/o/r").is_none());
     }
 
     #[test]
