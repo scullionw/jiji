@@ -177,36 +177,15 @@ kinds of push do that to a PR by accident, and `publish` plans around both:
 second parent counts, and so does a head that is immutable here (a tagged
 commit). Where a base branch stands on GitHub is known through that branch's
 own PR; a base that has none and that the publish moves is treated as a
-risk, and the PR on it is parked. And the question is asked of every open PR
-based on a branch of the stack: GitHub's batched answer holds at most the
-hundred most recently updated open PRs, and when it was cut short `publish`
-asks for the ones based on each branch of the stack before it plans
-anything, so a PR of the stack itself that the list left out is still known
-as that segment's. (A PR based on trunk that the list left out is not found
-this way. A publish cannot close it; it may try to open it a second time,
-which GitHub refuses.)
+risk, and the PR on it is parked. Jiji reads every page of open PRs before
+planning, including older PRs based directly on trunk. If GitHub returns an
+incomplete or inconsistent list, refresh and try again.
 
-Two things stop a publish outright, because parking cannot help:
-
-- A base branch that reads in sync here, and that GitHub has somewhere
-  else than it is here. Something pushed to it since the last fetch, to
-  commits that are not here, and whether a branch pushed against it would
-  end up inside it cannot be told. Fetch, look, and publish again. (A base
-  that has moved here is not compared this way. If it has also moved on
-  GitHub since the last fetch, its push is refused, and the PR on it was
-  not parked for that. Nor is a base that has no PR of its own: where it
-  stands on GitHub is known here only as of the last fetch, and a branch
-  pushed back onto a commit that it has gained since is closed by GitHub
-  as merged into it. Fetch before publishing a branch onto an older
-  commit.)
-- A GitHub stack that would have to be dissolved while the open-PR list
-  was cut short and does not show all of it. The lookups above go by base,
-  so the stack's bottom PR (based on trunk) and members past the published
-  head can be missing; a stack rebuilt from what is seen would lose them,
-  or be dissolved over a PR the plan takes for unpublished. `--no-stack` is
-  held back by this too: every member leaves the stack with it, and one
-  the list does not show may be someone else's, which the plan could not
-  name. A comment on the PRs that are not seen brings them into the list.
+A publish stops if a base branch reads in sync here but points somewhere
+else on GitHub. Someone may have pushed new commits since your last fetch.
+Fetch, check what arrived, then publish again. This check uses the base
+branch’s own PR. If it has none, Jiji knows its position only as of the
+last fetch. Fetch before publishing a branch onto an older commit.
 
 If a publish stops after pointing a PR at trunk and before pointing it back,
 the failed step says which PR is left there. Publishing again finishes it;
@@ -495,9 +474,6 @@ A ship that has PRs is also blocked, with the reason, in these cases:
 
 - A PR's branch is at another commit on GitHub than its bookmark is here
   although the bookmark reads in sync: fetch, and look at what arrived.
-- GitHub answered only its 100 most recently updated open PRs and the work
-  has branches on GitHub. `ship` cannot tell which PRs are open for the
-  work or rest on it, and does not go by a list it cannot call complete.
 - Someone else's PR rests on the work and the ship would replace the
   commits under it: the work has to be rebased onto trunk first, or the
   branch it rests on was rewritten here since it was last pushed, or a

@@ -5,7 +5,7 @@
 //! workbench badges cheap enough to refresh on the background-fetch
 //! cadence instead of per-PR REST polling.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -135,8 +135,8 @@ pub enum ChecksRollup {
 #[serde(rename_all = "camelCase")]
 pub struct PrStateReport {
     pub prs: Vec<PrSummary>,
-    /// True when the repo has more open PRs than the one batched query
-    /// returns (capped at 100, newest-updated first).
+    /// A single page may have a continuation. The client follows every
+    /// page and publishes only a complete report.
     pub truncated: bool,
 }
 
@@ -178,7 +178,9 @@ pub fn parse_open_prs(data: &Value) -> Result<PrStateReport, ForgeError> {
         ForgeError::NotFound("the repository is not visible to this token".to_owned())
     })?;
     let prs_conn = &repository["pullRequests"];
-    let truncated = prs_conn["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false);
+    let truncated = prs_conn["pageInfo"]["hasNextPage"]
+        .as_bool()
+        .ok_or_else(|| malformed("pullRequests.pageInfo.hasNextPage missing"))?;
     let nodes = prs_conn["nodes"]
         .as_array()
         .ok_or_else(|| malformed("pullRequests.nodes missing"))?;
@@ -187,6 +189,63 @@ pub fn parse_open_prs(data: &Value) -> Result<PrStateReport, ForgeError> {
         .map(parse_pr_node)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PrStateReport { prs, truncated })
+}
+
+/// No caller may plan against half a list. Refuse a changing membership,
+/// a repeated PR or a broken cursor instead of treating the rest as absent.
+pub(crate) fn read_open_prs(
+    mut fetch: impl FnMut(Option<&str>) -> Result<Value, ForgeError>,
+) -> Result<PrStateReport, ForgeError> {
+    let mut after = None;
+    let mut cursors = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut total = None;
+    let mut rows = Vec::new();
+    loop {
+        let data = fetch(after.as_deref())?;
+        let page = parse_open_prs(&data)?;
+        let conn = &data["repository"]["pullRequests"];
+        let count = conn["totalCount"]
+            .as_u64()
+            .ok_or_else(|| malformed("pullRequests.totalCount missing"))?;
+        let changed = || {
+            ForgeError::Api(
+                "The list of open pull requests changed while loading. Refresh and try again."
+                    .into(),
+            )
+        };
+        if count != *total.get_or_insert(count) || (page.truncated && page.prs.is_empty()) {
+            return Err(changed());
+        }
+        for (index, pr) in page.prs.into_iter().enumerate() {
+            if !seen.insert(pr.number) || seen.len() as u64 > count {
+                return Err(changed());
+            }
+            let updated = conn["nodes"][index]["updatedAt"]
+                .as_str()
+                .ok_or_else(|| malformed("pull request without updatedAt"))?;
+            rows.push((updated.to_owned(), pr));
+        }
+        if !page.truncated {
+            if rows.len() as u64 != count {
+                return Err(changed());
+            }
+            break;
+        }
+        let cursor = conn["pageInfo"]["endCursor"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| malformed("pullRequests has no next cursor"))?;
+        if !cursors.insert(cursor.to_owned()) {
+            return Err(malformed("pullRequests repeated a cursor"));
+        }
+        after = Some(cursor.to_owned());
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(PrStateReport {
+        prs: rows.into_iter().map(|(_, pr)| pr).collect(),
+        truncated: false,
+    })
 }
 
 fn parse_pr_node(node: &Value) -> Result<PrSummary, ForgeError> {
@@ -324,7 +383,7 @@ fn malformed(what: &str) -> ForgeError {
 /// Cross-fork PRs are excluded — a fork's branch name says nothing about
 /// this repo's bookmarks (jjpr's fork rule). When several same-repo PRs
 /// share a head branch (one branch targeting two bases), the first —
-/// newest-updated, per the query's ordering — wins.
+/// most recently updated — wins.
 pub fn prs_by_branch<'a>(
     prs: &'a [PrSummary],
     owner: &str,
@@ -582,6 +641,67 @@ mod tests {
             .map(|pr| pr.number)
             .collect();
         assert_eq!(numbers, [2, 4, 7, 5, 8, 10, 6]);
+    }
+
+    fn page(numbers: std::ops::RangeInclusive<u64>, next: Option<&str>) -> Value {
+        let mut page = data(
+            numbers
+                .rev()
+                .map(|n| {
+                    let updated = if n == 1 {
+                        "2026-06-05T11:00:00Z"
+                    } else {
+                        "2026-04-01T08:07:00Z"
+                    };
+                    node(n, json!({"updatedAt": updated}))
+                })
+                .collect(),
+            next.is_some(),
+        );
+        let conn = &mut page["repository"]["pullRequests"];
+        conn["totalCount"] = json!(101);
+        conn["pageInfo"]["endCursor"] = json!(next);
+        page
+    }
+
+    #[test]
+    fn follows_cursors_before_indexing_in_last_updated_order() {
+        let report = read_open_prs(|after| {
+            Ok(match after {
+                None => page(2..=101, Some("next")),
+                Some("next") => {
+                    let mut last = page(1..=1, None);
+                    last["repository"]["pullRequests"]["nodes"][0]["headRefName"] =
+                        json!("branch-2");
+                    last
+                }
+                _ => panic!("unexpected cursor {after:?}"),
+            })
+        })
+        .unwrap();
+        let all = RepoPrState::new(report, "o");
+        assert!(!all.report.truncated);
+        assert_eq!(all.report.prs.len(), 101);
+        assert_eq!(all.report.prs[0].number, 1);
+        assert_eq!(all.by_branch["branch-2"].number, 1);
+    }
+
+    #[test]
+    fn never_exposes_a_partial_or_repeating_listing() {
+        for last in [page(1..=1, Some("x")), page(2..=2, None), page(1..=1, None)] {
+            assert!(read_open_prs(|after| Ok(if after.is_none() {
+                page(2..=2, Some("x"))
+            } else {
+                last.clone()
+            }))
+            .is_err());
+        }
+        assert!(read_open_prs(|_| Ok(page(1..=1, Some("")))).is_err());
+        let result = read_open_prs(|after| match after {
+            None => Ok(page(2..=2, Some("next"))),
+            _ => Err(ForgeError::Network("offline".into())),
+        });
+        assert!(matches!(result, Err(ForgeError::Network(_))));
     }
 
     #[test]

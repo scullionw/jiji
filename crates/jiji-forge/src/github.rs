@@ -15,20 +15,20 @@ use serde_json::{json, Value};
 
 use crate::error::ForgeError;
 use crate::land::{parse_pr_land_state, MergeMethod, PrLandState};
-use crate::pr::{parse_open_prs, parse_rest_pr, PrState, PrStateReport, PrSummary};
+use crate::pr::{parse_rest_pr, read_open_prs, PrState, PrStateReport, PrSummary};
 use crate::readiness::PrDraftState;
 use crate::remote::ForgeRepo;
 
-/// One batched query per repo: open PRs with review decision and check
-/// rollup, newest-updated first. This single request is what keeps PR
-/// badges cheap enough to refresh on the background-fetch cadence.
+/// Creation order keeps a new comment or check from moving a PR between
+/// pages. The assembled list is sorted by last update for branch matching.
 const OPEN_PRS_QUERY: &str = "\
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage }
+    pullRequests(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft state body
+        number title url isDraft state body updatedAt
         baseRefName headRefName headRefOid
         headRepositoryOwner { login }
         author { login }
@@ -49,7 +49,7 @@ const STACK_FIELDS: &str = "stack { number size baseRefName } stackEntry { posit
 /// The land flow's per-PR question: is this PR ready to merge right now,
 /// and what landing automation does the repo offer? One query per landing
 /// candidate — mergeability is computed lazily by GitHub, so asking it for
-/// all 100 open PRs in the batched query would be wasteful and slow.
+/// all open PRs in the batched query would be wasteful and slow.
 const PR_LAND_QUERY: &str = "\
 query($owner: String!, $name: String!, $number: Int!, $base: String!) {
   repository(owner: $owner, name: $name) {
@@ -226,9 +226,12 @@ impl GitHubClient {
 
     /// The repo's open-PR state via the batched GraphQL query.
     pub fn open_prs(&self, owner: &str, name: &str) -> Result<PrStateReport, ForgeError> {
-        let data =
-            self.graphql_with_stacks(OPEN_PRS_QUERY, json!({ "owner": owner, "name": name }))?;
-        parse_open_prs(&data)
+        read_open_prs(|after| {
+            self.graphql_with_stacks(
+                OPEN_PRS_QUERY,
+                json!({ "owner": owner, "name": name, "after": after }),
+            )
+        })
     }
 
     /// Open a pull request (`POST /repos/{owner}/{name}/pulls`). `head` is
@@ -419,10 +422,8 @@ impl GitHubClient {
     }
 
     /// Every open pull request whose base branch is `base` (`GET
-    /// …/pulls?state=open&base=…`, page after page). The batched open-PR
-    /// query stops at the hundred most recently updated in the whole
-    /// repository; a publish that moves a branch has to know every pull
-    /// request based on it, because the push can close one. When the
+    /// …/pulls?state=open&base=…`, page after page). Check again just before
+    /// deleting a branch in case someone opened a new PR on it. When the
     /// tenth page comes back full the answer is an error and not a list
     /// that may be partial.
     pub fn open_prs_based_on(
