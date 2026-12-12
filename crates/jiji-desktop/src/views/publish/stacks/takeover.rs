@@ -41,26 +41,18 @@ impl PublishView {
     /// Run the plan on the card. A take-over puts their pull request in a
     /// stack under its own branch's name, and that stack is shown next.
     pub(in crate::views::publish) fn confirm_take_over(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(repo)) = (self.takeover.plan.clone(), self.repo_path(cx)) else {
+        let Some(plan) = self.takeover.plan.clone() else {
             return;
         };
         if self.executing() || !plan.blockers.is_empty() {
             return;
         }
         let follow = (!plan.giving_back).then(|| plan.branch.clone());
-        let ran = self
-            .app
-            .read(cx)
-            .bg(cx, move |host| host.take_over(&repo, &plan));
         self.run_card(
-            |view| &mut view.takeover,
-            ran,
-            move |this, cx| {
-                if this.takeover.outcome.as_ref().is_some_and(|o| !o.failed) {
-                    this.follow = follow;
-                }
-                this.refresh_prs(cx);
-            },
+            |v| &mut v.takeover,
+            move |host, path| host.take_over(path, &plan),
+            |o| o.failed,
+            follow,
             cx,
         );
     }

@@ -19,7 +19,7 @@ use jiji_forge::{
 
 use self::ledger::{Columns, Line};
 use super::{Card, Mode, Page, PublishView};
-use crate::host::HostResult;
+use crate::host::{CommandError, Host, HostResult};
 use crate::logic::landing::{job_notes, land_notes, publish_notes, ship_notes};
 use crate::logic::text::counted;
 use crate::theme::{theme, TEXT_L, TEXT_S, TOOLBAR_H};
@@ -131,32 +131,70 @@ impl PublishView {
         self.load_card(|view| &mut view.submit, planned, cx);
     }
 
-    /// Plan again after an error. A refused preview must not be runnable again.
-    fn run_card<P: 'static, O: 'static>(
+    /// The write belongs to the repository even if its card goes away.
+    fn run_card<P: 'static, O: Send + 'static>(
         &mut self,
         card: fn(&mut Self) -> &mut Card<P, O>,
-        ran: gpui::Task<HostResult<O>>,
-        success: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        run: impl FnOnce(&Host, &str) -> HostResult<O> + Send + 'static,
+        failed: fn(&O) -> bool,
+        follow: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let Some(path) = self.repo_path(cx) else {
+            return;
+        };
+        let app = self.app.clone();
+        let ran = app.read(cx).bg(cx, {
+            let path = path.clone();
+            move |host| run(host, &path)
+        });
+        let seq = card(self).seq;
         card(self).running = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = ran.await;
-            let _ = this.update(cx, |this, cx| {
-                let state = card(this);
-                state.running = false;
-                match result {
-                    Ok(outcome) => {
-                        state.outcome = Some(outcome);
-                        success(this, cx);
+            let interrupted = result.as_ref().is_ok_and(failed);
+            let error = if interrupted {
+                Some(CommandError::new(
+                    "stack_failed",
+                    "A stack step failed. Check the stack in Publish before retrying.",
+                ))
+            } else {
+                result.as_ref().err().cloned()
+            };
+            let shown = this
+                .update(cx, |this, cx| {
+                    if this.repo_path(cx).as_ref() != Some(&path) || card(this).seq != seq {
+                        return false;
                     }
-                    Err(error) => {
-                        state.plan = None;
-                        state.error = Some(error.message);
+                    let state = card(this);
+                    state.running = false;
+                    match result {
+                        Ok(outcome) => {
+                            state.outcome = Some(outcome);
+                            if !interrupted && follow.is_some() {
+                                this.follow = follow;
+                            }
+                        }
+                        Err(error) => {
+                            state.plan = None;
+                            state.error = Some(error.message);
+                        }
                     }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            app.update(cx, |m, cx| {
+                if let Some(snapshot) = m.host.snapshot_for(&path) {
+                    m.apply_snapshot(snapshot, cx);
                 }
-                cx.notify();
+                if m.repo_path().as_ref() == Some(&path) {
+                    m.refresh_forge_prs(cx);
+                }
+                if !shown && error.is_some() {
+                    m.set_error_for(&path, error, cx);
+                }
             });
         })
         .detach();
@@ -167,21 +205,19 @@ impl PublishView {
     }
 
     pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(head), Some(repo)) = (
-            self.submit.plan.clone(),
-            self.plan_head.clone(),
-            self.repo_path(cx),
-        ) else {
+        let (Some(plan), Some(head)) = (self.submit.plan.clone(), self.plan_head.clone()) else {
             return;
         };
         if self.executing() || !plan.blockers.is_empty() {
             return;
         }
-        let ran = self
-            .app
-            .read(cx)
-            .bg(cx, move |host| host.submit_stack(&repo, &head, &plan));
-        self.run_card(|view| &mut view.submit, ran, Self::refresh_prs, cx);
+        self.run_card(
+            |v| &mut v.submit,
+            move |host, path| host.submit_stack(path, &head, &plan),
+            |o| o.failed,
+            None,
+            cx,
+        );
     }
 
     pub(super) fn load_land_plan(&mut self, head_bookmark: String, cx: &mut Context<Self>) {
@@ -203,34 +239,18 @@ impl PublishView {
         }
     }
 
-    /// The steps republished the snapshot as they ran; pulling it once
-    /// more keeps the flow self-contained, and badges and PR counts follow
-    /// what just changed on GitHub.
-    fn after_run(&mut self, repo: &str, cx: &mut Context<Self>) {
-        self.app.update(cx, |model, cx| {
-            if let Some(snapshot) = model.host.snapshot_for(repo) {
-                model.apply_snapshot(snapshot, cx);
-            }
-            model.refresh_forge_prs(cx);
-        });
-    }
-
     pub(super) fn land_stack(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(repo)) = (self.land.plan.clone(), self.repo_path(cx))
-        else {
+        let Some(plan) = self.land.plan.clone() else {
             return;
         };
         if self.executing() || !plan.blockers.is_empty() {
             return;
         }
-        let ran = self.app.read(cx).bg(cx, {
-            let repo = repo.clone();
-            move |host| host.land_stack(&repo, &plan.head_bookmark, &plan)
-        });
         self.run_card(
-            |view| &mut view.land,
-            ran,
-            move |this, cx| this.after_run(&repo, cx),
+            |v| &mut v.land,
+            move |host, path| host.land_stack(path, &plan.head_bookmark, &plan),
+            |o| o.failed,
+            None,
             cx,
         );
     }
@@ -249,20 +269,17 @@ impl PublishView {
     }
 
     pub(super) fn ship_stack(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(repo)) = (self.ship.plan.clone(), self.repo_path(cx)) else {
+        let Some(plan) = self.ship.plan.clone() else {
             return;
         };
         if self.executing() || !plan.blockers.is_empty() || plan.actions.is_empty() {
             return;
         }
-        let ran = self.app.read(cx).bg(cx, {
-            let repo = repo.clone();
-            move |host| host.ship_stack(&repo, &plan)
-        });
         self.run_card(
-            |view| &mut view.ship,
-            ran,
-            move |this, cx| this.after_run(&repo, cx),
+            |v| &mut v.ship,
+            move |host, path| host.ship_stack(path, &plan),
+            |o| o.failed,
+            None,
             cx,
         );
     }
@@ -305,6 +322,7 @@ impl PublishView {
             cx,
         );
         cx.notify();
+        let app = self.app.clone();
         cx.spawn(async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
@@ -328,14 +346,18 @@ impl PublishView {
                 return;
             };
             let result = task.await;
+            app.update(cx, |m, cx| {
+                if let Err(err) = result {
+                    m.set_error_for(&path, Some(err), cx);
+                }
+                if m.repo_path().as_ref() == Some(&path) {
+                    m.refresh_forge_prs(cx);
+                }
+            });
             let _ = this.update(cx, |this, cx| {
                 this.changing_readiness = false;
                 if this.repo_path(cx).as_ref() == Some(&path) {
-                    if let Err(err) = result {
-                        this.app
-                            .update(cx, |model, cx| model.set_error(err.message, cx));
-                    }
-                    this.refresh_selected(cx);
+                    this.replan_selected(cx);
                 }
                 cx.notify();
             });

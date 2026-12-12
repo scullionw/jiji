@@ -805,6 +805,10 @@ impl PublishView {
 
     fn refresh_selected(&mut self, cx: &mut Context<Self>) {
         self.refresh_prs(cx);
+        self.replan_selected(cx);
+    }
+
+    fn replan_selected(&mut self, cx: &mut Context<Self>) {
         let Some(stack) = self.selected_stack().map(Cow::into_owned) else {
             return;
         };
@@ -1917,6 +1921,27 @@ mod tests {
             assert!(model.host.rerun_failed_ci(&path, 41).is_err());
         });
         assert!(fixture.take_asked().is_empty());
+    }
+
+    #[gpui::test]
+    fn leaving_publish_during_a_write_keeps_its_badges_and_errors(cx: &mut TestAppContext) {
+        for busy in [false, true] {
+            let fixture = Fixture::mock_stack();
+            let bench = bench("publish-gone", &fixture, true, cx);
+            let _cli =
+                busy.then(|| jiji_forge::MutationLock::in_dir(&bench.dir.join("data")).unwrap());
+            bench.publish.update(cx, |v, cx| v.land_stack(cx));
+            drop(bench.publish);
+            bench
+                .model
+                .update(cx, |m, cx| m.go_to_section(Section::Workbench, cx));
+            cx.run_until_parked();
+            bench.model.read_with(cx, |m, _| {
+                let prs = &m.forge.prs.as_ref().unwrap().report.prs;
+                assert_eq!(prs.iter().any(|pr| pr.number == 41), busy);
+                assert_eq!(m.ui().error.is_some(), busy);
+            });
+        }
     }
 
     #[gpui::test]
