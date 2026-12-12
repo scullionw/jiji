@@ -108,32 +108,31 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
     /// One display refresh at 60 Hz.
     const FRAME: Duration = Duration::from_millis(16);
 
-    cx.spawn(async move |cx| loop {
-        let Some(demand) = cx.update(|cx| FrameDemand::of(window, cx)) else {
-            break;
-        };
-        if demand.callbacks {
-            let ran = cx.update_window(window, |_, window, cx| {
-                window.simulate_next_frame(cx);
-            });
-            if ran.is_err() {
-                break;
+    cx.spawn(async move |cx| {
+        while let Some(demand) = cx.update(|cx| FrameDemand::of(window, cx)) {
+            if demand.callbacks {
+                let ran = cx.update_window(window, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                });
+                if ran.is_err() {
+                    break;
+                }
             }
-        }
-        // A callback may be what dirtied the window: ask again.
-        let dirty = if demand.callbacks {
-            cx.update(|cx| FrameDemand::of(window, cx))
-                .is_some_and(|demand| demand.dirty)
-        } else {
-            demand.dirty
-        };
-        if dirty {
-            let drawn = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
-            if drawn.is_err() {
-                break;
+            // A callback may be what dirtied the window: ask again.
+            let dirty = if demand.callbacks {
+                cx.update(|cx| FrameDemand::of(window, cx))
+                    .is_some_and(|demand| demand.dirty)
+            } else {
+                demand.dirty
+            };
+            if dirty {
+                let drawn = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+                if drawn.is_err() {
+                    break;
+                }
             }
+            cx.background_executor().timer(FRAME).await;
         }
-        cx.background_executor().timer(FRAME).await;
     })
     .detach();
 }
