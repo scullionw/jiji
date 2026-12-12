@@ -80,7 +80,7 @@ pub fn stacks(repo: &str, stacks: &[PublishStack], hidden: usize, warnings: &[St
             .segments
             .iter()
             .filter_map(|segment| segment.taken_over.as_ref())
-            .map(|taken| other_pr(taken.number, taken.author.as_deref()))
+            .map(|taken| clean(&taken.by_author()))
             .collect();
         if !taken.is_empty() {
             // Before the blank line that ends the entry.
@@ -209,7 +209,7 @@ pub fn stack_detail(stack: &PublishStack) -> String {
         for other in &stack.others {
             text.push_str(&format!(
                 "  {}  {} → {}\n     {}\n",
-                other_pr(other.number, other.author.as_deref()),
+                clean(&other.by_author()),
                 clean(&other.head_branch),
                 clean(&other.base_branch),
                 clean(&other.url)
@@ -242,7 +242,7 @@ fn others_line(others: &[PrSummary]) -> String {
         .map(|other| {
             format!(
                 "{} on {}",
-                other_pr(other.number, other.author.as_deref()),
+                clean(&other.by_author()),
                 clean(&other.base_branch)
             )
         })
@@ -340,7 +340,7 @@ fn submit_step(plan: &SubmitPlan, action: &SubmitAction) -> String {
     {
         Some(taken) => format!(
             "{text} ({}, taken over)",
-            other_pr(taken.number, taken.author.as_deref())
+            clean(&taken.by_author())
         ),
         None => text,
     }
@@ -349,7 +349,7 @@ fn submit_step(plan: &SubmitPlan, action: &SubmitAction) -> String {
 /// Taking a pull request over, or giving it back: what it will do, and
 /// in its notes what that means.
 pub fn take_over_plan(plan: &TakeOverPlan) -> String {
-    let who = other_pr(plan.number, plan.author.as_deref());
+    let who = clean(&plan.who());
     let title = match (&plan.base_branch, plan.giving_back) {
         (_, true) => format!("Give back {who} · {}", clean(&plan.branch)),
         (Some(base), false) => format!(
@@ -511,14 +511,6 @@ fn submit_action(action: &SubmitAction) -> String {
         ),
     }
 }
-/// A pull request that is someone else's, by number and author.
-fn other_pr(number: u64, author: Option<&str>) -> String {
-    match author {
-        Some(login) => format!("#{number} by @{}", clean(login)),
-        None => format!("#{number}"),
-    }
-}
-
 fn land_action(action: &LandAction) -> String {
     match action {
         LandAction::MarkReadyPr { number, .. } => format!("Mark #{number} ready for review"),
@@ -574,7 +566,7 @@ fn land_action(action: &LandAction) -> String {
             to_base,
         } => format!(
             "Retarget {} ({branch}) to {to_base}: its base {from_base} lands and is deleted",
-            other_pr(*number, author.as_deref())
+            jiji_core::snapshot::pr_by_author(*number,author.as_deref())
         ),
         LandAction::CleanupBookmark { bookmark, .. } => {
             format!("Clean up landed bookmark {bookmark}")
@@ -622,11 +614,7 @@ fn ship_action(action: &ShipAction) -> String {
             ..
         } => format!(
             "Retarget {} ({branch}) to {to_base}; it stays open",
-            if *theirs {
-                other_pr(*number, author.as_deref())
-            } else {
-                format!("#{number}")
-            }
+            jiji_core::snapshot::pr_by_author(*number,author.as_deref().filter(|_|*theirs))
         ),
         ShipAction::NewWorkingCopy { on } => format!("Start a new working copy on {on}"),
     }

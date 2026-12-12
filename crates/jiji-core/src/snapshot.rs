@@ -253,13 +253,17 @@ pub struct NewMergeRequest<'a> {
     pub move_bookmarks: &'a [String],
 }
 
+/// "#9 by @kim", or "#9" when the author is unknown.
+pub fn pr_by_author(number: u64, author: Option<&str>) -> String {
+    match author {
+        Some(login) => format!("#{number} by @{login}"),
+        None => format!("#{number}"),
+    }
+}
+
 impl TakenOver {
-    /// "#9 by @kim", or "#9" when the author is not known.
     pub fn by_author(&self) -> String {
-        match &self.author {
-            Some(login) => format!("#{} by @{login}", self.number),
-            None => format!("#{}", self.number),
-        }
+        pr_by_author(self.number, self.author.as_deref())
     }
 }
 

@@ -571,7 +571,7 @@ pub fn sentence(text: &str) -> String {
 }
 
 /// How a merge method starts a sentence.
-fn method_verb(method: MergeMethod) -> &'static str {
+pub(super) fn method_verb(method: MergeMethod) -> &'static str {
     match method {
         MergeMethod::Squash => "Squash-merge",
         MergeMethod::Rebase => "Rebase-merge",

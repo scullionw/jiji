@@ -66,10 +66,7 @@ impl PrSummary {
     /// warnings and stack listings refer to a pull request that is not
     /// one of the stack's own.
     pub fn by_author(&self) -> String {
-        match &self.author {
-            Some(login) => format!("#{} by @{login}", self.number),
-            None => format!("#{}", self.number),
-        }
+        jiji_core::snapshot::pr_by_author(self.number, self.author.as_deref())
     }
 
     /// The branch this PR lands on. A PR in a GitHub stack lands on the

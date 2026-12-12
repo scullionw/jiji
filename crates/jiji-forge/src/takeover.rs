@@ -95,7 +95,7 @@ pub struct TakeOverPlan {
 impl TakeOverPlan {
     /// "#9 by @kim", or "#9" when GitHub names no author.
     pub fn who(&self) -> String {
-        by_author(self.number, self.author.as_deref())
+        jiji_core::snapshot::pr_by_author(self.number, self.author.as_deref())
     }
 }
 
@@ -124,13 +124,6 @@ pub trait TakeOverVcs {
     /// `RepoBackend::give_back_branch`; the answer is its summary.
     fn give_back(&self, bookmark: &str, remote: &str, number: u64)
         -> Result<String, BackendError>;
-}
-
-fn by_author(number: u64, author: Option<&str>) -> String {
-    match author {
-        Some(login) => format!("#{number} by @{login}"),
-        None => format!("#{number}"),
-    }
 }
 
 /// "@kim", or "its author" when GitHub names none.

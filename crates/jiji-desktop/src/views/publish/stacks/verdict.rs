@@ -13,7 +13,7 @@ use crate::logic::landing::{
     land_lede, land_standing, land_title, needs_publish, publish_lede, publish_title, sentence,
     ship_lede, Standing,
 };
-use crate::logic::publish::{job_title, manual_land_label, other_pr};
+use crate::logic::publish::{job_title, manual_land_label};
 use crate::theme::{theme, Theme, RADIUS_M, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::{btn, h_flex, icon, v_flex, IconName, NodeExt as _};
 use crate::views::publish::{Mode, Page, PublishView};
@@ -785,7 +785,7 @@ impl PublishView {
             }
             return verdict;
         };
-        let who = other_pr(plan.number, plan.author.as_deref());
+        let who = plan.who();
         if let Some(outcome) = &self.takeover_outcome {
             let title = match (outcome.failed, plan.giving_back) {
                 (true, false) => "Taking over interrupted".to_owned(),

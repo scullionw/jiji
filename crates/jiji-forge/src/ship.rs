@@ -706,7 +706,7 @@ pub fn plan_ship(
                 "{} (\u{201c}{}\u{201d}) has its head among the changes this ships: {how}. \
                  Shipping would put that head inside \u{201c}{}\u{201d}, and GitHub would mark \
                  the pull request merged \u{2014} {way_out}{or_take_over}",
-                named(pr.number, pr.author.as_deref(), true),
+                pr.by_author(),
                 pr.head_branch,
                 pr.base_branch,
             ));
@@ -1131,10 +1131,7 @@ fn put_back(
 
 /// "#12 by @sam" for someone else's pull request, "#12" for one's own.
 fn named(number: u64, author: Option<&str>, theirs: bool) -> String {
-    match (theirs, author) {
-        (true, Some(login)) => format!("#{number} by @{login}"),
-        _ => format!("#{number}"),
-    }
+    jiji_core::snapshot::pr_by_author(number, author.filter(|_| theirs))
 }
 
 fn run_ship_step(

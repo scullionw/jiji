@@ -5,7 +5,7 @@
 use jiji_forge::pr::number_list as pr_numbers;
 use jiji_forge::{
     AutoLandPhase, AutoLandStatus, CiRerunReport, LandAction, LandOptions, LandPlan,
-    MergeMethod, PrSummary, ShipAction, StackLink, StackStatus, SubmitAction,
+    PrSummary, ShipAction, StackLink, StackStatus, SubmitAction,
     SubmitPlan, TakeOverAction,
 };
 
@@ -56,30 +56,6 @@ pub fn stack_link_after_click(linked: bool, wanted: bool) -> StackLink {
     }
 }
 
-/// A pull request that is someone else's, by number and author.
-pub fn other_pr(number: u64, author: Option<&str>) -> String {
-    match author {
-        Some(login) => format!("#{number} by @{login}"),
-        None => format!("#{number}"),
-    }
-}
-
-fn method_label(method: MergeMethod) -> &'static str {
-    match method {
-        MergeMethod::Squash => "Squash-merge",
-        MergeMethod::Rebase => "Rebase-merge",
-        MergeMethod::Merge => "Merge",
-    }
-}
-
-pub fn method_word(method: MergeMethod) -> &'static str {
-    match method {
-        MergeMethod::Squash => "squash",
-        MergeMethod::Rebase => "rebase",
-        MergeMethod::Merge => "merge",
-    }
-}
-
 fn rebase_text(root: &str, moves: u32, onto: &str) -> String {
     if moves == 1 {
         format!("Rebase {root} onto {onto}")
@@ -111,7 +87,7 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
             format!(
                 "{} {} and #{number} in one request — GitHub lands a stack\u{2019}s pull \
                  requests together, all or none",
-                method_label(*method),
+                super::landing::method_verb(*method),
                 below.join(", ")
             )
         }
@@ -120,7 +96,10 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
             bookmark,
             method,
             ..
-        } => format!("{} #{number} ({bookmark})", method_label(*method)),
+        } => format!(
+            "{} #{number} ({bookmark})",
+            super::landing::method_verb(*method)
+        ),
         LandAction::AwaitRestack { number, .. } => format!(
             "Wait for GitHub to rebase the rest of the stack (#{number}) onto the new trunk"
         ),
@@ -132,7 +111,7 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
         ),
         LandAction::EnableAutoMerge { number, method, .. } => format!(
             "Enable auto-merge ({}) on #{number} — GitHub merges it once its requirements are met",
-            method_word(*method)
+            method.rest_name()
         ),
         LandAction::EnqueuePr {
             number,
@@ -141,7 +120,7 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
             ..
         } => format!(
             "Add #{number} ({bookmark}) to the merge queue — GitHub uses its configured {} method",
-            method_word(*method)
+            method.rest_name()
         ),
         LandAction::FetchRemote { remote } => {
             format!("Fetch from {remote} so the merged trunk arrives locally")
@@ -165,7 +144,7 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
             to_base,
         } => format!(
             "Retarget {} ({branch}) onto {to_base}: its base {from_base} lands and is removed",
-            other_pr(*number, author.as_deref())
+            jiji_core::snapshot::pr_by_author(*number, author.as_deref())
         ),
         LandAction::CleanupBookmark { bookmark, .. } => {
             format!("Remove the landed bookmark {bookmark} here and on {remote}")
@@ -220,7 +199,7 @@ pub fn submit_step_text(plan: &SubmitPlan, action: &SubmitAction) -> String {
     {
         Some(taken) => format!(
             "{text} ({}, taken over)",
-            other_pr(taken.number, taken.author.as_deref())
+            taken.by_author()
         ),
         None => text,
     }
@@ -370,11 +349,7 @@ pub fn ship_action_text(action: &ShipAction) -> String {
             ..
         } => format!(
             "Retarget {} ({branch}) onto {to_base} — it stays open",
-            if *theirs {
-                other_pr(*number, author.as_deref())
-            } else {
-                format!("#{number}")
-            }
+            jiji_core::snapshot::pr_by_author(*number, author.as_deref().filter(|_| *theirs))
         ),
         ShipAction::NewWorkingCopy { on } => {
             format!("Start a fresh working copy on {on} — the current one ships with the stack")
@@ -403,7 +378,7 @@ pub fn manual_land_label(plan: &LandPlan) -> &'static str {
 pub fn autoland_options_story(options: &LandOptions) -> String {
     let method = match options.method {
         None => "automatic merge method".to_owned(),
-        Some(method) => format!("{} merge method", method_word(method)),
+        Some(method) => format!("{} merge method", method.rest_name()),
     };
     if options.bypass {
         format!(
@@ -510,7 +485,7 @@ pub fn rerun_summary(report: &CiRerunReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_forge::{ChecksRollup, PrState};
+    use jiji_forge::{ChecksRollup, MergeMethod, PrState};
 
     #[test]
     fn the_stack_box_reads_the_plan_and_a_click_holds_against_the_setting() {

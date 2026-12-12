@@ -3775,10 +3775,7 @@ fn run_land_step(
             from_base,
             to_base,
         } => {
-            let who = match author {
-                Some(login) => format!("#{number} by @{login}"),
-                None => format!("#{number}"),
-            };
+            let who = jiji_core::snapshot::pr_by_author(*number, author.as_deref());
             // Someone else's pull request that cannot be pointed away is
             // not a reason to stop the landing half-way: the stack's own
             // steps go on, and the cleanup leaves the branch it is based
