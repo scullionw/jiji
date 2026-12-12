@@ -1048,7 +1048,14 @@ pub(crate) fn pick_method(
 /// squash-title convention — with the segment's change descriptions as
 /// the body. A single change whose summary line repeats the PR title
 /// contributes only its body, so nothing is said twice.
-fn squash_commit(pr: &PrSummary, nodes: &[&GraphNode]) -> (String, String) {
+fn merge_message(
+    method: MergeMethod,
+    pr: &PrSummary,
+    nodes: &[&GraphNode],
+) -> (Option<String>, Option<String>) {
+    if method != MergeMethod::Squash {
+        return (None, None);
+    }
     let title = format!("{} (#{})", pr.title.trim(), pr.number);
     let descriptions: Vec<&str> = nodes
         .iter()
@@ -1066,9 +1073,8 @@ fn squash_commit(pr: &PrSummary, nodes: &[&GraphNode]) -> (String, String) {
         }
         many => many.join("\n\n"),
     };
-    (title, message)
+    (Some(title), Some(message))
 }
-
 
 /// One segment placed in the landing story, before DTO conversion.
 struct PlacedSegment<'a> {
@@ -2179,14 +2185,8 @@ pub fn plan_land(
                             top_pr.number
                         ));
                     }
-                    let (commit_title, commit_message) = match method {
-                        MergeMethod::Squash => {
-                            let (title, message) =
-                                squash_commit(top_pr, &raw_segments[top_index].nodes);
-                            (Some(title), Some(message))
-                        }
-                        _ => (None, None),
-                    };
+                    let (commit_title, commit_message) =
+                        merge_message(method, top_pr, &raw_segments[top_index].nodes);
                     actions.push(LandAction::MergePr {
                         number: top_pr.number,
                         bookmark: top_pr.head_branch.clone(),
@@ -2235,13 +2235,7 @@ pub fn plan_land(
                         if promote {
                             actions.push(mark_ready);
                         }
-                        let (commit_title, commit_message) = match method {
-                            MergeMethod::Squash => {
-                                let (title, message) = squash_commit(pr, &raw.nodes);
-                                (Some(title), Some(message))
-                            }
-                            _ => (None, None),
-                        };
+                        let (commit_title, commit_message) = merge_message(method, pr, &raw.nodes);
                         actions.push(LandAction::EnableAutoMerge {
                             number: pr.number,
                             bookmark: raw.bookmark.to_owned(),
@@ -2791,13 +2785,8 @@ fn reconcile_actions(
             .iter()
             .any(|n| n.has_conflict);
         if !pr.is_draft && !conflicted {
-            let (commit_title, commit_message) = match method {
-                MergeMethod::Squash => {
-                    let (title, message) = squash_commit(pr, &raw_segments[next.raw_index].nodes);
-                    (Some(title), Some(message))
-                }
-                _ => (None, None),
-            };
+            let (commit_title, commit_message) =
+                merge_message(method, pr, &raw_segments[next.raw_index].nodes);
             actions.push(LandAction::EnableAutoMerge {
                 number: pr.number,
                 bookmark: pr.head_branch.clone(),
