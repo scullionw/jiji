@@ -423,7 +423,6 @@ impl PublishView {
     fn review_row(&self, pr: &PrSummary, owner: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let number = pr.number;
-        let url = pr.url.clone();
         let mut actions = h_flex().flex_shrink_0().gap(px(4.));
         if crate::logic::menu::can_rerun(pr) {
             actions = actions.child(
@@ -480,17 +479,17 @@ impl PublishView {
                     .child(
                         div()
                             .id(SharedString::from(format!("review-title-{number}")))
-                            .role(gpui::Role::Link)
+                            .role(gpui::Role::Button)
                             .aria_label(format!("#{number} {}", pr.title))
-                            .aria_description("Open on GitHub")
+                            .aria_description("Show checks")
                             .tabbable(cx)
                             .min_w_0()
                             .text_size(px(TEXT_M))
                             .text_color(t.text1)
                             .cursor_pointer()
                             .hover(|style| style.text_color(t.accent_strong))
-                            .tooltip(tooltip(format!("Open #{number} on GitHub")))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .tooltip(tooltip("Show checks"))
+                            .on_click(crate::views::feedback::show(number))
                             .child(truncated(pr.title.clone())),
                     )
                     .child(

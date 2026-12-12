@@ -195,7 +195,7 @@ impl PublishView {
         width: f32,
         words: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let t = theme(cx);
         let (glyph, color) = match gate.light {
             Light::Pass => (IconName::Check, t.ok),
@@ -229,7 +229,7 @@ impl PublishView {
         if words {
             cell = cell.child(div().min_w_0().child(truncated(gate.word.to_owned())));
         }
-        cell.into_any_element()
+        cell
     }
 
     /// A row's gates, or the room they take when the row has none to show.
@@ -237,6 +237,7 @@ impl PublishView {
         &self,
         key: &str,
         gates: Option<[Gate; 3]>,
+        number: Option<u64>,
         columns: Columns,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -245,19 +246,27 @@ impl PublishView {
         } else {
             [GATE_NARROW; 3]
         };
+        let hover = theme(cx).bg_hover;
         let mut row = h_flex().flex_shrink_0().gap(px(4.));
         match gates {
             Some(gates) => {
                 let names = ["In sync", "Checks", "Review"];
                 for (ix, (gate, width)) in gates.into_iter().zip(widths).enumerate() {
-                    row = row.child(self.gate_cell(
+                    let cell = self.gate_cell(
                         format!("seg-gate-{key}-{ix}"),
                         names[ix],
                         gate,
                         width,
                         columns.words,
                         cx,
-                    ));
+                    );
+                    row = row.child(cell.when_some(number.filter(|_| ix == 1), |cell, number| {
+                        cell.role(gpui::Role::Button)
+                            .tabbable(cx)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .on_click(crate::views::feedback::show(number))
+                    }));
                 }
             }
             None => {
@@ -632,7 +641,7 @@ impl PublishView {
             }))
             .child(station)
             .child(main)
-            .child(self.gates(&key, gates, line.columns, cx));
+            .child(self.gates(&key, gates, pr.map(|pr| pr.number), line.columns, cx));
         if line.columns.round.is_some() {
             row = row.child(self.round_cell(
                 &key,
@@ -876,6 +885,7 @@ impl PublishView {
             .child(self.gates(
                 &key,
                 Some([theirs, checks_gate(Some(other)), review_gate(Some(other))]),
+                Some(other.number),
                 line.columns,
                 cx,
             ));

@@ -88,6 +88,7 @@ pub enum MenuAction {
         remote: String,
     },
     DeleteBookmark(String),
+    Feedback(u64),
     RerunCi(u64),
     FetchPr {
         remote: String,
@@ -945,6 +946,12 @@ fn bookmark_menu(
 
 fn pr_menu(pr: &PrSummary, remote: Option<&str>, review_bookmark_taken: bool) -> Vec<MenuSection> {
     let mut sections = vec![vec![
+        MenuItem::new(
+            "pr.feedback",
+            "Show Checks",
+            IconName::Eye,
+            MenuAction::Feedback(pr.number),
+        ),
         MenuItem::new(
             "pr.open",
             format!("Open PR #{} in Browser", pr.number),
@@ -2207,7 +2214,7 @@ mod tests {
         assert_eq!(
             sections(&menu),
             [
-                vec!["pr.open", "pr.copyUrl", "pr.copyNumber"],
+                vec!["pr.feedback", "pr.open", "pr.copyUrl", "pr.copyNumber"],
                 vec!["pr.rerunCi", "pr.fetch"]
             ]
         );

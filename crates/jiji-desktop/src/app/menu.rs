@@ -415,6 +415,7 @@ impl AppModel {
             MenuAction::DeleteBookmark(name) => self.mutate_quiet(cx, move |backend, path| {
                 backend.delete_bookmark(path, &name)
             }),
+            MenuAction::Feedback(number) => self.open_feedback(number, cx),
             MenuAction::RerunCi(number) => {
                 let Some(repo) = self.repo_path() else {
                     return;

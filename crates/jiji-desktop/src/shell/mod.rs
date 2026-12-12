@@ -427,6 +427,7 @@ impl Shell {
                 let view = match kind {
                     Overlay::Palette => crate::views::palette::build(window, cx),
                     Overlay::Search => crate::views::search::build(window, cx),
+                    Overlay::Feedback(number) => crate::views::feedback::build(number, window, cx),
                 };
                 self.overlay = Some((kind, view));
             } else {

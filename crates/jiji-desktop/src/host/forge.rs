@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use jiji_core::snapshot::{GitRemote, LandedCheck, RepoSnapshot, TakeOverRequest, TipCheck};
 use jiji_core::BackendError;
+use jiji_forge::github::feedback::Feedback;
 use jiji_forge::{
     detect_github_repo, execute_land, execute_ship, execute_submit, execute_take_over,
     no_github_remote, plan_give_back, plan_land, plan_ship, plan_submit, plan_take_over,
@@ -60,6 +61,7 @@ pub trait ForgeClient: Send + Sync {
     /// One pull request by number, open or not.
     fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary, ForgeError>;
     /// Re-run the failed CI on a pull request's head commit.
+    fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback, ForgeError>;
     fn rerun_failed_ci(&self, repo: &ForgeRepo, head: &str) -> Result<CiRerunReport, ForgeError>;
     fn publishing<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn Publishing + 'a>;
     fn land<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn LandForge + 'a>;
@@ -123,6 +125,10 @@ impl ForgeClient for GitHubClient {
 
     fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary, ForgeError> {
         self.pr_by_number(&repo.owner, &repo.name, number)
+    }
+
+    fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback, ForgeError> {
+        self.feedback(repo, number)
     }
 
     fn rerun_failed_ci(&self, repo: &ForgeRepo, head: &str) -> Result<CiRerunReport, ForgeError> {
@@ -487,6 +493,11 @@ impl Host {
     pub fn forge_pr(&self, repo_path: &str, number: u64) -> HostResult<PrSummary> {
         let (repo, client) = self.forge_client(repo_path)?;
         client.pr(&repo, number).map_err(Into::into)
+    }
+
+    pub fn feedback(&self, path: &str, number: u64) -> HostResult<Feedback> {
+        let (repo, client) = self.forge_client(path)?;
+        Ok(client.feedback(&repo, number)?)
     }
 
     /// Plan taking over the pull request `number`. Read-only: GitHub is

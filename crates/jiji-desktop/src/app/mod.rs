@@ -262,6 +262,7 @@ pub enum AppEvent {
 pub enum Overlay {
     Palette,
     Search,
+    Feedback(u64),
 }
 
 pub struct AppModel {

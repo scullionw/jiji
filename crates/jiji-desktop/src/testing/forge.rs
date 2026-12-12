@@ -22,6 +22,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use jiji_forge::github::feedback::{Annotation, Check, Feedback};
 use jiji_forge::github::{AsyncMerge, Restack};
 use jiji_forge::{
     ChecksRollup, CiRerunReport, ExistingComment, ForgeError, ForgeRepo, LandForge, MergeMethod,
@@ -360,6 +361,34 @@ impl ForgeClient for Fixture {
             .find(|pull| pull.summary.number == number)
             .map(|pull| github.summary(pull))
             .ok_or_else(|| ForgeError::NotFound(format!("pull request #{number} was not found")))
+    }
+
+    fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback, ForgeError> {
+        let pr = self.pr(repo, number)?;
+        let mut check = Check {
+            name: "Desktop tests".into(),
+            url: Some(format!("{}/checks", pr.url)),
+            ..Default::default()
+        };
+        check.state = match pr.checks {
+            ChecksRollup::Failing => {
+                check.annotations.push(Annotation {
+                    path: "src/lib/components/diff/FileHeader.svelte".into(),
+                    line: 11,
+                    message: "The sticky header overlaps the first row at 125% zoom.".into(),
+                });
+                "FAILURE"
+            }
+            ChecksRollup::Pending => "IN_PROGRESS",
+            _ => "SUCCESS",
+        }
+        .into();
+        Ok(Feedback {
+            url: pr.url,
+            title: pr.title,
+            checks: (pr.checks != ChecksRollup::None).then_some(check).into_iter().collect(),
+            partial: false,
+        })
     }
 
     /// Each failed workflow is sent back to work: its checks read as

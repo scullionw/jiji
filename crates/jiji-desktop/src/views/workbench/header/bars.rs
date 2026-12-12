@@ -809,18 +809,20 @@ impl WorkbenchView {
             PrTone::Merged => t.accent_strong,
             PrTone::Closed => t.danger,
         };
-        let url = pr.url.clone();
         let mut pr_chip = label_box(fg, Theme::fade(fg, 0.42))
             .id(("pr-chip", key))
-            .role(Role::Link)
+            .role(Role::Button)
             .aria_label(format!("{}, {}", badge.title, badge.tone.word()))
-            .aria_description("Open on GitHub")
+            .aria_description("Show checks")
             .tabbable(cx)
             .gap(px(4.))
             .cursor_pointer()
             .hover(|style| style.bg(t.bg_hover))
-            .tooltip(tooltip(format!("{} · open on GitHub", badge.title)))
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .tooltip(tooltip(format!(
+                "{} · show checks",
+                badge.title
+            )))
+            .on_click(crate::views::feedback::show(pr.number))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 crate::views::menu::pr_menu(pr.number),
@@ -830,7 +832,7 @@ impl WorkbenchView {
         for glyph in [badge.review, badge.checks].into_iter().flatten() {
             pr_chip = pr_chip.child(div().text_color(t.tone(glyph.tone)).child(glyph.glyph));
         }
-        out.push(pr_chip.child("↗").into_any_element());
+        out.push(pr_chip.into_any_element());
         if crate::logic::menu::can_rerun(pr) {
             // A failing PR offers the way back to green: ask GitHub
             // Actions to re-run only the failed jobs.

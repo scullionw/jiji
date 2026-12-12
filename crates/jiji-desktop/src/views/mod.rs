@@ -2,6 +2,7 @@
 
 mod bookmarks;
 mod conflicts;
+pub mod feedback;
 pub mod menu;
 pub mod operations;
 pub mod palette;

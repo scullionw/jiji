@@ -15,7 +15,7 @@ use gpui::{Context, Task};
 use jiji_core::snapshot::GitRemote;
 use jiji_forge::{AutoLandStatus, ForgeStatus, LandOptions, RepoPrState};
 
-use super::{AppModel, Breadcrumb};
+use super::{AppModel, Breadcrumb, Overlay};
 use crate::host::HostResult;
 use crate::store::{now_ms, Store};
 
@@ -148,6 +148,11 @@ pub fn is_interrupted(status: &AutoLandStatus) -> bool {
 }
 
 impl AppModel {
+    pub fn open_feedback(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Feedback(number));
+        cx.notify();
+    }
+
     // ── Forge connection ──
 
     /// Re-derive the connection when the on-screen repo's remotes change
@@ -166,6 +171,9 @@ impl AppModel {
                 cache_key(&previous),
                 (self.forge.status.clone(), self.forge.prs.clone()),
             );
+        }
+        if matches!(self.overlay, Some(Overlay::Feedback(_))) {
+            self.overlay = None;
         }
         self.forge.remotes_key = Some(remotes.clone());
         self.forge.sync_seq += 1;
