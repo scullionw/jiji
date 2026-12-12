@@ -120,7 +120,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Help, cx| cx.open_url(REPO_URL));
+    cx.on_action(|_: &Help, cx| crate::open_url(cx, REPO_URL));
     cx.on_action(|_: &About, _| crate::appkit::about_panel(crate::host::update::CURRENT_VERSION));
     cx.on_action(|_: &CheckUpdates, cx| {
         app(cx).update(cx, |model, cx| model.check_for_update_now(cx));

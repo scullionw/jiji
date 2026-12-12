@@ -1051,7 +1051,7 @@ impl PublishView {
                 .child(div().mt(px(10.)).child(self.text_button(
                     "forge-create-token",
                     "Create a token ↗",
-                    |_, _, cx| cx.open_url("https://github.com/settings/tokens"),
+                    |_, _, cx| crate::open_url(cx, "https://github.com/settings/tokens"),
                     cx,
                 )))
         };

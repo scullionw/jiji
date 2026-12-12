@@ -369,11 +369,15 @@ impl AppModel {
             MenuAction::ChooseRepo => self.choose_repo(cx),
             MenuAction::Undo => self.undo_last_mutation(cx),
             MenuAction::Section(section) => self.go_to_section(section, cx),
-            MenuAction::OpenUrl(url) => cx.open_url(&url),
+            MenuAction::OpenUrl(url) => crate::open_url(cx, &url),
             MenuAction::OpenInEditor { editor, path, line } => {
                 self.open_in_editor(&editor, path, line, cx)
             }
-            MenuAction::RevealInFinder(path) => cx.reveal_path(Path::new(&path)),
+            MenuAction::RevealInFinder(path) => {
+                if crate::headless::allow_launch().is_ok() {
+                    cx.reveal_path(Path::new(&path));
+                }
+            }
             MenuAction::OpenInTerminal(path) => self.open_in_terminal(&path, cx),
             MenuAction::ResolveConflict { change_id, path } => {
                 let repo = self.repo_path();

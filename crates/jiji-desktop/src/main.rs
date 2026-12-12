@@ -67,6 +67,14 @@ fn pick_mono(installed: &[String], loads: impl Fn(&str) -> bool) -> SharedString
     "Menlo".into()
 }
 
+fn open_url(cx: &gpui::App, url: &str) {
+    if (url.starts_with("https://") || url.starts_with("http://"))
+        && headless::allow_launch().is_ok()
+    {
+        cx.open_url(url);
+    }
+}
+
 fn main() {
     if std::env::args_os().nth(1).is_some() {
         std::process::exit(jiji_cli::run(std::env::args_os()));

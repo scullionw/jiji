@@ -668,7 +668,7 @@ impl Shell {
                 .bg(t.btn_bg)
                 .cursor_pointer()
                 .hover(|style| style.bg(t.btn_hover))
-                .on_click(move |_, _, cx| cx.open_url(url))
+                .on_click(move |_, _, cx| crate::open_url(cx, url))
                 .child(
                     div()
                         .text_size(px(TEXT_S))

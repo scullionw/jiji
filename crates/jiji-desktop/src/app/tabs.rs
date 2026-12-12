@@ -446,6 +446,9 @@ impl AppModel {
 
     /// The open dialog: a folder, opened like any other route.
     pub fn choose_repo(&mut self, cx: &mut Context<Self>) {
+        if crate::headless::allow_launch().is_err() {
+            return;
+        }
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,

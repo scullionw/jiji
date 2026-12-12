@@ -58,7 +58,7 @@ fn link(id: impl Into<gpui::ElementId>, label: &str, url: &str) -> crate::ui::Bt
         .small()
         .ghost()
         .tooltip(url.clone())
-        .on_click(move |_, _, cx| cx.open_url(&url))
+        .on_click(move |_, _, cx| crate::open_url(cx, &url))
 }
 
 impl Panel {

@@ -123,6 +123,7 @@ impl AppModel {
         self.tab_mut().ui.resolving_conflict = Some((change_id.clone(), file_path.clone()));
         cx.notify();
         let task = self.mutate(cx, move |backend, path| {
+            crate::headless::allow_launch().map_err(BackendError::MutationFailed)?;
             backend.resolve_conflict(path, &change_id, &file_path)
         });
         cx.spawn(async move |this, cx| {

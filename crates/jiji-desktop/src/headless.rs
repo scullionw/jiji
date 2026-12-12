@@ -31,6 +31,16 @@ pub const SUPPORTED: bool = cfg!(feature = "headless");
 /// How to get a build that can.
 pub const HOW: &str = "build with `--features headless`";
 
+/// The platform still handles links and launches in a hidden window.
+pub fn allow_launch() -> Result<(), String> {
+    if SUPPORTED && std::env::var("JIJI_HEADLESS").as_deref() == Ok("1") {
+        let message = "External windows are disabled during headless runs";
+        log::info!("{message}");
+        return Err(message.to_owned());
+    }
+    Ok(())
+}
+
 /// Write the window's current frame to `path` as a PNG, at the display's
 /// scale.
 #[cfg(feature = "headless")]

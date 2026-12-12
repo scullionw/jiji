@@ -372,7 +372,7 @@ impl PublishView {
                 gpui::MouseButton::Right,
                 crate::views::menu::pr_menu(number),
             )
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, _, cx| crate::open_url(cx, &url))
             .child(format!("#{number}"))
             .into_any_element()
     }
@@ -766,7 +766,7 @@ impl PublishView {
                  its branch; Land points it at trunk when its base lands. Take over \
                  makes it a part of this stack",
             ))
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, _, cx| crate::open_url(cx, &url))
             .child(
                 div()
                     .flex_shrink_0()
