@@ -10,7 +10,7 @@ use gpui::{
 use jiji_core::snapshot::{OpEffectKind, OperationItem};
 
 use super::ConfirmPlan;
-use crate::app::{app, AppModel};
+use crate::app::{app, AppModel, Overlay, UiIntent};
 use crate::logic::ops::{
     clock_time, group_operations, is_root_op, now, op_kind, ops_since, OpKind, TimelineRow,
 };
@@ -641,15 +641,29 @@ impl Render for OperationsView {
         root.child(
             v_flex()
                 .size_full()
-                .child(page_bar_marked(
-                    Some((
-                        crate::app::Section::Operations.glyph(),
-                        crate::app::Section::Operations.hue(&theme(cx)),
-                    )),
-                    "Operations",
-                    Some(ops.len().to_string()),
-                    cx,
-                ))
+                .child(
+                    page_bar_marked(
+                        Some((
+                            crate::app::Section::Operations.glyph(),
+                            crate::app::Section::Operations.hue(&theme(cx)),
+                        )),
+                        "Operations",
+                        Some(ops.len().to_string()),
+                        cx,
+                    )
+                    .when(snapshot.backend == "jj-lib", |bar| {
+                        bar.child(div().flex_1()).child(
+                            btn("hidden", "Hidden changes…")
+                                .small()
+                                .icon(IconName::Restore)
+                                .on_click(|_, _, cx| {
+                                    app(cx).update(cx, |model, cx| {
+                                        model.send_intent(UiIntent::Show(Overlay::Hidden), cx)
+                                    })
+                                }),
+                        )
+                    }),
+                )
                 .child(
                     div()
                         .relative()

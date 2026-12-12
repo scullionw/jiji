@@ -408,6 +408,19 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             );
         }
         if avail.abandon {
+            if snapshot.backend == "jj-lib" {
+                items.push(
+                    item(
+                        "change.hide",
+                        "Change",
+                        "Hide change…",
+                        IconName::Eye,
+                        intent(UiIntent::Show(crate::app::Overlay::Hide)),
+                    )
+                    .hint(at.clone())
+                    .keywords("shelve stash put aside stack"),
+                );
+            }
             items.push(
                 item(
                     "change.abandon",
@@ -471,6 +484,18 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     }
 
     if let Some(snapshot) = ctx.snapshot {
+        if snapshot.backend == "jj-lib" {
+            items.push(
+                item(
+                    "repo.hidden",
+                    "Repository",
+                    "Unhide changes…",
+                    IconName::Restore,
+                    intent(UiIntent::Show(crate::app::Overlay::Hidden)),
+                )
+                .keywords("hidden archive restore unshelve stash"),
+            );
+        }
         items.push(
             item(
                 "view.graph",

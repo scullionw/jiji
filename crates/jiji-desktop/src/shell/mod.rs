@@ -433,6 +433,7 @@ impl Shell {
                 let view = match kind {
                     Overlay::Palette => crate::views::palette::build(window, cx),
                     Overlay::Search => crate::views::search::build(window, cx),
+                    Overlay::Hide | Overlay::Hidden => crate::views::archive::build(kind, window, cx),
                     Overlay::Feedback(number) => crate::views::feedback::build(number, window, cx),
                 };
                 self.overlay = Some((kind, view));
@@ -463,6 +464,11 @@ impl Shell {
     pub fn section<V: 'static>(&self) -> Option<Entity<V>> {
         let (_, view) = self.content.as_ref()?;
         view.clone().downcast().ok()
+    }
+
+    #[cfg(test)]
+    pub fn overlay<V: 'static>(&self) -> Option<Entity<V>> {
+        self.overlay.as_ref()?.1.clone().downcast().ok()
     }
 
     fn rest_focus(&self, window: &mut Window, cx: &mut App) {

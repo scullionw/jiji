@@ -204,6 +204,11 @@ impl AppModel {
             return;
         }
         let section = match intent {
+            UiIntent::Show(overlay) => {
+                self.overlay = Some(overlay);
+                cx.notify();
+                return;
+            }
             UiIntent::Land { .. }
             | UiIntent::Ship { .. }
             | UiIntent::TakeOver { .. }

@@ -1,5 +1,6 @@
 //! The section views and the overlays above them.
 
+pub mod archive;
 mod bookmarks;
 mod conflicts;
 mod dialog;

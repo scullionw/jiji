@@ -213,7 +213,7 @@ impl Host {
 
     /// Post-mutation reload: the mutation already synced the working copy
     /// and git state, so this only reads and republishes.
-    fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
+    pub(crate) fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
         let snapshot = self
             .backend
             .open_with(Path::new(path), &self.view_for(path))?;

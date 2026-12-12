@@ -39,7 +39,8 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   before or after another change. Merge branches with a change that has
   several parents (`jj new A B`). Keep both copies of a divergent change
   by giving one a fresh change ID. Undo a rewrite from the status bar or
-  restore any point in the operation log.
+  restore any point in the operation log. Use **Hide Change** to put aside
+  unpublished work and **Operations → Hidden changes** to recover it later.
 - **Resolve conflicts.** Pick a side for each text conflict, keep both in
   order, or restore the base. Apply one file at a time and leave other
   regions open. Whole-file choices and external merge tools are available too.

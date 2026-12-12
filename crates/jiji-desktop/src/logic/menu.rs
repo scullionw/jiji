@@ -581,6 +581,14 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
         ));
     }
     if avail.abandon {
+        if snapshot.backend == "jj-lib" {
+            change.push(MenuItem::new(
+                "change.hide",
+                "Hide Change…",
+                IconName::Eye,
+                intent(UiIntent::Show(crate::app::Overlay::Hide)),
+            ));
+        }
         change.push(
             MenuItem::new(
                 "change.abandon",

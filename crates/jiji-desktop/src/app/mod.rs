@@ -128,6 +128,7 @@ pub enum UiIntent {
     Squash,
     Absorb,
     Abandon,
+    Show(Overlay),
     /// With a mode the comparison applies directly; without one the
     /// compare panel opens for picking.
     Compare(Option<CompareMode>),
@@ -265,6 +266,8 @@ pub enum Overlay {
     Palette,
     Search,
     Feedback(u64),
+    Hide,
+    Hidden,
 }
 
 pub struct AppModel {
