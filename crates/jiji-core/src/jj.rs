@@ -4161,8 +4161,14 @@ fn git_remotes(store: &Arc<Store>) -> Vec<GitRemote> {
         .filter(|name| name != REMOTE_NAME_FOR_LOCAL_GIT_REPO.as_str())
         .filter_map(|name| {
             let url = config.string(format!("remote.{name}.url").as_str())?;
+            let push_url = git_repo.find_remote(name.as_str()).ok().and_then(|remote| {
+                let mut urls = remote.urls(gix::remote::Direction::Push);
+                let first = urls.next()?;
+                urls.next().is_none().then(|| first.to_string())
+            });
             Some(GitRemote {
                 name,
+                push_url,
                 url: url.to_string(),
             })
         })
@@ -14208,6 +14214,31 @@ mod tests {
             .status
             .success()
             .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+    }
+
+    #[test]
+    fn snapshots_distinguish_push_destinations_from_fetch_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        build_colocated_repo(root, &backend);
+        let add = |key: &str, url: &str| git(root, &["config", "--add", key, url]);
+        let remote = || backend.open(root).unwrap().git_remotes.remove(0);
+        let url = "https://github.com/o/r.git";
+        add("remote.origin.url", url);
+        assert_eq!(remote(), GitRemote::new("origin", url));
+        add(
+            "url.git@github.com:me/.pushInsteadOf",
+            "https://github.com/o/",
+        );
+        assert_eq!(
+            remote().push_url.as_deref(),
+            Some("git@github.com:me/r.git")
+        );
+        add("remote.origin.pushurl", "git@github.com:o/r.git");
+        assert_eq!(remote().push_url.as_deref(), Some("git@github.com:o/r.git"));
+        add("remote.origin.pushurl", "git@github.com:them/r.git");
+        assert_eq!(remote().push_url, None);
     }
 
     #[test]

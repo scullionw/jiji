@@ -267,6 +267,7 @@ pub fn plan_ship(
     remote: &str,
     head_id: &str,
 ) -> Result<ShipPlan, ForgeError> {
+    crate::remote::check_push(snapshot, remote)?;
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.
     let chosen = prs.map(|prs| crate::takeover::for_plans(prs, snapshot, Some(remote)));
@@ -1341,10 +1342,7 @@ mod tests {
 
     #[test]
     fn ship_uses_the_same_remote_with_or_without_a_github_token() {
-        let git = |name: &str, url: &str| GitRemote {
-            name: name.into(),
-            url: url.into(),
-        };
+        let git = GitRemote::new;
         let mut remotes = vec![git("mirror", "/tmp/mirror.git")];
         assert!(ship_target(&[]).is_none());
         assert_eq!(ship_target(&remotes), Some((&remotes[0], None)));

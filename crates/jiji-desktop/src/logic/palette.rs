@@ -1582,10 +1582,7 @@ mod tests {
             "repo.fetch"
         ));
         let remoted = RepoSnapshot {
-            git_remotes: vec![GitRemote {
-                name: "origin".into(),
-                url: "https://example.com/r.git".into(),
-            }],
+            git_remotes: vec![GitRemote::new("origin", "https://example.com/r.git")],
             ..stack()
         };
         assert!(has(

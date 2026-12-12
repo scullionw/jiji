@@ -438,6 +438,20 @@ pub struct BookmarkState {
 pub struct GitRemote {
     pub name: String,
     pub url: String,
+    /// Effective destination after Git URL rewrites. None if there isn't
+    /// exactly one. Keep credentials out of serialized previews.
+    #[serde(skip)]
+    pub push_url: Option<String>,
+}
+
+impl GitRemote {
+    pub fn new(name: &str, url: &str) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            push_url: Some(url.into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

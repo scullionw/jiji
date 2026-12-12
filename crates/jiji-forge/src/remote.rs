@@ -72,6 +72,28 @@ pub fn parse_github_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
     })
 }
 
+/// A preview may name only one destination. Allow different transports
+/// to the same GitHub repository, never another project or a mirror.
+pub(crate) fn check_push(
+    snapshot: &jiji_core::snapshot::RepoSnapshot,
+    name: &str,
+) -> Result<(), ForgeError> {
+    let Some(remote) = snapshot.git_remotes.iter().find(|r| r.name == name) else {
+        return Ok(());
+    };
+    let matches = remote.push_url.as_deref().is_some_and(|push| {
+        push == remote.url
+            || parse_github_url(name, &remote.url)
+                .is_some_and(|repo| parse_github_url(name, push).as_ref() == Some(&repo))
+    });
+    if !matches {
+        return Err(ForgeError::Plan(format!(
+            "Check the push URL for {name}. This plan needs one push destination matching the fetched repository."
+        )));
+    }
+    Ok(())
+}
+
 /// Pick the GitHub repo Jiji should talk to from a repo's git remotes,
 /// ranked like jj ranks remotes for `trunk()`: origin, then upstream, then
 /// the rest in name order. Non-GitHub remotes are skipped.
@@ -150,6 +172,22 @@ mod tests {
 
     fn repo(url: &str) -> Option<ForgeRepo> {
         parse_github_url("origin", url)
+    }
+
+    #[test]
+    fn a_publish_destination_must_match_the_preview() {
+        use jiji_core::snapshot::GitRemote;
+        let mut snap = crate::test_support::snapshot(vec![], vec![]);
+        snap.git_remotes
+            .push(GitRemote::new("origin", "git@github.com:me/r"));
+        for (url, ok) in [
+            (Some("https://github.com/me/r.git"), true),
+            (Some("https://github.com/team/r"), false),
+            (None, false),
+        ] {
+            snap.git_remotes[0].push_url = url.map(String::from);
+            assert_eq!(check_push(&snap, "origin").is_ok(), ok);
+        }
     }
 
     #[test]

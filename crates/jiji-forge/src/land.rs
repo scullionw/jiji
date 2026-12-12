@@ -1538,6 +1538,7 @@ pub fn plan_land(
     vcs: &dyn LandVcs,
     options: &LandOptions,
 ) -> Result<LandPlan, ForgeError> {
+    crate::remote::check_push(snapshot, &repo.remote)?;
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
