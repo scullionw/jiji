@@ -1044,9 +1044,9 @@ not stop the job.
 The desktop and CLI save progress and merge rules in `autoland.json` in the
 Jiji data directory. A saved job is tied to its workspace, head bookmark,
 Git remote and GitHub project. If the remote now points elsewhere, check
-the new destination and start a fresh watch. For older jobs without a
-recorded destination, Jiji checks any saved PR links before recording
-the current destination on the first resume.
+the new destination and start a fresh watch. To resume an older job with
+no recorded destination, Jiji needs at least one saved PR link. All the
+links, including those of merged PRs, must point to this project.
 Stop a watch before resuming it in the other interface. Publish refreshes
 saved jobs when the window regains focus. Only the process running a watch
 can stop it.
@@ -1058,17 +1058,22 @@ original file intact. Use `--state-file PATH` on `watch` or `jobs` to work
 exclusively with a separate file.
 
 `--resume` restores that stack's progress and options after a stop, crash, or
-restart, then checks fresh repository and GitHub facts. Saved bypass is shown
-in the output; `--no-bypass` disables it and `--method auto` restores automatic
-method selection. A missing or corrupt resume record is reported, not replaced
-silently. A completed job cannot be resumed. Without `--resume`, a new watch
-starts with default options unless overridden explicitly.
+restart, then checks fresh repository and GitHub facts. `--no-bypass` clears
+a saved bypass and `--method auto` restores automatic method selection.
+Start a fresh watch if the job is missing or already finished.
 
-CLI writes and desktop auto-land jobs share an OS lock across all workspaces
-of the same repository (`.jj/repo/jiji/cli.lock`). The lock is released on exit,
-including a crash. Each job saves only its own progress under a short file
-lock. Other desktop actions, jj and git still rely on the engine's fresh
-repository and PR-head checks.
+If `autoland.json` is damaged, Jiji reads the jobs it can and saves a copy
+as `autoland-damaged-*.json` before the next write. It leaves unknown file
+versions and damaged files supplied with `--state-file` alone.
+
+Only one watch can run for a head bookmark across the repository's
+workspaces. It holds the shared writer lock (`.jj/repo/jiji/cli.lock`)
+at startup and during each round. Between rounds you can run another CLI
+write, change a stack in Publish, or hide or restore work. If a write is
+still running when a round comes due, the watch waits. It also waits out
+GitHub rate limits without counting that time against its retry budget.
+You can dismiss a finished job while another runs. External `jj` and
+`git` commands don't take this lock.
 
 ## Review and authentication
 
