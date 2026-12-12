@@ -10,9 +10,7 @@ use crate::{
     vcs::LocalVcs, Error, ForgeContext, Result,
 };
 
-/// Exact workspace paths matter even when sibling workspaces share a lock.
-/// Recognize the previous CLI file on read. Only an explicit watch writes.
-pub fn saved_jobs(repo: &Path, file: Option<&Path>) -> Result<(PathBuf, Vec<AutoLandRecord>)> {
+fn state_path(file: Option<&Path>) -> Result<PathBuf> {
     let path = file
         .map(Path::to_owned)
         .unwrap_or_else(|| prefs::data_dir().join(prefs::AUTOLAND));
@@ -21,6 +19,13 @@ pub fn saved_jobs(repo: &Path, file: Option<&Path>) -> Result<(PathBuf, Vec<Auto
             "--state-file must name a file, not a directory",
         ));
     }
+    Ok(path)
+}
+
+/// Exact workspace paths matter even when sibling workspaces share a lock.
+/// Recognize the previous CLI file on read. Only an explicit watch writes.
+pub fn saved_jobs(repo: &Path, file: Option<&Path>) -> Result<(PathBuf, Vec<AutoLandRecord>)> {
+    let path = state_path(file)?;
     let read = |path: &Path| -> Result<Vec<AutoLandRecord>> {
         let mut records = read_autoland_records(path).map_err(|err| {
             Error::new(
@@ -87,7 +92,12 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         &forge.prs,
         args.land.write.head.as_deref(),
     )?)?;
-    let (path, records) = saved_jobs(&vcs.path, args.state_file.as_deref())?;
+    let file = args.state_file.as_deref();
+    let (path, records) = if args.resume {
+        saved_jobs(&vcs.path, file)?
+    } else {
+        (state_path(file)?, Vec::new())
+    };
     let mut initial = initial_state(&records, &forge.repo, &snapshot.repo_path, &head, &args)?;
     initial.pin_repo(&forge.repo)?;
     // Preview uses the saved options too, with no record or lock file writes.

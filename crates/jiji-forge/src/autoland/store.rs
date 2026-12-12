@@ -76,22 +76,71 @@ struct Records<'a> {
     records: &'a [AutoLandRecord],
 }
 
-/// Only a missing file is empty. Never overwrite a corrupt or newer store.
+/// Reads never rewrite the store. One broken job should not hide its peers.
 pub fn read_autoland_records(path: &Path) -> io::Result<Vec<AutoLandRecord>> {
+    load(path, false)
+}
+
+fn load(path: &Path, updating: bool) -> io::Result<Vec<AutoLandRecord>> {
+    let managed = path == crate::prefs::data_dir().join(crate::prefs::AUTOLAND);
+    read_store(path, updating, managed)
+}
+
+fn read_store(path: &Path, updating: bool, managed: bool) -> io::Result<Vec<AutoLandRecord>> {
     let bytes = match fs::read(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         result => result?,
     };
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    match value["version"].as_u64() {
-        Some(2) => Ok(serde_json::from_value(value["records"].take())?),
-        // v1 put the version alongside a single record.
-        Some(1) => Ok(vec![serde_json::from_value(value)?]),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Unsupported auto-land record format",
-        )),
+    let mut damaged = false;
+    let mut records = Vec::new();
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(mut value) => {
+            let rows = match value["version"].as_u64() {
+                Some(1) => vec![value],
+                Some(2) if managed && !value["records"].is_array() => {
+                    damaged = true;
+                    vec![]
+                }
+                Some(2) => serde_json::from_value(value["records"].take())?,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Unsupported auto-land record format",
+                    ))
+                }
+            };
+            for row in rows {
+                match serde_json::from_value(row) {
+                    Ok(job) => records.push(job),
+                    Err(_) if managed => damaged = true,
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        Err(_) if managed => damaged = true,
+        Err(err) => return Err(err.into()),
     }
+    if damaged {
+        if updating {
+            // Keep the exact original before the first replacement. Never
+            // repair on a read, on an unknown version, or over a custom file.
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let mut copy = tempfile::Builder::new()
+                .prefix("autoland-damaged-")
+                .suffix(".json")
+                .tempfile_in(dir)?;
+            io::Write::write_all(&mut copy, &bytes)?;
+            copy.as_file().sync_all()?;
+            let (_, backup) = copy.keep()?;
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
+            log::warn!("Saved the damaged auto-land file at {}", backup.display());
+        } else if records.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,
+                "The auto-land file is damaged. Queue a new watch to keep a backup and start fresh."));
+        }
+    }
+    Ok(records)
 }
 
 impl AutoLandRecord {
@@ -153,7 +202,7 @@ fn update(
     name.push(".lock");
     let lock = lock_file(Path::new(&name))?;
     lock.lock()?;
-    let mut records = read_autoland_records(path)?;
+    let mut records = load(path, true)?;
     edit(&mut records)?;
     if records.is_empty() {
         match fs::remove_file(path) {
@@ -215,6 +264,37 @@ mod tests {
             job.dismiss(&path).unwrap();
         }
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_damaged_job_keeps_its_peers_and_the_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::prefs::AUTOLAND);
+        let state = AutoLandState::queued("topic", crate::test_support::forge_repo());
+        let jobs = AutoLandRecord::publish(&path, "/a", &state).unwrap();
+        let data = serde_json::json!({"version":2,"records":[jobs[0], {}]}).to_string();
+        fs::write(&path, &data).unwrap();
+        let read = |updating| read_store(&path, updating, true);
+        assert_eq!(read(false).unwrap(), jobs);
+        assert_eq!(fs::read_to_string(&path).unwrap(), data);
+        assert_eq!(read(true).unwrap(), jobs);
+        fs::write(&path, "truncated").unwrap();
+        assert!(read(false).is_err());
+        assert!(read(true).unwrap().is_empty());
+        assert!(AutoLandRecord::publish(&path, "/a", &state).is_err()); // custom path
+        let originals: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("autoland-damaged-")
+            })
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(originals.contains(&data) && originals.contains(&"truncated".into()));
+        fs::write(&path, r#"{"version":99,"records":[]}"#).unwrap();
+        assert!(read(true).is_err());
     }
 
     #[test]
