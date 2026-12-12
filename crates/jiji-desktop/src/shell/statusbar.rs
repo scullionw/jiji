@@ -457,7 +457,6 @@ mod tests {
             assert_eq!(m.repo_path().as_deref(), sibling.to_str());
             assert_eq!(m.snapshot().unwrap().operations[0].id, before);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -489,6 +488,5 @@ mod tests {
         cx.run_until_parked();
         model.read_with(&cx, |model, _| assert_eq!(model.ui().error, None));
         assert!(cx.debug_bounds("status-error").is_none());
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

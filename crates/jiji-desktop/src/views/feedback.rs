@@ -229,6 +229,5 @@ mod tests {
         model.read_with(cx, |model, _| assert_eq!(model.overlay, None));
         assert_eq!(focused(cx), before);
         assert!(fixture.take_asked().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

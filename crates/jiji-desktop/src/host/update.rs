@@ -675,9 +675,11 @@ mod tests {
 
     /// An installed `Jiji.app` and a staged archive beside it, as a
     /// download leaves them.
-    fn staged_beside_installed(name: &str, archive: &str) -> (PathBuf, PathBuf, Staged) {
-        let dir = std::env::temp_dir().join(format!("jiji-update-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn staged_beside_installed(
+        name: &str,
+        archive: &str,
+    ) -> (crate::testing::Scratch, PathBuf, Staged) {
+        let dir = crate::testing::scratch(name);
         let bundle = dir.join("Applications/Jiji.app");
         std::fs::create_dir_all(bundle.join("Contents")).unwrap();
         std::fs::write(
@@ -716,13 +718,12 @@ mod tests {
             1
         );
         assert_eq!(std::fs::read_dir(dir.join("updates")).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_staged_update_changed_after_verifying_never_installs() {
         // Downloaded and verified, then another archive took its place.
-        let (dir, bundle, staged) = staged_beside_installed("changed", OTHER_ARCHIVE);
+        let (_dir, bundle, staged) = staged_beside_installed("changed", OTHER_ARCHIVE);
         let refused = install(TEST_KEY, &staged, &bundle);
         assert_eq!(refused, Err(InstallError::Unverified));
         assert_eq!(installed(&bundle), "the installed release\n");
@@ -734,6 +735,5 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("installed Jiji is unchanged"), "{why}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

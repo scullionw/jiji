@@ -799,6 +799,5 @@ mod tests {
         assert!(!take_crash_mark(&dir.join("data")));
         model.update(cx, |model, cx| model.dismiss_crash_notice(cx));
         model.read_with(cx, |model, _| assert!(!model.crashed));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

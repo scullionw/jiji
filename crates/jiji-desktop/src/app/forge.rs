@@ -607,7 +607,6 @@ mod tests {
         // The run's checks are off; the saved choice is not touched.
         let saved = Store::at(dir.join("data")).pref::<u32>("upstream.interval");
         assert_eq!(saved, Some(5));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -640,6 +639,5 @@ mod tests {
             assert!(!model.forge.connection_ready());
             assert!(model.forge.prs.is_none());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

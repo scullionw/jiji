@@ -235,7 +235,6 @@ mod tests {
                 })
             );
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A 2560×1440 display with a 25-point menu bar and a 70-point Dock.

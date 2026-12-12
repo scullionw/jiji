@@ -372,9 +372,7 @@ mod tests {
     #[test]
     fn installed_launcher_preserves_arguments_and_opens_the_cwd_by_default() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("jiji-launcher-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("launcher");
         let executable = dir.join("Jiji's executable");
         std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -395,17 +393,10 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(result.stdout).unwrap(), "open\n.\n");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// An empty folder of the test's own.
     #[cfg(unix)]
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("jiji-other-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::testing::scratch;
 
     #[cfg(unix)]
     fn executable(path: &Path, body: &str) {
@@ -434,7 +425,6 @@ mod tests {
             find_other(&[empty, cargo.clone()], None, VERSION_LIMIT),
             other(&cargo.join("jiji"), Some("0.4.0"))
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
@@ -456,14 +446,13 @@ mod tests {
         std::fs::remove_file(home.join("jiji")).unwrap();
         std::os::unix::fs::symlink(&launcher, home.join("jiji")).unwrap();
         assert_eq!(find_other(&dirs, Some(&launcher), VERSION_LIMIT), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
     #[test]
     fn no_jiji_or_one_that_cannot_run_or_this_very_build_gives_nothing() {
         let dir = scratch("nothing");
-        let dirs = std::slice::from_ref(&dir);
+        let dirs = &[dir.to_path_buf()];
         assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
         std::fs::write(dir.join("jiji"), "#!/bin/sh\necho 'jiji 0.4.0'\n").unwrap();
         assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
@@ -473,7 +462,6 @@ mod tests {
             &format!("#!/bin/sh\necho 'jiji {version}'\n"),
         );
         assert_eq!(find_other(dirs, None, VERSION_LIMIT), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
@@ -484,9 +472,8 @@ mod tests {
         executable(&dir.join("jiji"), "#!/bin/sh\nsleep 5\necho 'jiji 0.4.0'\n");
         let limit = Duration::from_millis(300);
         let started = std::time::Instant::now();
-        let found = find_other(std::slice::from_ref(&dir), None, limit);
+        let found = find_other(&[dir.to_path_buf()], None, limit);
         assert!(started.elapsed() < limit + Duration::from_secs(1));
         assert_eq!(found, other(&dir.join("jiji"), None));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

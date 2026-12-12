@@ -182,7 +182,6 @@ mod tests {
         reopened.write("a new session\n");
         assert_eq!(read(&path), "a new session\n");
         assert_eq!(std::fs::metadata(&previous).unwrap().len(), MAX_LOG);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -209,6 +208,5 @@ mod tests {
         );
         assert!(take_crash_mark(&dir));
         assert!(!take_crash_mark(&dir));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

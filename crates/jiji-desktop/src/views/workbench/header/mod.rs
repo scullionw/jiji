@@ -1337,7 +1337,7 @@ mod tests {
     ) -> (
         gpui::Entity<AppModel>,
         gpui::WindowHandle<Shell>,
-        std::path::PathBuf,
+        crate::testing::Scratch,
     ) {
         let dir = crate::testing::scratch(name);
         let model = crate::testing::install(&dir, cx);
@@ -1528,7 +1528,6 @@ mod tests {
             !part.is_empty() && part.len() < combined.len() && combined.contains(&part),
             "{part:?} of {combined:?}"
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Drag the grip on `field`'s bottom edge by `dy`.
@@ -1634,7 +1633,6 @@ mod tests {
         assert_eq!(height(&mut cx, field), auto + 36.);
         drag_grip(&mut cx, field, -19.);
         assert_eq!(height(&mut cx, field), auto + 18.);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1684,12 +1682,11 @@ mod tests {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         squash(&mut cx);
         assert_eq!(fold(&mut cx), Some(open));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn only_the_describe_editor_is_spell_checked(cx: &mut TestAppContext) {
-        let (_model, window, dir) = editing("spell-checked", cx);
+        let (_model, window, _dir) = editing("spell-checked", cx);
         window
             .update(cx, |shell, _, cx| {
                 let workbench = shell
@@ -1708,12 +1705,11 @@ mod tests {
                 assert_eq!(checked, [true, false, false, false, false, false]);
             })
             .unwrap();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn an_unsaved_description_survives_a_visit_to_another_section(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing("draft-section", cx);
+        let (model, window, _dir) = editing("draft-section", cx);
 
         // ⌘5 replaces the workbench with Operations: the editor goes with
         // the view it lived in.
@@ -1726,12 +1722,11 @@ mod tests {
 
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn an_unsaved_description_survives_a_visit_to_another_tab(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing("draft-tab", cx);
+        let (model, window, _dir) = editing("draft-tab", cx);
 
         cx.simulate_keystrokes(window.into(), "cmd-t");
         model.read_with(cx, |model, _| assert_eq!(model.tabs.len(), 2));
@@ -1740,7 +1735,6 @@ mod tests {
 
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ── Ported from the Tauri app's ChangeHeader.test.ts ──
@@ -1753,7 +1747,7 @@ mod tests {
     ) -> (
         gpui::Entity<AppModel>,
         gpui::WindowHandle<Shell>,
-        std::path::PathBuf,
+        crate::testing::Scratch,
     ) {
         let dir = crate::testing::scratch(name);
         let (model, repo) = crate::testing::install_mock(&dir, cx);
@@ -1816,19 +1810,18 @@ mod tests {
 
     #[gpui::test]
     fn esc_keeps_an_unsaved_draft_and_reopening_restores_it(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-esc", cx);
+        let (model, window, _dir) = editing_mock("draft-esc", cx);
         cx.simulate_keystrokes(window.into(), "escape");
         assert_eq!(editor_text(window, cx), None);
         assert_eq!(kept(&model, WC, cx).as_deref(), Some(DRAFT));
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
         assert!(header_of(window, cx, |header| header.draft_restored));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_draft_stays_with_its_change_while_another_is_selected(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-selection", cx);
+        let (model, window, _dir) = editing_mock("draft-selection", cx);
         model.update(cx, |model, cx| {
             model.select_node(Some("mvkortsq".into()), cx)
         });
@@ -1839,12 +1832,11 @@ mod tests {
         cx.run_until_parked();
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_saved_description_leaves_no_draft(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-saved", cx);
+        let (model, window, _dir) = editing_mock("draft-saved", cx);
         workbench_do(window, cx, |view, window, cx| {
             view.save_description(window, cx)
         });
@@ -1854,12 +1846,11 @@ mod tests {
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
         assert!(!header_of(window, cx, |header| header.draft_restored));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_draft_is_never_offered_over_a_description_changed_elsewhere(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-elsewhere", cx);
+        let (model, window, _dir) = editing_mock("draft-elsewhere", cx);
         cx.simulate_keystrokes(window.into(), "escape");
         // `jj describe` in a terminal, and the watcher's refresh.
         let next = model.read_with(cx, |model, _| {
@@ -1880,12 +1871,11 @@ mod tests {
             editor_text(window, cx).as_deref(),
             Some("Described from the CLI")
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn discarding_a_restored_draft_goes_back_to_the_description(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-discard", cx);
+        let (model, window, _dir) = editing_mock("draft-discard", cx);
         cx.simulate_keystrokes(window.into(), "escape");
         open_editor(&model, cx);
         workbench_do(window, cx, |view, window, cx| {
@@ -1894,12 +1884,11 @@ mod tests {
         assert_eq!(editor_text(window, cx).as_deref(), Some(""));
         cx.simulate_keystrokes(window.into(), "escape");
         assert_eq!(kept(&model, WC, cx), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_editor_stays_open_with_its_text_through_a_refresh(cx: &mut TestAppContext) {
-        let (model, window, dir) = editing_mock("draft-refresh", cx);
+        let (model, window, _dir) = editing_mock("draft-refresh", cx);
         // A watcher tick republishes the same change as a new snapshot.
         let again = model.read_with(cx, |model, _| (*model.snapshot().unwrap().clone()).clone());
         model.update(cx, |model, cx| {
@@ -1907,6 +1896,5 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

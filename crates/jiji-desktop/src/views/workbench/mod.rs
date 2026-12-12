@@ -1073,7 +1073,7 @@ mod tests {
         name: &str,
         cx: &mut TestAppContext,
     ) -> (
-        std::path::PathBuf,
+        crate::testing::Scratch,
         gpui::Entity<AppModel>,
         WindowHandle<Shell>,
     ) {
@@ -1088,7 +1088,7 @@ mod tests {
 
     #[gpui::test]
     fn zoom_tracks_both_diffs_and_resets(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("zoom", cx);
+        let (_dir, model, window) = mock_workbench("zoom", cx);
         let view = workbench(window, cx);
         let graph = view.read_with(cx, |v, _| v.graph_focus.clone());
         window
@@ -1105,12 +1105,11 @@ mod tests {
                 );
             });
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn absorb_does_nothing_until_confirmed(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("absorb", cx);
+        let (_dir, model, window) = mock_workbench("absorb", cx);
         let view = workbench(window, cx);
         let open = |cx: &mut TestAppContext| {
             model.update(cx, |m, cx| m.send_intent(crate::app::UiIntent::Absorb, cx));
@@ -1132,13 +1131,12 @@ mod tests {
                 .summary
                 .starts_with("Absorbed"));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn shift_drop_waits_for_the_source_diff_and_confirmation(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
-        let (dir, model, window) = mock_workbench("drop-squash", cx);
+        let (_dir, model, window) = mock_workbench("drop-squash", cx);
         let view = workbench(window, cx);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let row = |id: &str| view.read_with(&cx, |v, _| {
@@ -1163,14 +1161,13 @@ mod tests {
         cx.simulate_keystrokes("cmd-enter");
         cx.run_until_parked();
         assert!(model.read_with(&cx, |m, _| m.ui().last_mutation.is_some()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn range_rebase_defaults_to_the_selection_and_excludes_it_from_destinations(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = mock_workbench("range-rebase", cx);
+        let (_dir, model, window) = mock_workbench("range-rebase", cx);
         let view = workbench(window, cx);
         model.update(cx, |m, cx| {
             m.select_node(Some("lwnouzpy".into()), cx);
@@ -1211,14 +1208,13 @@ mod tests {
             assert_eq!(parents("mvkortsq"), &["swkmlnxu"]);
             assert_eq!(parents("ktpqsmxw"), &["nzpwlxvr"]);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn range_actions_confirm_and_undo_as_one_operation(cx: &mut TestAppContext) {
         use super::header::{Confirm, Tray};
         for (key, confirm, left) in [("a", Confirm::Abandon, 0), ("s", Confirm::Squash, 1)] {
-            let (dir, model, window) = mock_workbench("range-rewrite", cx);
+            let (_dir, model, window) = mock_workbench("range-rewrite", cx);
             let view = workbench(window, cx);
             let keys = window.into();
             model.update(cx, |m, cx| m.extend_selection("mvkortsq".into(), cx));
@@ -1250,7 +1246,6 @@ mod tests {
             model.update(cx, |m, cx| m.undo_last_mutation(cx));
             cx.run_until_parked();
             assert_eq!(count(cx), 3);
-            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -1379,7 +1374,7 @@ mod tests {
 
     #[gpui::test]
     fn a_file_in_the_tree_offers_what_its_diff_header_offers(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("tree-menu", cx);
+        let (_dir, model, window) = mock_workbench("tree-menu", cx);
         let working = model.read_with(cx, |model, _| {
             model.snapshot().unwrap().working_copy.clone()
         });
@@ -1422,7 +1417,6 @@ mod tests {
         menu_for(&model, window, on_header("CHANGELOG.md"), cx);
         assert_eq!(loading, sections(&model, cx));
         cx.run_until_parked();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Whether the tree row for `key` lies wholly inside the tree's
@@ -1517,12 +1511,11 @@ mod tests {
         assert_eq!(read(cx), "omega");
         assert!(tree_row_in_view(&view, "omega", cx));
         keys(cx);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_diff_seen_before_is_back_on_screen_in_the_same_frame(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("warm-diff", cx);
+        let (_dir, model, window) = mock_workbench("warm-diff", cx);
         let paths = |cx: &mut TestAppContext| {
             workbench(window, cx).read_with(cx, |view, cx| {
                 let files = view.surface.read(cx).files();
@@ -1550,7 +1543,6 @@ mod tests {
         });
         assert_eq!(paths(cx), measured);
         workbench(window, cx).read_with(cx, |view, _| assert!(view.diff.fresh()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Right-click the evolution's diff over `target`, and read back the
@@ -1596,7 +1588,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         const LIST: &str = "src/lib/components/diff/VirtualDiffList.svelte";
-        let (dir, model, window) = mock_workbench("evolution-menu", cx);
+        let (_dir, model, window) = mock_workbench("evolution-menu", cx);
         let surface = evolution_step(&model, window, cx);
         // The step's first added line, in the file it reworked.
         let on_added = DiffTarget {
@@ -1638,7 +1630,6 @@ mod tests {
             .iter()
             .flatten()
             .any(|item| item.id == "diff.copyFilePatch"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1687,12 +1678,11 @@ mod tests {
         model.read_with(&cx, |model, _| {
             assert_eq!(model.ui().selected_node.as_deref(), Some("nzpwlxvr"));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn edit_copy_and_select_all_reach_a_focused_diff(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("edit-menu-diff", cx);
+        let (_dir, model, window) = mock_workbench("edit-menu-diff", cx);
         let main = workbench(window, cx).read_with(cx, |view, _| view.surface.clone());
         select_all_and_copy(window, &main, "rows.slice", cx);
 
@@ -1703,19 +1693,17 @@ mod tests {
             "visibleRange(viewport, rows.length)",
             cx,
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn switching_tabs_dismisses_the_previous_repos_file_menu(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("file-menu-tab-switch", cx);
+        let (_dir, model, window) = mock_workbench("file-menu-tab-switch", cx);
         let items = menu_for(&model, window, on_header(VIEWPORT), cx);
         assert!(items.contains(&"diff.restoreFile"));
         model.update(cx, |model, cx| {
             model.new_tab(cx);
             assert!(model.menu.is_none());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1798,12 +1786,11 @@ mod tests {
             std::fs::read_to_string(path).unwrap(),
             base.replace("last", "another edit")
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn whitespace_view_is_read_only_and_split_returns_to_exact_lines(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("ignore-whitespace", cx);
+        let (_dir, model, window) = mock_workbench("ignore-whitespace", cx);
         let view = workbench(window, cx);
         view.update(cx, |view, cx| {
             view.diff.ignore_whitespace = true;
@@ -1828,7 +1815,6 @@ mod tests {
             assert!(view.diff.fresh());
             assert!(view.diff.loaded.as_ref().unwrap().0.editable());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1917,7 +1903,6 @@ mod tests {
         let reading = menu_for(&model, window, on_header(&compared), cx);
         assert!(reading.contains(&"diff.copyPath"), "{reading:?}");
         assert!(changing(&reading).is_empty(), "{reading:?}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1960,7 +1945,6 @@ mod tests {
             );
             assert!(view.diff.fresh());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2022,7 +2006,6 @@ mod tests {
         cx.run_until_parked();
         let (top, viewport) = scrolled(cx);
         assert_eq!(top, 901. * NODE_ROW_HEIGHT_CLASSIC - viewport);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Whether `handle` has the keys in `window`.
@@ -2054,7 +2037,7 @@ mod tests {
 
     #[gpui::test]
     fn the_file_tree_is_one_stop_its_keys_travel_and_fold(cx: &mut TestAppContext) {
-        let (dir, _model, window) = mock_workbench("keyboard-tree", cx);
+        let (_dir, _model, window) = mock_workbench("keyboard-tree", cx);
         let keys = window.into();
         let tree = |view: &super::WorkbenchView| view.diff.tree_focus.clone();
         tab_to(window, tree, cx);
@@ -2083,12 +2066,11 @@ mod tests {
         assert!(!has_keys(window, tree, cx));
         crate::testing::press(keys, "tab", cx);
         assert!(has_keys(window, tree, cx));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn an_annotate_origin_is_followed_from_the_keyboard(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("keyboard-annotate", cx);
+        let (_dir, model, window) = mock_workbench("keyboard-annotate", cx);
         let keys = window.into();
         let working = model.read_with(cx, |model, _| {
             model.snapshot().unwrap().working_copy.clone()
@@ -2122,14 +2104,13 @@ mod tests {
                 Some(runs[1].1.as_str())
             );
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_rewrite_moves_the_rows_it_moved_then_holds_still(cx: &mut TestAppContext) {
         use std::time::Duration;
 
-        let (dir, model, window) = mock_workbench("graph-motion", cx);
+        let (_dir, model, window) = mock_workbench("graph-motion", cx);
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         let top = |id: &str, cx: &mut gpui::VisualTestContext| {
             let selector: &'static str = format!("graph-row-{id}").leak();
@@ -2181,7 +2162,6 @@ mod tests {
         assert_eq!(top("nzpwlxvr", &mut cx), Some(after));
         assert!(moving > after);
         assert_eq!(frame(16, &mut cx), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2234,12 +2214,11 @@ mod tests {
             assert_eq!(view.header.tray, super::header::Tray::Split);
             assert!(view.header.split.is_empty());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_split_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("keyboard-split", cx);
+        let (_dir, model, window) = mock_workbench("keyboard-split", cx);
         let keys = window.into();
         let view = workbench(window, cx);
         let focused = |cx: &mut TestAppContext| {
@@ -2289,7 +2268,6 @@ mod tests {
             super::header::Tray::None
         );
         assert_eq!(focused(cx), more);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2327,7 +2305,6 @@ mod tests {
         assert_eq!(kept("pane.graph"), Some(max - 16.));
         assert_eq!(kept("pane.filetree"), Some(super::diffpane::TREE_MAX - 16.));
         drop(model);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2353,12 +2330,11 @@ mod tests {
         // Room again: the kept width comes back.
         assert_eq!(shown(&mut vcx, 1600.).0, 700.);
         drop(model);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn typing_in_a_field_types_and_tab_leaves_it(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("keyboard-typing", cx);
+        let (_dir, model, window) = mock_workbench("keyboard-typing", cx);
         let keys = window.into();
         let view = workbench(window, cx);
         let graph = view.read_with(cx, |view, _| view.graph_focus.clone());
@@ -2398,12 +2374,11 @@ mod tests {
             })
             .unwrap();
         assert!(!still_in);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn cmd_z_is_a_fields_own_undo_and_jj_undo_everywhere_else(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_workbench("undo-keys", cx);
+        let (_dir, model, window) = mock_workbench("undo-keys", cx);
         let keys = window.into();
         // Keys land in the key window, which the shell checks for.
         window
@@ -2440,7 +2415,6 @@ mod tests {
         crate::testing::press(keys, "cmd-shift-z cmd-shift-z", cx);
         assert_eq!(text(cx), format!("{before}x"));
         assert_eq!(error(cx), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The mock repository behind trunk, with a merge of `first` and
@@ -2473,7 +2447,7 @@ mod tests {
     /// is one press away: its diff against the first parent.
     #[gpui::test]
     fn a_clean_merge_says_so_and_compares_with_its_first_parent(cx: &mut TestAppContext) {
-        let ((dir, model, window), merge) = merged("clean-merge", "lwnouzpy", "toznkvpq", cx);
+        let ((_dir, model, window), merge) = merged("clean-merge", "lwnouzpy", "toznkvpq", cx);
         let view = workbench(window, cx);
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         let selected = model.read_with(&vcx, |model, _| model.ui().selected_node.clone());
@@ -2504,7 +2478,6 @@ mod tests {
         // What is on screen now is that comparison, not the merge's own
         // diff: nothing calls it a clean merge.
         assert!(vcx.debug_bounds("clean-merge").is_none());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// With a parent out of the view, the first parent drawn may be the
@@ -2514,7 +2487,7 @@ mod tests {
     fn a_clean_merge_with_a_parent_out_of_view_offers_no_comparison(cx: &mut TestAppContext) {
         use jiji_core::mock::MOCK_TRUNK_AHEAD as TRUNK;
 
-        let ((dir, model, window), merge) = merged("merge-parent-hidden", "lwnouzpy", TRUNK, cx);
+        let ((_dir, model, window), merge) = merged("merge-parent-hidden", "lwnouzpy", TRUNK, cx);
         let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
         assert!(vcx.debug_bounds("clean-merge-compare").is_some());
         let mut narrowed = model.read_with(&vcx, |model, _| (**model.snapshot().unwrap()).clone());
@@ -2529,6 +2502,5 @@ mod tests {
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("clean-merge").is_some());
         assert!(vcx.debug_bounds("clean-merge-compare").is_none());
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

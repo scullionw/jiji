@@ -522,7 +522,6 @@ mod tests {
             assert_eq!(model.store.tabs().repos.len(), 2);
             assert_eq!(model.recent_repos.len(), 2);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -554,12 +553,14 @@ mod tests {
             assert_eq!(headed(model), [Some(third.clone()), None])
         });
         cx.run_until_parked();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A plain Git folder asked for, up to the point where the app is
     /// offering to set jj up in it.
-    fn offered(name: &str, cx: &mut TestAppContext) -> (gpui::Entity<AppModel>, PathBuf, String) {
+    fn offered(
+        name: &str,
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<AppModel>, crate::testing::Scratch, String) {
         let dir = scratch(name);
         let model = install(&dir, cx);
         // The offer is a question asked on the app's window.
@@ -591,12 +592,11 @@ mod tests {
             assert_eq!(shown(model), [Some(plain.clone()), Some(other.clone())]);
             assert_eq!(headed(model), [None, None]);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn declining_jj_setup_frees_the_tab_and_keeps_the_refusal(cx: &mut TestAppContext) {
-        let (model, dir, plain) = offered("tabs-offer-decline", cx);
+        let (model, _dir, plain) = offered("tabs-offer-decline", cx);
 
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
@@ -605,7 +605,6 @@ mod tests {
             assert!(model.tab().ui.error.is_some());
             assert!(!std::path::Path::new(&plain).join(".jj").exists());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -623,7 +622,6 @@ mod tests {
         cx.simulate_prompt_answer("Set up jj");
         cx.run_until_parked();
         model.read_with(cx, |model, _| assert_eq!(shown(model), [Some(inner)]));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -644,7 +642,6 @@ mod tests {
                 .message
                 .contains(gone.to_str().unwrap()));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -724,7 +721,6 @@ mod tests {
                 .unwrap();
             assert_eq!(tab.snapshot.as_ref().unwrap().view, SnapshotView::All);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -741,7 +737,6 @@ mod tests {
             assert_eq!(shown(model), [Some(other.clone())]);
             assert!(model.host.snapshot_for(&fresh).is_none());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -766,7 +761,6 @@ mod tests {
         model.read_with(cx, |model, _| {
             assert_eq!(model.store.repo_view(&fresh), SnapshotView::Mine)
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -811,7 +805,6 @@ mod tests {
             assert_eq!(paths, [Some(a.clone()), Some(b.clone())]);
             assert!(model.closed.is_empty());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -827,7 +820,6 @@ mod tests {
             assert_eq!(listed, [a.as_str()]);
             assert_eq!(model.store.recent_repos(), model.recent_repos);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -853,6 +845,5 @@ mod tests {
             assert_eq!(model.ui().error, None);
             assert!(std::sync::Arc::ptr_eq(model.snapshot().unwrap(), &shown));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

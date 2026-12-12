@@ -826,7 +826,6 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         switch(ThemeMode::Light, cx);
         assert_eq!(bg(cx), light);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn record() -> LicenseRecord {
@@ -893,7 +892,6 @@ mod tests {
         std::fs::write(&file, b"not json").unwrap();
         let (_, ui) = launch(&dir);
         assert!(!ui.registered && ui.unread);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -908,7 +906,6 @@ mod tests {
         std::fs::write(dir.join("license.json"), b"").unwrap();
         let (_, ui) = launch(&dir);
         assert!(ui.registered && ui.unread);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ── Ported from the Tauri app's update.test.ts ──
@@ -957,7 +954,7 @@ mod tests {
         name: &str,
         offer: Option<&'static str>,
         cx: &mut gpui::TestAppContext,
-    ) -> (gpui::Entity<AppModel>, Arc<Feed>, std::path::PathBuf) {
+    ) -> (gpui::Entity<AppModel>, Arc<Feed>, crate::testing::Scratch) {
         let dir = crate::testing::scratch(name);
         let model = crate::testing::install(&dir, cx);
         let feed = Arc::new(Feed {
@@ -974,7 +971,7 @@ mod tests {
 
     #[gpui::test]
     fn a_found_update_downloads_then_waits_for_the_user_to_restart(cx: &mut gpui::TestAppContext) {
-        let (model, feed, dir) = checking("update-found", Some("9.9.9"), cx);
+        let (model, feed, _dir) = checking("update-found", Some("9.9.9"), cx);
         model.read_with(cx, |model, _| {
             assert_eq!(model.update.version.as_deref(), Some("9.9.9"))
         });
@@ -986,19 +983,17 @@ mod tests {
             *feed.asked.lock().unwrap(),
             ["check", "download", "install and relaunch"]
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn nothing_new_is_nothing_to_say(cx: &mut gpui::TestAppContext) {
-        let (model, feed, dir) = checking("update-none", None, cx);
+        let (model, feed, _dir) = checking("update-none", None, cx);
         model.read_with(cx, |model, _| assert_eq!(model.update.version, None));
         assert_eq!(*feed.asked.lock().unwrap(), ["check"]);
         // With nothing waiting, a restart has nothing to install.
         model.update(cx, |model, cx| model.restart_to_update(cx));
         cx.run_until_parked();
         assert_eq!(*feed.asked.lock().unwrap(), ["check"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A switch of channel starts over on the new one: a check still
@@ -1029,6 +1024,5 @@ mod tests {
         model.update(cx, |model, cx| model.set_update_alpha(false, cx));
         cx.run_until_parked();
         assert_eq!(feed.asked.lock().unwrap()[4..], ["check", "download"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

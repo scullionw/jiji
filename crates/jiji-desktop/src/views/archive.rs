@@ -323,5 +323,4 @@ fn unhide_restores_the_group_without_switching_the_working_copy(cx: &mut gpui::T
         .any(|b| b.name == "topic" && b.target == tip));
     assert!(root.join("other").exists());
     assert!(backend.hidden(root).unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(dir);
 }

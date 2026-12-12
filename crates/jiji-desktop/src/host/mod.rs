@@ -556,12 +556,7 @@ pub(crate) fn resolve_open_path(path: &str) -> String {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("jiji-host-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
-    }
+    use crate::testing::scratch;
 
     fn display(path: &Path) -> String {
         path.to_string_lossy().into_owned()
@@ -579,7 +574,6 @@ mod tests {
         assert_eq!(resolve_open_path(&display(&root)), display(&root));
         assert_eq!(resolve_open_path(&display(&nested)), display(&root));
         assert_eq!(resolve_open_path(&display(&file)), display(&root));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -594,7 +588,6 @@ mod tests {
         std::fs::create_dir(root.join(".jj")).unwrap();
         let gone = root.join("deleted-repo");
         assert_eq!(resolve_open_path(&display(&gone)), display(&gone));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -604,7 +597,7 @@ mod tests {
         let (host, _events) = Host::with_backend(
             Box::new(MockBackend::default()),
             Box::new(forge::Offline),
-            dir.clone(),
+            dir.to_path_buf(),
         );
         let full = host.open_repo(&display(&dir)).unwrap();
         let path = full.repo_path.clone();
@@ -629,7 +622,6 @@ mod tests {
         assert!(host.workflow_snapshot("/closed/repo").is_err());
         host.close_repo(&path);
         assert!(host.snapshot_for(&path).is_none());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
 
@@ -640,7 +632,7 @@ mod tests {
         let (host, _events) = Host::with_backend(
             Box::new(MockBackend::default()),
             Box::new(forge::Offline),
-            dir.clone(),
+            dir.to_path_buf(),
         );
         let first = host.open_repo(&display(&dir)).unwrap();
         let again = host.refresh_snapshot(&first.repo_path).unwrap();
@@ -659,6 +651,5 @@ mod tests {
             host.snapshot_for(path).unwrap().working_copy,
             first.working_copy
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -3109,7 +3109,6 @@ mod tests {
         assert!(!tree.contains("hello") && tree.contains("Added 180, later"));
         surface.update(cx, |s, cx| s.toggle_file(0, cx));
         assert!(!read(cx).contains("later"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3141,7 +3140,6 @@ mod tests {
             s.set_text_layout(false, CODE_SIZE, cx);
             assert!(s.layout().breaks(0).is_empty());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3204,7 +3202,6 @@ mod tests {
         surface.update(cx, |s, cx| s.set_doc(&prepare("changed"), true, cx));
         cx.simulate_keystrokes("cmd-enter");
         assert!(events.try_recv().is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3261,7 +3258,6 @@ mod tests {
             cx.simulate_click(point(px(x + 12.), px(y)), gpui::Modifiers::none());
             assert_eq!(events.try_recv().unwrap(), DiffEvent::Pick(0, pick));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3297,7 +3293,6 @@ mod tests {
             assert_eq!(target.path.as_deref(), Some("new.txt"));
             assert_eq!(target.line(), line);
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3341,7 +3336,6 @@ mod tests {
             gpui::Modifiers::none(),
         );
         assert_eq!(tip(&surface, cx), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn found_text<'a>(doc: &'a DiffDoc, found: &FindMatch) -> &'a str {
@@ -3431,7 +3425,6 @@ mod tests {
         surface.update(cx, |surface, cx| surface.scroll_to(0., cx));
         cx.run_until_parked();
         assert!(animating(&surface, cx));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3610,7 +3603,6 @@ mod tests {
             surface.set_find("there", cx);
             assert_eq!(surface.find_position(), (0, 1));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

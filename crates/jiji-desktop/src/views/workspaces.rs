@@ -562,7 +562,6 @@ impl Render for WorkspacesView {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
@@ -575,7 +574,12 @@ mod tests {
         name: &str,
         section: Section,
         cx: &mut TestAppContext,
-    ) -> (PathBuf, Entity<AppModel>, String, VisualTestContext) {
+    ) -> (
+        crate::testing::Scratch,
+        Entity<AppModel>,
+        String,
+        VisualTestContext,
+    ) {
         let dir = crate::testing::scratch(name);
         let (model, repo) = crate::testing::install_mock(&dir, cx);
         model.update(cx, |model, cx| model.open_repo_at(repo.clone(), cx));
@@ -614,7 +618,7 @@ mod tests {
 
     #[gpui::test]
     fn new_workspace_adds_one_beside_the_repo_and_opens_it_in_a_tab(cx: &mut TestAppContext) {
-        let (dir, model, repo, mut cx) = page("workspace-add", Section::Workspaces, cx);
+        let (_dir, model, repo, mut cx) = page("workspace-add", Section::Workspaces, cx);
         let at = cx
             .debug_bounds("workspace-new")
             .expect("on screen")
@@ -622,7 +626,6 @@ mod tests {
         cx.simulate_click(at, Modifiers::none());
         create("agent", &mut cx);
         opened_beside(&model, &repo, &cx);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// From another section the palette navigates here, and the tray opens
@@ -630,19 +633,18 @@ mod tests {
     /// before the navigation builds it again.
     #[gpui::test]
     fn the_palette_opens_new_workspace_from_another_section(cx: &mut TestAppContext) {
-        let (dir, model, repo, mut cx) = page("workspace-palette", Section::Workbench, cx);
+        let (_dir, model, repo, mut cx) = page("workspace-palette", Section::Workbench, cx);
         cx.simulate_keystrokes("cmd-k");
         cx.simulate_input("new workspace");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         create("agent", &mut cx);
         opened_beside(&model, &repo, &cx);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn graph_and_palette_share_a_sibling_tab(cx: &mut TestAppContext) {
-        let (dir, model, repo, mut cx) = page("workspace-switch", Section::Workbench, cx);
+        let (_dir, model, repo, mut cx) = page("workspace-switch", Section::Workbench, cx);
         std::fs::create_dir_all(format!("{repo}-review/.jj")).unwrap();
         let badge = cx.debug_bounds("workspace-review").unwrap().center();
         cx.simulate_click(badge, Modifiers::none());
@@ -661,12 +663,11 @@ mod tests {
             assert_eq!(m.repo_path(), Some(review));
             assert_eq!(m.tabs.len(), 2);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn forget_takes_a_workspace_off_the_list(cx: &mut TestAppContext) {
-        let (dir, model, _, mut cx) = page("workspace-forget", Section::Workspaces, cx);
+        let (_dir, model, _, mut cx) = page("workspace-forget", Section::Workspaces, cx);
         let at = cx
             .debug_bounds("workspace-forget-review")
             .expect("on screen")
@@ -680,6 +681,5 @@ mod tests {
             snapshot.workspaces.iter().map(|w| w.name.clone()).collect()
         });
         assert_eq!(names, ["default"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

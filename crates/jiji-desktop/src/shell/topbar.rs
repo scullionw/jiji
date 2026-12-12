@@ -1271,7 +1271,6 @@ mod tests {
                  this stack to publish and land"
             )
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1296,7 +1295,6 @@ mod tests {
         cx.run_until_parked();
         let shown = cx.update(|_, cx| crate::ui::tooltip::showing(cx));
         assert_eq!(shown.as_deref(), Some("Close tab (⌘W)"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -417,6 +417,5 @@ mod tests {
         // What the palette hands over comes first.
         model.update(cx, |model, cx| model.open_search("from the palette", cx));
         assert_eq!(field(cx), "from the palette");
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

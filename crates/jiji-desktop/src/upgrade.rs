@@ -705,7 +705,6 @@ mod tests {
                 size(px(980.), px(885.))
             ))
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -771,7 +770,6 @@ mod tests {
             Some("compact")
         );
         assert_eq!(store.pref::<String>("editor.last"), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -863,7 +861,6 @@ mod tests {
             })
         );
         assert_eq!(theme_pref(r#"{"mode":"sepia"}"#), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -918,7 +915,6 @@ mod tests {
         );
         assert_eq!(originals(&db), before);
         assert_eq!(std::fs::read(&db).unwrap(), good);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

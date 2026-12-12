@@ -714,6 +714,5 @@ mod tests {
             assert_eq!(partly.label(), Some("src/main.rs"));
             assert_eq!(partly.toggled(), Some(Toggled::Mixed));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

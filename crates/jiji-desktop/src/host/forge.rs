@@ -833,7 +833,6 @@ fn a_plan_expires_on_an_edit_or_remote_change_outside_the_app() {
     .unwrap();
     assert!(check(&preview).contains("remote"));
     host.close_repo(&path);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

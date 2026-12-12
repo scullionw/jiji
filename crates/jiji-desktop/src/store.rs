@@ -545,15 +545,12 @@ fn random_uuid() -> String {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("jiji-store-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
+    use crate::testing::scratch;
 
     #[test]
     fn recents_move_a_reopened_repo_to_the_front_and_cap() {
-        let dir = scratch("recents");
+        let root = scratch("recents");
+        let dir = root.join("data");
         let mut store = Store::at(dir.clone());
         for i in 0..10 {
             store.remember_repo(&format!("/r/{i}"), &format!("r{i}"));
@@ -565,24 +562,24 @@ mod tests {
         // Reloading reads the same list back.
         assert_eq!(Store::at(dir.clone()).recent_repos(), listed);
         assert!(!store.forget_repo("/r/5").iter().any(|r| r.path == "/r/5"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn the_default_lens_is_not_stored() {
-        let dir = scratch("views");
+        let root = scratch("views");
+        let dir = root.join("data");
         let mut store = Store::at(dir.clone());
         store.set_repo_view("/r", &SnapshotView::Trunk);
         assert_eq!(store.repo_view("/r"), SnapshotView::Trunk);
         store.set_repo_view("/r", &SnapshotView::Workstreams);
         assert_eq!(store.repo_view("/r"), SnapshotView::Workstreams);
         assert_eq!(store.pref::<Map<String, Value>>("views"), Some(Map::new()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_lens_that_makes_no_sense_costs_only_its_own_repo() {
-        let dir = scratch("views-garbage");
+        let root = scratch("views-garbage");
+        let dir = root.join("data");
         std::fs::create_dir_all(&dir).unwrap();
         let prefs = serde_json::json!({"views": {
             "/a": {"kind": "trunk"},
@@ -609,18 +606,17 @@ mod tests {
         let store = Store::at(dir.clone());
         assert_eq!(store.repo_view("/a"), SnapshotView::Trunk);
         assert_eq!(store.repo_view("/g"), SnapshotView::All);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn device_id_is_stable_and_uuid_shaped() {
-        let dir = scratch("device");
+        let root = scratch("device");
+        let dir = root.join("data");
         let mut store = Store::at(dir.clone());
         let id = store.device_id().unwrap();
         assert_eq!(id.len(), 36);
         assert_eq!(id.as_bytes()[14], b'4');
         assert_eq!(Store::at(dir.clone()).device_id(), Ok(id));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn view(name: &str, revset: &str) -> SavedView {
@@ -632,7 +628,8 @@ mod tests {
 
     #[test]
     fn a_bad_saved_view_costs_only_itself() {
-        let dir = scratch("views-partial");
+        let root = scratch("views-partial");
+        let dir = root.join("data");
         std::fs::create_dir_all(&dir).unwrap();
         let saved = serde_json::json!({
             "/r": [
@@ -655,17 +652,15 @@ mod tests {
         );
         assert_eq!(store.saved_views("/not-a-list"), []);
         assert_eq!(store.saved_views("/missing"), []);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn tabs_from(tabs: serde_json::Value) -> PersistedTabs {
-        let dir = scratch("tabs-partial");
+        let root = scratch("tabs-partial");
+        let dir = root.join("data");
         std::fs::create_dir_all(&dir).unwrap();
         let prefs = serde_json::json!({ "tabs": tabs });
         std::fs::write(dir.join("prefs.json"), prefs.to_string()).unwrap();
-        let tabs = Store::at(dir.clone()).tabs();
-        let _ = std::fs::remove_dir_all(dir);
-        tabs
+        Store::at(dir).tabs()
     }
 
     fn paths(tabs: &PersistedTabs) -> Vec<&str> {
@@ -715,7 +710,8 @@ mod tests {
 
     #[test]
     fn a_file_that_cannot_be_read_is_never_written_over() {
-        let dir = scratch("unread");
+        let root = scratch("unread");
+        let dir = root.join("data");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("prefs.json");
         std::fs::write(
@@ -743,6 +739,5 @@ mod tests {
         let reread = Store::at(dir.clone());
         assert_eq!(reread.theme().mode, "dark");
         assert!(reread.flag("graph.collapsed"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

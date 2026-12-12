@@ -198,7 +198,6 @@ mod tests {
         assert!((0..doc.lines.len() as u32).any(|line| !doc.marks(line).is_empty()));
         assert_eq!(again.highlighting(&executor).as_ptr(), highlighting);
         model.read_with(cx, |model, _| assert!(model.diffs.inflight.is_empty()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ── Ported from the Tauri app's diffcache.test.ts ──
@@ -315,7 +314,6 @@ mod tests {
             );
             assert!(!same(&a, &b));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -337,7 +335,6 @@ mod tests {
             assert_eq!(parent.diff().from, None);
             assert_eq!(compared.diff().from.as_deref(), Some("uvkmrtpz"));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -366,7 +363,6 @@ mod tests {
         assert!(matches!(again, DiffRead::Pending(_)));
         cx.run_until_parked();
         model.update(cx, |model, _| assert!(model.diffs.get(&at).is_some()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -383,6 +379,5 @@ mod tests {
             model.prefetch_diff(at.clone(), cx);
             assert!(model.diffs.inflight.is_empty());
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

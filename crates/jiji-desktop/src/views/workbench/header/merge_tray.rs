@@ -575,7 +575,7 @@ mod tests {
     fn the_menu_the_more_menu_and_the_palette_open_the_tray_on_the_selected_change(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = planted_behind("merge-ways-in", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-ways-in", TIP, cx);
         let view = workbench(window, cx);
         let open_on = |cx: &mut TestAppContext| {
             view.read_with(cx, |view, _| {
@@ -620,14 +620,13 @@ mod tests {
         click("more-merge", &mut cx);
         assert_eq!(open_on(&mut cx), on_tip);
         view.read_with(&cx, |view, _| assert!(!view.header.more.is_open()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_tray_opens_on_trunk_for_a_change_behind_it_and_return_makes_the_merge(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = planted_behind("merge-on-trunk", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-on-trunk", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
 
@@ -685,13 +684,12 @@ mod tests {
             find_node(&undone, TIP).unwrap().bookmarks,
             ["diff-virtualization"]
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_tray_opens_on_no_row_for_a_change_that_has_trunk_already(cx: &mut TestAppContext) {
         // The usual mock: every stack sits on trunk.
-        let (dir, model, window) = planted("merge-no-row", TIP, |_| {}, cx);
+        let (_dir, model, window) = planted("merge-no-row", TIP, |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         assert_eq!(picks(&view, cx), (None, vec![], Tray::Merge));
@@ -707,21 +705,19 @@ mod tests {
         // The first parent is not a row of its own list.
         let rows = view.read_with(cx, |view, cx| view.visible_dests(cx));
         assert!(!rows.contains(&TIP.to_owned()));
-        let _ = std::fs::remove_dir_all(dir);
 
         // Trunk itself as the first parent: nothing is behind itself.
-        let (dir, model, window) = planted_behind("merge-no-row-trunk", TRUNK, cx);
+        let (_dir, model, window) = planted_behind("merge-no-row-trunk", TRUNK, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         assert_eq!(picks(&view, cx), (None, vec![], Tray::Merge));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_description_and_the_box_follow_the_parents_until_they_are_touched(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = planted_behind("merge-defaults-follow", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-defaults-follow", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         let checked = |cx: &mut TestAppContext| tray(&view, cx).boxes[0].1;
@@ -778,12 +774,11 @@ mod tests {
             Some("An undescribed change cannot be pushed.")
         );
         drop(model);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn marked_rows_are_the_parents_in_the_order_they_were_marked(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted_behind("merge-marks", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-marks", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -863,7 +858,6 @@ mod tests {
                 "Started merge {merge} on {TIP}, {TRUNK}, {THEIRS} and {other}"
             ))
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -871,7 +865,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         // The old trunk, which the stack was built on.
-        let (dir, model, window) = planted_behind("merge-related", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-related", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         crate::testing::press(window.into(), "down", cx);
@@ -879,14 +873,13 @@ mod tests {
         assert!(tray(&view, cx).ready);
         crate::testing::press(window.into(), "enter", cx);
         assert_eq!(made(&model, cx).1, [TIP, OLD_TRUNK]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn return_creates_from_the_list_and_only_command_return_from_the_description(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = planted_behind("merge-keys", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-keys", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
 
@@ -910,10 +903,9 @@ mod tests {
             .description
             .clone();
         assert_eq!(node_description, "Merge branch 'main' into diff-virtualization");
-        let _ = std::fs::remove_dir_all(dir);
 
         // Return on the list creates, as it does from the filter.
-        let (dir, model, window) = planted_behind("merge-keys-list", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-keys-list", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         crate::testing::press(window.into(), "tab", cx);
@@ -925,12 +917,11 @@ mod tests {
         assert!(on_list, "Tab from the filter reaches the list");
         crate::testing::press(window.into(), "enter", cx);
         assert_eq!(made(&model, cx).1, [TIP, TRUNK]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_refusal_shows_in_the_tray_which_stays_open(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted_behind("merge-refused", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-refused", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         // The bookmark moves somewhere else, in a terminal, and no refresh
@@ -955,7 +946,6 @@ mod tests {
             assert!(!view.header.acting);
         });
         assert_eq!(done(&model, cx), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Start a new change on `on` and select it: an empty, undescribed
@@ -982,7 +972,7 @@ mod tests {
     fn an_empty_working_copy_stands_for_its_parent_which_stays_the_first_parent(
         cx: &mut TestAppContext,
     ) {
-        let (dir, model, window) = planted_behind("merge-stand-in", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-stand-in", TIP, cx);
         let view = workbench(window, cx);
         let working_copy = fresh_working_copy(&model, TIP, cx);
         send(&model, UiIntent::Merge, cx);
@@ -1040,23 +1030,21 @@ mod tests {
         // With edits it is a change like any other, and can be picked.
         let rows = view.read_with(cx, |view, cx| view.visible_dests(cx));
         assert!(rows.contains(&working_copy));
-        let _ = std::fs::remove_dir_all(dir);
 
         // A working copy with edits is taken at its word: selected, it is
         // the first parent itself.
-        let (dir, model, window) = planted_behind("merge-no-stand-in", "ktpqsmxw", cx);
+        let (_dir, model, window) = planted_behind("merge-no-stand-in", "ktpqsmxw", cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.header.merge.first.as_deref(), Some("ktpqsmxw"))
         });
         assert_eq!(tray(&view, cx).note, None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_row_the_tray_picked_follows_trunk_until_the_user_picks_one(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted_behind("merge-follows-trunk", TIP, cx);
+        let (_dir, model, window) = planted_behind("merge-follows-trunk", TIP, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Merge, cx);
         assert_eq!(current(&view, cx).as_deref(), Some(TRUNK));
@@ -1103,7 +1091,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(current(&view, cx), Some(picked));
         assert_eq!(picks(&view, cx).2, Tray::Merge);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
 }

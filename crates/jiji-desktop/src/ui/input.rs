@@ -1682,7 +1682,6 @@ mod tests {
         // clipboard's alone.
         let plain = cx.update(|window, cx| cx.new(|cx| TextInput::new(window, cx)));
         plain.read_with(cx, |plain, _| assert!(plain.spelling.is_none()));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -1728,6 +1727,5 @@ mod tests {
             assert_eq!(role, Some(Role::PasswordInput));
             assert_eq!(key.value(), None);
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

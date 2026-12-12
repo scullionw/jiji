@@ -1,7 +1,7 @@
 //! What the tests of the header's trays share: the mock repository in a
 //! window, and the few things every one of them reads back.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 use jiji_core::snapshot::RepoSnapshot;
@@ -9,9 +9,10 @@ use jiji_core::snapshot::RepoSnapshot;
 use super::Tray;
 use crate::app::{AppModel, UiIntent};
 use crate::shell::Shell;
+use crate::testing::Scratch;
 use crate::views::workbench::WorkbenchView;
 
-pub(in crate::views::workbench) type Planted = (PathBuf, Entity<AppModel>, WindowHandle<Shell>);
+pub(in crate::views::workbench) type Planted = (Scratch, Entity<AppModel>, WindowHandle<Shell>);
 
 /// The mock repository in a window, as `edit` leaves its snapshot, with
 /// `selected` selected.
@@ -48,7 +49,7 @@ pub(in crate::views::workbench) fn planted_behind(
 }
 
 fn show(
-    dir: PathBuf,
+    dir: Scratch,
     model: Entity<AppModel>,
     snapshot: RepoSnapshot,
     selected: &str,
@@ -59,7 +60,7 @@ fn show(
 }
 
 fn select(
-    dir: PathBuf,
+    dir: Scratch,
     model: Entity<AppModel>,
     selected: &str,
     cx: &mut TestAppContext,

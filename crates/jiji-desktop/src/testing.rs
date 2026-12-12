@@ -10,7 +10,7 @@
 
 pub mod forge;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Entity, InputEvent as _, KeyUpEvent, Keystroke,
@@ -42,13 +42,26 @@ pub fn snapshot() -> jiji_core::RepoSnapshot {
     jiji_core::mock::mock_snapshot(Path::new("/mock/repo"))
 }
 
-/// An empty directory of the test's own, under the system's temporary
-/// folder.
-pub fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("jiji-test-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+/// Own the folder until the test finishes, including during unwinding.
+pub struct Scratch(tempfile::TempDir);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+pub fn scratch(name: &str) -> Scratch {
+    // Use the path jj will report, even if TMPDIR includes a symlink.
+    let base = std::env::temp_dir().canonicalize().unwrap();
+    Scratch(
+        tempfile::Builder::new()
+            .prefix(name)
+            .tempdir_in(base)
+            .unwrap(),
+    )
 }
 
 /// Key bindings and actions, as `main` registers them. Motion holds

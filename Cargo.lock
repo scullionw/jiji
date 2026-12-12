@@ -4008,6 +4008,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-css",
  "tree-sitter-highlight",

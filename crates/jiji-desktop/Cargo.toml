@@ -60,6 +60,7 @@ core-graphics = "0.24"
 core-foundation = "0.10"
 
 [dev-dependencies]
+tempfile.workspace = true
 # Tests that drive the model or a window run on GPUI's test context: the
 # app with a deterministic scheduler and windows that exist only in memory.
 gpui = { version = "0.3.0", features = ["test-support"] }

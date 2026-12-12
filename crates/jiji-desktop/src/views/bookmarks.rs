@@ -902,6 +902,5 @@ mod tests {
             let shown = cx.update(|_, cx| crate::ui::tooltip::showing(cx));
             assert_eq!(shown.as_deref(), Some(words), "{selector}");
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

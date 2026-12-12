@@ -489,7 +489,7 @@ mod tests {
 
     #[gpui::test]
     fn typing_in_the_filter_makes_its_top_match_the_current_row(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("filter-top-match", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("filter-top-match", WC, |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
         // Rebase opens with nothing picked, the keys in its filter.
@@ -516,12 +516,11 @@ mod tests {
             Some("Rebased ktpqsmxw onto swkmlnxu")
         );
         assert_eq!(picks(&view, cx).2, Tray::None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_filter_that_finds_nothing_leaves_nothing_to_confirm(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("filter-no-match", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("filter-no-match", WC, |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
         crate::testing::press(window.into(), "down", cx);
@@ -541,12 +540,11 @@ mod tests {
         cx.run_until_parked();
         let top = view.read_with(cx, |view, cx| view.visible_dests(cx)[0].clone());
         assert_eq!(current(&view, cx), Some(top));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_current_row_out_of_sight_is_not_acted_on_however_it_got_there(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("filter-hidden-row", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("filter-hidden-row", WC, |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
         crate::testing::press(window.into(), "down", cx);
@@ -565,12 +563,11 @@ mod tests {
         crate::testing::press(window.into(), "enter", cx);
         assert_eq!(done(&model, cx), None);
         assert_eq!(picks(&view, cx).2, Tray::Rebase);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn compare_and_move_into_act_on_the_filters_top_match_too(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("filter-other-trays", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("filter-other-trays", WC, |_| {}, cx);
         let view = workbench(window, cx);
 
         // Compare against any change: Return compares with the match.
@@ -603,12 +600,11 @@ mod tests {
         crate::testing::press(window.into(), "enter", cx);
         let moved = done(&model, cx).expect("the move ran");
         assert!(moved.ends_with("into nzpwlxvr"), "{moved}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_filter_finds_a_row_by_a_remote_name_and_the_row_wears_it(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("filter-remote-names", "toznkvpq", |_| {}, cx);
+        let (_dir, model, window) = planted("filter-remote-names", "toznkvpq", |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
 
@@ -630,12 +626,11 @@ mod tests {
         }
         // The remote's `main` is the local one here: said once.
         assert!(cx.debug_bounds("dest-label-uvkmrtpz-main@origin").is_none());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn rebase_takes_several_destinations_and_opens_on_a_merge_s_parents(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("rebase-several", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("rebase-several", WC, |_| {}, cx);
         let view = workbench(window, cx);
         let (parent, other) = ("lwnouzpy", "qvlxnsry");
         let parents = |cx: &mut VisualTestContext| {
@@ -674,7 +669,6 @@ mod tests {
         click_row(parent, true, &mut cx);
         crate::testing::press(window.into(), "enter", &mut cx);
         assert_eq!(parents(&mut cx), [other, parent]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The mock repository cut down to one stack on trunk: a list short
@@ -689,7 +683,7 @@ mod tests {
 
     #[gpui::test]
     fn the_list_is_a_stop_of_its_own_after_the_filter(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("list-stop", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("list-stop", WC, |_| {}, cx);
         let view = workbench(window, cx);
         let focused = |cx: &mut TestAppContext| {
             window.update(cx, |_, window, cx| window.focused(cx)).unwrap()
@@ -713,11 +707,10 @@ mod tests {
             done(&model, cx),
             Some(format!("Rebased ktpqsmxw onto {picked}"))
         );
-        let _ = std::fs::remove_dir_all(dir);
 
         // A list too short for a filter takes the keys itself as the tray
         // opens.
-        let (dir, model, window) = planted("list-stop-short", WC, one_stack, cx);
+        let (_dir, model, window) = planted("list-stop-short", WC, one_stack, cx);
         let view = workbench(window, cx);
         let list = view.read_with(cx, |view, _| view.header.list_focus.clone());
         send(&model, UiIntent::Rebase, cx);
@@ -729,12 +722,11 @@ mod tests {
             done(&model, cx).as_deref(),
             Some("Rebased ktpqsmxw onto mvkortsq")
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_mark_whose_change_is_gone_from_a_new_snapshot_is_dropped(cx: &mut TestAppContext) {
-        let (dir, model, window) = planted("list-marks-gone", WC, |_| {}, cx);
+        let (_dir, model, window) = planted("list-marks-gone", WC, |_| {}, cx);
         let view = workbench(window, cx);
         send(&model, UiIntent::Rebase, cx);
         view.update(cx, |view, cx| {
@@ -755,7 +747,6 @@ mod tests {
             picks(&view, cx),
             (None, vec!["uvkmrtpz".to_owned()], Tray::Rebase)
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -798,6 +789,5 @@ mod tests {
             );
             assert_eq!(selected, Some(false));
         });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

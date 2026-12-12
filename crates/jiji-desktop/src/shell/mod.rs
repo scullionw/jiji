@@ -837,7 +837,7 @@ mod tests {
         name: &str,
         cx: &mut TestAppContext,
     ) -> (
-        std::path::PathBuf,
+        crate::testing::Scratch,
         gpui::Entity<AppModel>,
         WindowHandle<Shell>,
     ) {
@@ -852,7 +852,7 @@ mod tests {
 
     #[gpui::test]
     fn settings_open_change_and_close_from_the_keyboard(cx: &mut TestAppContext) {
-        let (dir, model, window) = mock_shell("keyboard-settings", cx);
+        let (_dir, model, window) = mock_shell("keyboard-settings", cx);
         let keys = window.into();
         let focused = |cx: &mut TestAppContext| {
             window
@@ -905,7 +905,6 @@ mod tests {
         press(keys, "escape", cx);
         assert!(!open(cx).0);
         assert_eq!(focused(cx), Some(settings));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -921,12 +920,11 @@ mod tests {
         // No alert of the app's own in its place.
         let cx = gpui::VisualTestContext::from_window(window.into(), cx);
         assert!(!cx.has_pending_prompt());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn the_view_menu_offers_the_way_out_of_full_screen(cx: &mut TestAppContext) {
-        let (dir, _model, window) = mock_shell("full-screen-menu", cx);
+        let (_dir, _model, window) = mock_shell("full-screen-menu", cx);
         let item = |cx: &mut TestAppContext| {
             let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
             menus
@@ -949,14 +947,13 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "ctrl-cmd-f");
         cx.run_until_parked();
         assert_eq!(item(cx).as_deref(), Some("Enter Full Screen"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
     fn a_click_presses_a_control_without_taking_the_keys(cx: &mut TestAppContext) {
         use gpui::{Modifiers, VisualTestContext};
 
-        let (dir, _model, window) = mock_shell("click-keeps-focus", cx);
+        let (_dir, _model, window) = mock_shell("click-keeps-focus", cx);
         let before = window
             .update(cx, |_, window, cx| window.focused(cx))
             .unwrap();
@@ -986,6 +983,5 @@ mod tests {
             .update(&mut cx, |_, window, cx| window.focused(cx))
             .unwrap();
         assert_eq!(back, before);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

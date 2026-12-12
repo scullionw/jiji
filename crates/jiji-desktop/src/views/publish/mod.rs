@@ -1370,7 +1370,7 @@ mod tests {
     /// plan in. `pushed` publishes the mock's stack first, so its branches
     /// are what GitHub holds.
     struct Bench {
-        dir: PathBuf,
+        dir: crate::testing::Scratch,
         model: Entity<AppModel>,
         publish: Entity<PublishView>,
         _window: WindowHandle<Shell>,
@@ -1381,7 +1381,12 @@ mod tests {
         bench_in(dir, fixture, pushed, cx)
     }
 
-    fn bench_in(dir: PathBuf, fixture: &Fixture, pushed: bool, cx: &mut TestAppContext) -> Bench {
+    fn bench_in(
+        dir: crate::testing::Scratch,
+        fixture: &Fixture,
+        pushed: bool,
+        cx: &mut TestAppContext,
+    ) -> Bench {
         let (model, repo) = crate::testing::install_mock_over(&dir, fixture.boxed(), cx);
         if pushed {
             model.read_with(cx, |model, _| {
@@ -1543,7 +1548,6 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(fixture.github().prs.iter().any(|pr| pr.summary.is_draft));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1574,7 +1578,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(bench.land(cx).head_bookmark, "diff-virtualization");
         assert!(fixture.take_asked().is_empty());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1608,7 +1611,6 @@ mod tests {
             .segments
             .iter()
             .all(|s| !s.pr.as_ref().unwrap().is_draft));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1646,7 +1648,6 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.debug_bounds("review-row-41").is_some());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1673,7 +1674,6 @@ mod tests {
             assert_eq!((view.selected.clone(), view.land.seq), before);
             assert!(view.land.plan.is_some());
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1689,7 +1689,6 @@ mod tests {
               first, so what merges is what you see here"
             ]
         );
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1718,7 +1717,6 @@ mod tests {
             assert!(view.submit.outcome.is_none(), "nothing was published yet");
         });
         assert!(fixture.take_asked().is_empty(), "GitHub was asked nothing");
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1780,7 +1778,6 @@ mod tests {
             ]
         ));
         assert_eq!(fixture.take_asked(), Vec::<String>::new());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1801,7 +1798,6 @@ mod tests {
             assert!(view.land.plan.is_none() && !view.land.loading);
             assert!(view.submit.plan.is_some());
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1842,7 +1838,6 @@ mod tests {
             assert!(note.starts_with("#42: "), "{note}");
             assert_ne!(note, "#42: Re-running failed jobs in ci / test.");
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1882,7 +1877,6 @@ mod tests {
             .model
             .read_with(cx, |model, _| model.snapshot().cloned().unwrap());
         assert!(snapshot.bookmarks.iter().any(|b| b.name == "pr/41"));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1913,7 +1907,6 @@ mod tests {
             let outcome = view.submit.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1939,7 +1932,6 @@ mod tests {
             .read_with(cx, |model, _| model.snapshot().cloned().unwrap());
         assert!(!snapshot.bookmarks.iter().any(|b| b.name == "diff-model"));
         assert!(!snapshot.nodes.iter().any(|node| node.id == "nzpwlxvr"));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -1982,7 +1974,6 @@ mod tests {
             .read_with(cx, |model, _| model.snapshot().cloned().unwrap());
         assert!(snapshot.bookmarks.iter().any(|b| b.name == "diff-model"));
         assert!(snapshot.nodes.iter().any(|node| node.id == "nzpwlxvr"));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2034,7 +2025,6 @@ mod tests {
             .bookmarks
             .iter()
             .any(|b| b.name == "diff-model" || b.name == "diff-virtualization"));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2104,7 +2094,6 @@ mod tests {
             let linked = view.selected_stack().unwrap().github_stack.unwrap();
             assert_eq!((linked.number, linked.linked), (90, 2));
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// The setting in Settings: a publish that opens pull requests for a
@@ -2186,7 +2175,6 @@ mod tests {
         assert!(fixture
             .take_asked()
             .contains(&"stack 90 = [41, 42]".to_owned()));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2237,7 +2225,6 @@ mod tests {
         assert_eq!(trunk.sync, jiji_core::snapshot::SyncState::Synced);
         // Shipping is git's alone: GitHub was asked nothing.
         assert_eq!(fixture.take_asked(), Vec::<String>::new());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// Shipping a published stack finishes its pull requests: the upper
@@ -2298,7 +2285,6 @@ mod tests {
         };
         assert_eq!(merged(41), Some(PrState::Merged));
         assert_eq!(merged(42), Some(PrState::Merged));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// Ship needs no GitHub to push. With no token its plan knows of no
@@ -2352,7 +2338,6 @@ mod tests {
                 plan.warnings
             );
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2448,7 +2433,6 @@ mod tests {
         assert_eq!(theirs.summary.state, PrState::Open);
         assert_eq!(theirs.summary.base_branch, "main");
         drop(github);
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// A teammate's branch of the mock repository, as a pull request on
@@ -2619,7 +2603,6 @@ mod tests {
                 [52]
             );
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// Their pull request is also a stack of its own in the browser, one
@@ -2664,7 +2647,6 @@ mod tests {
                 .iter()
                 .any(|s| s.key == "remote:alice/palette-icons"));
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// A pull request from a fork has the same action, and the card says
@@ -2704,7 +2686,6 @@ mod tests {
             assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     fn expect_stale_takeover(bench: &Bench, what: &str, cx: &mut TestAppContext) {
@@ -2734,7 +2715,6 @@ mod tests {
         cx.run_until_parked();
         bench.outside_edit(cx);
         expect_stale_takeover(&bench, "The repository", cx);
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// What is confirmed is the plan that was read. When the pull request
@@ -2758,7 +2738,6 @@ mod tests {
         });
         fixture.pull(52, |pull| pull.summary.state = PrState::Closed);
         expect_stale_takeover(&bench, "The pull request or its branch", cx);
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// The plan carries the head the pull request had on GitHub. When its
@@ -2786,7 +2765,6 @@ mod tests {
         });
         fixture.pull(52, |pull| pull.summary.head_commit = "0badc0de".into());
         expect_stale_takeover(&bench, "The pull request or its branch", cx);
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     /// A pull request that is in a GitHub stack with others of its
@@ -2825,7 +2803,6 @@ mod tests {
                 plan.warnings
             );
         });
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2844,7 +2821,6 @@ mod tests {
         });
         assert!(fixture.take_asked().is_empty());
         assert!(!bench.dir.join("data/autoland.json").exists());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2925,7 +2901,6 @@ mod tests {
         assert!(jiji_forge::read_autoland_records(&records)
             .unwrap()
             .is_empty());
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -2995,7 +2970,6 @@ mod tests {
         bench
             .publish
             .read_with(cx, |view, _| assert_eq!(view.resume_error, None));
-        let _ = std::fs::remove_dir_all(bench.dir);
     }
 
     #[gpui::test]
@@ -3038,6 +3012,5 @@ mod tests {
         assert_eq!(error, None);
         assert!(stacks > 0);
         model.read_with(cx, |model, _| assert_eq!(model.section(), Section::Publish));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
