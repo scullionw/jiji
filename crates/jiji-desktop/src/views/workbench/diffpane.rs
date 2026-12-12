@@ -400,6 +400,7 @@ impl WorkbenchView {
             from: diff.from.clone(),
         });
         self.diff.loaded = Some((key, diff));
+        self.select_dropped_files();
         self.rebuild_tree(cx);
         self.refind(cx);
         self.reveal_conflict(cx);

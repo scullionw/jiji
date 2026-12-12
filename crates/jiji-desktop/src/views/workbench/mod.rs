@@ -898,14 +898,14 @@ impl Render for WorkbenchView {
                 .on_mouse_move(cx.listener(Self::drag_row_move))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.end_resize(cx);
-                        this.drop_row(cx);
+                        this.drop_row(window, cx);
                     }),
                 )
                 .on_modifiers_changed(cx.listener(
                     |this, event: &gpui::ModifiersChangedEvent, _, cx| {
-                        this.drag_modifiers(event.modifiers.alt, cx)
+                        this.drag_modifiers(event.modifiers, cx)
                     },
                 ))
                 .children(self.render_drag_card(window, cx))
@@ -1068,6 +1068,37 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn shift_drop_waits_for_the_source_diff_and_confirmation(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+        let (dir, model, window) = mock_workbench("drop-squash", cx);
+        let view = workbench(window, cx);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let row = |id: &str| view.read_with(&cx, |v, _| {
+            v.drag.rows.borrow().iter().find(|(key, _)| key == id).unwrap().1.center()
+        });
+        let (from, to) = (row("lwnouzpy"), row("swkmlnxu"));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        };
+        cx.simulate_mouse_move(from, None, shift);
+        cx.simulate_mouse_down(from, Left, shift);
+        cx.simulate_mouse_move(to, Left, shift);
+        cx.simulate_mouse_up(to, Left, shift);
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            assert_eq!(v.revealed.as_deref(), Some("lwnouzpy"));
+            assert_eq!(v.current_dest(cx).as_deref(), Some("swkmlnxu"));
+            assert!(!v.split_picks().unwrap().is_empty());
+        });
+        assert!(model.read_with(&cx, |m, _| m.ui().last_mutation.is_none()));
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        assert!(model.read_with(&cx, |m, _| m.ui().last_mutation.is_some()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

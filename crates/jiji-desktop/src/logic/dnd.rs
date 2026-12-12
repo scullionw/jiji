@@ -4,19 +4,19 @@
 //! shared plan instead of inventing their own rules. Dropping onto a row
 //! makes that row the new parent — `jj rebase -s` by default, `jj rebase
 //! -r` when the change moves alone — and the preview is the plan step:
-//! releasing is the confirmation, the operation log the undo. The backend
-//! re-checks everything; this is the affordance rule, not the enforcement.
+//! releasing confirms the rebase. Shift opens a squash for review instead.
 
 use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot};
 
 use super::inspect::{descendants_of, find_node, is_ancestor};
 use crate::logic::text::{counted, short_id};
 
-/// Which backend call a drop makes: with descendants, or only this change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DropOp {
+    #[default]
     Rebase,
     Move,
+    Squash,
 }
 
 /// What releasing the pointer here would do.
@@ -65,7 +65,7 @@ pub fn plan_drop(
     snapshot: &RepoSnapshot,
     source_id: &str,
     target_id: &str,
-    alone: bool,
+    gesture: DropOp,
 ) -> DropPlan {
     let Some(source) = find_node(snapshot, source_id).filter(|node| can_drag(node)) else {
         return DropPlan::Refused("Immutable changes cannot be rebased".into());
@@ -78,6 +78,21 @@ pub fn plan_drop(
         return DropPlan::Refused("A change cannot become its own parent".into());
     }
 
+    if gesture == DropOp::Squash {
+        if !can_drag(target) {
+            return DropPlan::Refused("Cannot squash into an immutable change".into());
+        }
+        if source.is_empty {
+            return DropPlan::Refused("This change has no files to move".into());
+        }
+        return DropPlan::Allowed {
+            op: gesture,
+            forced_alone: false,
+            summary: format!("Squash into {}", short_id(target_id, 4)),
+            consequences: vec!["Review the files and confirm in the diff.".into()],
+        };
+    }
+    let alone = gesture == DropOp::Move;
     let descendants = descendants_of(snapshot, source_id);
     let target_in_stack = is_ancestor(snapshot, source_id, target_id);
     let filtered = snapshot.may_hide_descendants();
@@ -216,24 +231,24 @@ mod tests {
             .unwrap();
         let (parent, child) = stacked_pair(&snapshot);
         assert!(!can_drag(immutable) && can_drag(child));
-        assert!(!plan_drop(&snapshot, &immutable.id, &child.id, false).allowed());
+        assert!(!plan_drop(&snapshot, &immutable.id, &child.id, DropOp::Rebase).allowed());
         assert_eq!(
-            plan_drop(&snapshot, &child.id, &child.id, false),
+            plan_drop(&snapshot, &child.id, &child.id, DropOp::Rebase),
             DropPlan::Refused("A change cannot become its own parent".into())
         );
         // Onto the parent it already has: nothing would move.
         assert!(matches!(
-            plan_drop(&snapshot, &child.id, &parent.id, false),
+            plan_drop(&snapshot, &child.id, &parent.id, DropOp::Rebase),
             DropPlan::Refused(reason) if reason.starts_with("Already the parent")
         ));
-        assert!(!plan_drop(&snapshot, &child.id, "gone", false).allowed());
+        assert!(!plan_drop(&snapshot, &child.id, "gone", DropOp::Rebase).allowed());
     }
 
     #[test]
     fn dropping_into_its_own_stack_degrades_to_a_lone_move() {
         let snapshot = snapshot();
         let (parent, child) = stacked_pair(&snapshot);
-        let plan = plan_drop(&snapshot, &parent.id, &child.id, false);
+        let plan = plan_drop(&snapshot, &parent.id, &child.id, DropOp::Rebase);
         let DropPlan::Allowed {
             op,
             forced_alone,
@@ -265,13 +280,13 @@ mod tests {
             })
             .unwrap();
         let descendants = descendants_of(&snapshot, &parent.id).len();
-        let with = plan_drop(&snapshot, &parent.id, &elsewhere.id, false);
+        let with = plan_drop(&snapshot, &parent.id, &elsewhere.id, DropOp::Rebase);
         assert!(matches!(
             &with,
             DropPlan::Allowed { op: DropOp::Rebase, summary, .. }
                 if summary.contains(&format!("with {descendants} descendant"))
         ));
-        let alone = plan_drop(&snapshot, &parent.id, &elsewhere.id, true);
+        let alone = plan_drop(&snapshot, &parent.id, &elsewhere.id, DropOp::Move);
         assert!(matches!(
             &alone,
             DropPlan::Allowed { op: DropOp::Move, forced_alone: false, summary, .. }
@@ -362,13 +377,23 @@ mod tests {
     }
 
     #[test]
+    fn squash_can_target_the_current_parent_but_never_trunk_or_itself() {
+        let snapshot = stacked();
+        let drop = |id| plan_drop(&snapshot, "mid", id, DropOp::Squash);
+        assert_eq!(allowed(drop("low")).0, DropOp::Squash);
+        assert_eq!(allowed(drop("side")).0, DropOp::Squash);
+        assert!(!drop("base").allowed());
+        assert!(!drop("mid").allowed());
+    }
+
+    #[test]
     fn a_drop_rebases_with_descendants_onto_any_change_trunk_included() {
         let snapshot = stacked();
-        let (op, forced, summary, _) = allowed(plan_drop(&snapshot, "low", "side", false));
+        let (op, forced, summary, _) = allowed(plan_drop(&snapshot, "low", "side", DropOp::Rebase));
         assert_eq!((op, forced), (DropOp::Rebase, false));
         assert_eq!(summary, "Rebase onto side — with 2 descendants");
         // Onto trunk is the everyday gesture; immutable is fine.
-        let (op, ..) = allowed(plan_drop(&snapshot, "mid", "base", false));
+        let (op, ..) = allowed(plan_drop(&snapshot, "mid", "base", DropOp::Rebase));
         assert_eq!(op, DropOp::Rebase);
     }
 
@@ -376,7 +401,7 @@ mod tests {
     fn with_option_held_the_change_moves_alone() {
         let snapshot = stacked();
         let (op, forced, summary, consequences) =
-            allowed(plan_drop(&snapshot, "low", "side", true));
+            allowed(plan_drop(&snapshot, "low", "side", DropOp::Move));
         assert_eq!((op, forced), (DropOp::Move, false));
         assert_eq!(summary, "Move onto side — only this change");
         assert!(consequences.contains(&"2 descendants stay behind, reparented onto base.".into()));
@@ -390,9 +415,15 @@ mod tests {
         for view in [jiji_core::snapshot::SnapshotView::Mine, snapshot.view.clone()] {
             snapshot.view = view;
             snapshot.truncated = snapshot.view.includes_all_workstreams();
-            assert_eq!(allowed(plan_drop(&snapshot, "low", "side", true)).0, DropOp::Move);
-            assert_eq!(allowed(plan_drop(&snapshot, "low", "base", true)).0, DropOp::Move);
-            let (op, _, text, _) = allowed(plan_drop(&snapshot, "low", "side", false));
+            assert_eq!(
+                allowed(plan_drop(&snapshot, "low", "side", DropOp::Move)).0,
+                DropOp::Move
+            );
+            assert_eq!(
+                allowed(plan_drop(&snapshot, "low", "base", DropOp::Move)).0,
+                DropOp::Move
+            );
+            let (op, _, text, _) = allowed(plan_drop(&snapshot, "low", "side", DropOp::Rebase));
             assert_eq!(op, DropOp::Rebase);
             assert!(text.contains("hidden"));
         }
@@ -402,7 +433,7 @@ mod tests {
     fn a_target_inside_the_dragged_stack_makes_it_a_lone_move() {
         let snapshot = stacked();
         let (op, forced, summary, consequences) =
-            allowed(plan_drop(&snapshot, "low", "mid", false));
+            allowed(plan_drop(&snapshot, "low", "mid", DropOp::Rebase));
         assert_eq!((op, forced), (DropOp::Move, true));
         assert_eq!(summary, "Move onto mid — swapping their order");
         assert_eq!(
@@ -410,7 +441,7 @@ mod tests {
             "mid is inside the dragged stack, so this change moves alone."
         );
         // Further up the stack it reorders rather than swaps.
-        let (_, forced, summary, _) = allowed(plan_drop(&snapshot, "low", "top", true));
+        let (_, forced, summary, _) = allowed(plan_drop(&snapshot, "low", "top", DropOp::Move));
         assert!(!forced);
         assert_eq!(summary, "Move onto top — reordering the stack");
     }
@@ -419,18 +450,19 @@ mod tests {
     fn a_change_never_drops_onto_itself_or_the_parent_it_has() {
         let snapshot = stacked();
         assert_eq!(
-            plan_drop(&snapshot, "mid", "mid", false),
+            plan_drop(&snapshot, "mid", "mid", DropOp::Rebase),
             refused("A change cannot become its own parent")
         );
         assert_eq!(
-            plan_drop(&snapshot, "top", "mid", false),
+            plan_drop(&snapshot, "top", "mid", DropOp::Rebase),
             refused("Already the parent of top — nothing would move")
         );
     }
 
     #[test]
     fn option_onto_the_parent_extracts_the_change() {
-        let (op, _, summary, consequences) = allowed(plan_drop(&stacked(), "low", "base", true));
+        let (op, _, summary, consequences) =
+            allowed(plan_drop(&stacked(), "low", "base", DropOp::Move));
         assert_eq!(op, DropOp::Move);
         assert_eq!(summary, "Extract low — its descendants skip past it");
         assert!(
@@ -449,13 +481,13 @@ mod tests {
             ],
             "wc",
         );
-        let (op, _, _, consequences) = allowed(plan_drop(&merged, "wc", "base", false));
+        let (op, _, _, consequences) = allowed(plan_drop(&merged, "wc", "base", DropOp::Rebase));
         assert_eq!(op, DropOp::Rebase);
         assert!(consequences.contains(
             &"Its 2 parents are replaced by the destination — the merge is dissolved.".into()
         ));
         assert!(consequences.contains(&"The working copy moves with it.".into()));
-        let (.., consequences) = allowed(plan_drop(&stacked(), "low", "side", false));
+        let (.., consequences) = allowed(plan_drop(&stacked(), "low", "side", DropOp::Rebase));
         assert!(consequences.contains(&"The working copy follows the rebase.".into()));
     }
 
@@ -463,11 +495,11 @@ mod tests {
     fn immutable_sources_and_vanished_targets_are_refused() {
         let snapshot = stacked();
         assert_eq!(
-            plan_drop(&snapshot, "base", "side", false),
+            plan_drop(&snapshot, "base", "side", DropOp::Rebase),
             refused("Immutable changes cannot be rebased")
         );
         assert_eq!(
-            plan_drop(&snapshot, "low", "gone", false),
+            plan_drop(&snapshot, "low", "gone", DropOp::Rebase),
             refused("That change left the snapshot")
         );
     }

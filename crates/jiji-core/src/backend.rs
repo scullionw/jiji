@@ -1198,14 +1198,20 @@ impl MockBackend {
         }
         // The UI pins file actions to commits. The fixture history replays
         // them by node ID after validating the version currently shown.
-        if let RestoreFile { id, .. }
-        | RestoreVersion { id, .. }
-        | Split { id, .. }
-        | SquashInto { id, .. } = &mut mutation
-        {
+        let normalize = |id: &mut String| {
             if let Some(node) = snapshot.nodes.iter().find(|node| node.commit_id == *id) {
                 id.clone_from(&node.id);
             }
+        };
+        match &mut mutation {
+            RestoreFile { id, .. } | RestoreVersion { id, .. } | Split { id, .. } => normalize(id),
+            SquashInto {
+                id, destination, ..
+            } => {
+                normalize(id);
+                normalize(destination);
+            }
+            _ => {}
         }
         let mut mutations = self.mutations.lock().expect("mock state lock poisoned");
         let index = mutations.len();

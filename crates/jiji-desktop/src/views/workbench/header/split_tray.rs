@@ -105,7 +105,15 @@ impl WorkbenchView {
         if into {
             controls = controls.children(self.dest_filter(window, cx));
         }
-        let mut tray = self.tray(false, "Split this change", cx);
+        let mut tray = self.tray(
+            false,
+            if into {
+                "Move changes"
+            } else {
+                "Split this change"
+            },
+            cx,
+        );
         let mut details = crate::ui::v_flex()
             .id("split-plan")
             .max_h(px(
@@ -219,6 +227,7 @@ impl WorkbenchView {
                 match (acting, into) {
                     (true, true) => "Moving…",
                     (true, false) => "Splitting…",
+                    (false, true) if summary.all_covered => "Squash here",
                     (false, true) => "Move here",
                     (false, false) => "Split",
                 },

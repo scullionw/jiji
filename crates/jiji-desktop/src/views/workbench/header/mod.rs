@@ -69,7 +69,7 @@ pub(super) struct HeaderState {
     pub(super) tray: Tray,
     body_open: bool,
     /// A mutation from this header is in flight.
-    acting: bool,
+    pub(super) acting: bool,
     error: Option<String>,
     pub(super) editor: Entity<TextInput>,
     draft_restored: bool,
@@ -94,6 +94,7 @@ pub(super) struct HeaderState {
     pub(super) split: Rc<Selection>,
     split_desc: Entity<TextInput>,
     pub(super) split_into: bool,
+    select_all_files: bool,
     pub(super) merge: merge_tray::MergeState,
     diverge_confirm: Option<String>,
     diverge_error: Option<String>,
@@ -177,6 +178,7 @@ impl HeaderState {
                     .label("Description of the new change")
             }),
             split_into: false,
+            select_all_files: false,
             merge: merge_tray::MergeState::new(window, cx),
             diverge_confirm: None,
             diverge_error: None,
@@ -248,6 +250,7 @@ impl WorkbenchView {
         header.multi = false;
         header.parents.clear();
         header.split = Rc::default();
+        header.select_all_files = false;
         header.split_into = false;
         header.diverge_confirm = None;
         header.diverge_error = None;
@@ -270,6 +273,47 @@ impl WorkbenchView {
             .then_some(diff)
     }
 
+    /// A Shift-drop opens the same Move panel as a line or hunk action.
+    pub(super) fn open_squash_into(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.header.tray != Tray::Split {
+            self.toggle_tray(Tray::Split, window, cx);
+        }
+        self.header.split_into = true;
+        self.header.select_all_files = true;
+        self.header.dest = Some(target.clone());
+        self.header
+            .filter
+            .update(cx, |input, cx| input.set_text("", cx));
+        if let Some(row) = self.visible_dests(cx).iter().position(|id| *id == target) {
+            self.header
+                .dest_scroll
+                .scroll_to_item(row, gpui::ScrollStrategy::Center);
+        }
+        self.select_dropped_files();
+        window.focus(&self.header.tray_focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_dropped_files(&mut self) {
+        if self.header.tray != Tray::Split || !self.header.select_all_files {
+            return;
+        }
+        if let Some(diff) = self.split_diff() {
+            self.header.split = Rc::new(
+                diff.files
+                    .iter()
+                    .map(|f| (f.path.clone(), split::SplitPick::All))
+                    .collect(),
+            );
+            self.header.select_all_files = false;
+        }
+    }
+
     pub(super) fn split_picks(&self) -> Option<Rc<Selection>> {
         (self.header.tray == Tray::Split && !self.header.acting && self.split_diff().is_some())
             .then(|| self.header.split.clone())
@@ -290,7 +334,9 @@ impl WorkbenchView {
     }
 
     pub(super) fn refresh_split_selection(&mut self, next: &RepoSnapshot) {
-        if self.header.tray != Tray::Split || self.header.split.is_empty() {
+        if self.header.tray != Tray::Split
+            || (!self.header.select_all_files && self.header.split.is_empty())
+        {
             return;
         }
         let Some(node) = self.header_node() else {
@@ -302,6 +348,7 @@ impl WorkbenchView {
             return;
         }
         self.header.split = Rc::default();
+        self.header.select_all_files = false;
         if !self.header.acting {
             self.header.error = Some("This change was edited. Select the files or lines again.".into());
         }
@@ -380,6 +427,7 @@ impl WorkbenchView {
         header.rebase_alone = false;
         header.rebase_check = None;
         header.split = Rc::default();
+        header.select_all_files = false;
         header.filter.update(cx, |input, cx| input.set_text("", cx));
         self.header.dest_scroll = UniformListScrollHandle::new();
         match &tray {
@@ -802,7 +850,11 @@ impl WorkbenchView {
         }
         let source = node.commit_id.clone();
         let selection = split_payload(&diff.files, &self.header.split);
-        let dest = self.current_dest(cx).filter(|_| self.header.split_into);
+        let dest = self
+            .current_dest(cx)
+            .and_then(|id| find_node(&self.snapshot, &id))
+            .filter(|_| self.header.split_into)
+            .map(|n| n.commit_id.clone());
         let description = self.header.split_desc.read(cx).text().to_owned();
         self.mutate_node(window, cx, move |backend, path, _| match &dest {
             Some(dest) => backend.squash_into(path, &source, &selection, dest),

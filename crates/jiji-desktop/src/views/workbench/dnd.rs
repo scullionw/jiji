@@ -14,7 +14,7 @@ use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, AnyElement, Bounds, Context,
     FontWeight, MouseMoveEvent, Pixels, Point, Window,
 };
-use jiji_core::snapshot::NodeKind;
+use jiji_core::snapshot::{NodeKind, RebaseRequest};
 
 use super::WorkbenchView;
 use crate::app::DragHint;
@@ -38,14 +38,40 @@ pub(super) struct DragState {
     pub(super) active: bool,
     source: String,
     target: Option<String>,
-    /// ⌥ held: only this change moves; descendants stay behind.
-    alone: bool,
+    gesture: DropOp,
     position: Point<Pixels>,
     plan: Option<DropPlan>,
     /// One drop mutation at a time; new presses wait for the refresh.
     busy: bool,
     /// Where each drawn row sits, recorded as the rows paint.
     pub(super) rows: RowPlaces,
+}
+
+fn gesture(modifiers: gpui::Modifiers) -> DropOp {
+    if modifiers.shift {
+        DropOp::Squash
+    } else if modifiers.alt {
+        DropOp::Move
+    } else {
+        DropOp::Rebase
+    }
+}
+
+impl DragState {
+    fn instruction(&self) -> &'static str {
+        if self.gesture == DropOp::Squash {
+            "Drop onto the change that takes these edits"
+        } else {
+            "Drop onto the change that becomes the new parent"
+        }
+    }
+
+    fn operation(&self) -> DropOp {
+        match self.plan {
+            Some(DropPlan::Allowed { op, .. }) => op,
+            _ => self.gesture,
+        }
+    }
 }
 
 /// How one row answers the gesture (or a plan panel's scrub) in progress.
@@ -99,10 +125,7 @@ impl WorkbenchView {
     /// header panel is scrubbing.
     pub(super) fn washes(&self) -> Washes {
         if self.drag.active {
-            let moves_alone = match &self.drag.plan {
-                Some(DropPlan::Allowed { op, .. }) => *op == DropOp::Move,
-                _ => self.drag.alone,
-            };
+            let moves_alone = self.drag.operation() != DropOp::Rebase;
             return Washes {
                 source: Some(self.drag.source.clone()),
                 targets: self
@@ -132,7 +155,7 @@ impl WorkbenchView {
 
     /// A left press on a row: the start of a click, or of a drag.
     pub(super) fn press_row(&mut self, id: &str, position: Point<Pixels>) {
-        if self.drag.busy || self.drag.active {
+        if self.drag.busy || self.drag.active || self.header.acting {
             return;
         }
         if find_node(&self.snapshot, id).is_some_and(can_drag) {
@@ -142,9 +165,16 @@ impl WorkbenchView {
 
     fn publish_hint(&mut self, cx: &mut Context<Self>) {
         let hint = self.drag.active.then(|| match &self.drag.plan {
-            Some(DropPlan::Allowed { summary, .. }) => DragHint {
+            Some(DropPlan::Allowed { summary, op, .. }) => DragHint {
                 allowed: Some(true),
-                text: summary.clone(),
+                text: format!(
+                    "{summary} — release to {}",
+                    if *op == DropOp::Squash {
+                        "review"
+                    } else {
+                        "apply"
+                    }
+                ),
             },
             Some(DropPlan::Refused(reason)) => DragHint {
                 allowed: Some(false),
@@ -152,7 +182,7 @@ impl WorkbenchView {
             },
             None => DragHint {
                 allowed: None,
-                text: "Drop onto the change that becomes the new parent".to_owned(),
+                text: self.drag.instruction().to_owned(),
             },
         });
         self.app.update(cx, |model, cx| {
@@ -166,7 +196,7 @@ impl WorkbenchView {
     fn replan(&mut self, cx: &mut Context<Self>) {
         self.drag.plan =
             self.drag.target.as_ref().map(|target| {
-                plan_drop(&self.snapshot, &self.drag.source, target, self.drag.alone)
+                plan_drop(&self.snapshot, &self.drag.source, target, self.drag.gesture)
             });
         self.publish_hint(cx);
         cx.notify();
@@ -235,7 +265,7 @@ impl WorkbenchView {
             }
             self.drag.source = id;
             self.drag.active = true;
-            self.drag.alone = event.modifiers.alt;
+            self.drag.gesture = gesture(event.modifiers);
             self.drag.target = None;
             self.drag.plan = None;
             self.publish_hint(cx);
@@ -244,32 +274,29 @@ impl WorkbenchView {
             return;
         }
         self.drag.position = event.position;
-        if self.drag.alone != event.modifiers.alt {
-            self.drag.alone = event.modifiers.alt;
-            self.replan(cx);
-        }
+        self.drag_modifiers(event.modifiers, cx);
         self.retarget(cx);
         cx.notify();
     }
 
-    /// ⌥ pressed or released with the pointer at rest.
-    pub(super) fn drag_modifiers(&mut self, alt: bool, cx: &mut Context<Self>) {
-        if self.drag.active && self.drag.alone != alt {
-            self.drag.alone = alt;
+    /// Modifiers can change while the pointer rests over a target.
+    pub(super) fn drag_modifiers(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        let next = gesture(modifiers);
+        if self.drag.active && self.drag.gesture != next {
+            self.drag.gesture = next;
             self.replan(cx);
         }
     }
 
-    /// The release: the confirmation of the plan on the card.
-    pub(super) fn drop_row(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn drop_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.drag.active {
             self.drag.pressed = None;
             return;
         }
-        let (source, target, alone) = (
+        let (source, target, gesture) = (
             self.drag.source.clone(),
             self.drag.target.clone(),
-            self.drag.alone,
+            self.drag.gesture,
         );
         self.reset_drag(cx);
         let Some(target) = target else {
@@ -277,18 +304,25 @@ impl WorkbenchView {
         };
         // Recomputed at release, so a snapshot that refreshed mid-drag
         // cannot execute a stale plan.
-        let DropPlan::Allowed { op, .. } = plan_drop(&self.snapshot, &source, &target, alone)
+        let DropPlan::Allowed { op, .. } = plan_drop(&self.snapshot, &source, &target, gesture)
         else {
             return;
         };
+        if op == DropOp::Squash {
+            self.apply_selection(source, cx);
+            self.sync(window, cx);
+            self.open_squash_into(target, window, cx);
+            return;
+        }
+        let request = RebaseRequest::single(&source, &[target], op == DropOp::Rebase);
+        let operation = self.op_id();
         self.drag.busy = true;
         // No panel owns a drop, so failures land in the status bar's
         // error slot, like palette-launched mutations.
         let task = self.app.update(cx, |model, cx| {
             let path = model.repo_path();
-            let task = model.mutate(cx, move |backend, repo| match op {
-                DropOp::Move => backend.move_change(repo, &source, &target),
-                DropOp::Rebase => backend.rebase_change(repo, &source, &target),
+            let task = model.mutate(cx, move |backend, repo| {
+                backend.rebase_at_operation(repo, &request, Some(&operation))
             });
             (path, task)
         });
@@ -365,10 +399,8 @@ impl WorkbenchView {
         let filtered = self.snapshot.may_hide_descendants();
         // The scope chip states what travels before a target is even
         // hovered; over a target the plan's op is authoritative.
-        let alone = match &self.drag.plan {
-            Some(DropPlan::Allowed { op, .. }) => *op == DropOp::Move,
-            _ => self.drag.alone,
-        };
+        let alone = self.drag.operation() == DropOp::Move;
+        let squash = self.drag.operation() == DropOp::Squash;
         let (glyph, glyph_color) = match source.kind {
             NodeKind::WorkingCopy => ("@", t.working_copy),
             NodeKind::Mutable => ("○", t.text3),
@@ -410,7 +442,7 @@ impl WorkbenchView {
                     .text_color(t.text2)
                     .child(truncated(title.to_owned())),
             );
-        if descendants > 0 || filtered {
+        if !squash && (descendants > 0 || filtered) {
             let (fg, bg) = if alone {
                 (t.warn, Theme::fade(t.warn, 0.14))
             } else {
@@ -493,7 +525,7 @@ impl WorkbenchView {
                 card.child(plan_line(reason.clone(), t.danger, FontWeight::SEMIBOLD))
             }
             None => card.child(plan_line(
-                "Drop onto the change that becomes the new parent".to_owned(),
+                self.drag.instruction().to_owned(),
                 t.text3,
                 FontWeight::NORMAL,
             )),
@@ -510,21 +542,22 @@ impl WorkbenchView {
             .overflow_hidden()
             .text_size(px(TEXT_XS))
             .text_color(t.text3);
-        if descendants > 0 || filtered {
+        if !squash && (descendants > 0 || filtered) {
             hints = hints
                 .child(key("⌥"))
-                .child(if self.drag.alone {
-                    "brings descendants back"
+                .child(if self.drag.gesture == DropOp::Move {
+                    "include descendants"
                 } else {
-                    "moves only this change"
+                    "move alone"
                 })
                 .child("·");
         }
         hints = hints
-            .child(key("esc"))
-            .child("cancels")
+            .child(key("⇧"))
+            .child("squash")
             .child("·")
-            .child("undo lives in Operations");
+            .child(key("esc"))
+            .child("cancel");
         // Follow the pointer, clamped so the card never leaves the window.
         let viewport = window.viewport_size();
         let at = point(

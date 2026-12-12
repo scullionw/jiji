@@ -54,7 +54,7 @@ impl Shell {
             bar = match hint.allowed {
                 Some(true) => bar
                     .child(dot(t.accent, 6.))
-                    .child(msg(format!("{} — release to apply", hint.text))),
+                    .child(msg(hint.text.clone())),
                 Some(false) => bar.child(dot(t.danger, 6.)).child(
                     div()
                         .min_w_0()
