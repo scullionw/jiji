@@ -3742,12 +3742,8 @@ struct TrunkRef {
     target: CommitId,
 }
 
-/// The repo's configured git remotes, read from the git backend's config —
-/// colocated and internal git backends alike. jj's hidden `git` remote for
-/// the colocated repo is excluded, like everywhere else it is hidden.
-/// Repos without a git backend have none.
-// Recognize literal OpenSSH aliases without invoking ssh. Even ssh -G
-// may run Match exec. Leave ambiguous or indirect rules alone.
+/// Recognize literal OpenSSH aliases without invoking ssh. Even `ssh -G`
+/// may run `Match exec`. Leave ambiguous or indirect rules alone.
 fn ssh_hostname<'a>(config: &'a str, alias: &str) -> Option<&'a str> {
     let mut active = true;
     for line in config.lines() {
@@ -3778,6 +3774,7 @@ fn ssh_hostname<'a>(config: &'a str, alias: &str) -> Option<&'a str> {
     None
 }
 
+/// Fetchable remotes from either Git backend, excluding jj's own `git` remote.
 fn git_remotes(store: &Arc<Store>) -> Vec<GitRemote> {
     use gix::remote::Direction::{Fetch, Push};
     use gix::url::Scheme;
