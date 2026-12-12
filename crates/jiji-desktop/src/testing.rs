@@ -56,9 +56,7 @@ pub fn bind(cx: &mut App) {
     crate::shell::bind_keys(cx);
     crate::views::workbench::bind_keys(cx);
     crate::views::bind_keys(cx);
-    crate::views::palette::bind_keys(cx);
     crate::views::publish::bind_keys(cx);
-    crate::views::search::bind_keys(cx);
     crate::diff::view::bind_keys(cx);
     crate::shell::register_app_actions(cx);
 }

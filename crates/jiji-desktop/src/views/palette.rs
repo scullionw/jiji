@@ -3,8 +3,8 @@
 //! selection) appears without a lag.
 
 use gpui::{
-    actions, div, prelude::*, px, AnyView, App, Context, Entity, FontWeight, KeyBinding,
-    MouseButton, ScrollHandle, Subscription, Window,
+    div, prelude::*, px, AnyView, App, Context, Entity, FontWeight, ScrollHandle, Subscription,
+    Window,
 };
 
 use crate::app::{app, tab_label, tab_titles, AppModel};
@@ -15,25 +15,11 @@ use crate::logic::palette::{
     palette_results, CliState, GlyphTone, OpenTab, PaletteAction, PaletteContext, PaletteItem,
     ThemeChoice,
 };
-use crate::theme::{theme, theme_defs, Theme, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
+use crate::theme::{theme, theme_defs, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::a11y::spoken;
 use crate::ui::ScrollY as _;
-use crate::ui::{
-    icon, kbd, popover, scrollbar, truncated, IconName, InputEvent, NodeExt as _, TextInput,
-};
+use crate::ui::{icon, kbd, truncated, InputEvent, TextInput};
 use crate::views::workbench::VIEW_PRESETS;
-
-actions!(palette, [PaletteUp, PaletteDown, PaletteHold]);
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("up", PaletteUp, Some("Palette")),
-        KeyBinding::new("down", PaletteDown, Some("Palette")),
-        // The palette is a single control; focus stays on the input.
-        KeyBinding::new("tab", PaletteHold, Some("Palette")),
-        KeyBinding::new("shift-tab", PaletteHold, Some("Palette")),
-    ]);
-}
 
 struct Palette {
     app: Entity<AppModel>,
@@ -338,9 +324,6 @@ impl Palette {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 96.).min(620.);
-        let max_height = (f32::from(viewport.height) * 0.72).min(480.);
         let grouped = self.grouped(cx);
 
         let mut list = div()
@@ -396,75 +379,17 @@ impl Render for Palette {
             ),
             None => "No matching command".to_owned(),
         };
-        let panel = popover(cx)
-            .id("palette")
-            .role(gpui::Role::Dialog)
-            .aria_label("Command palette")
-            .a11y(|node| node.set_modal())
-            .key_context("Palette")
-            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.travel(-1, cx)))
-            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.travel(1, cx)))
-            .on_action(|_: &PaletteHold, _, _| {})
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .w(px(width))
-            .max_h(px(max_height))
-            .flex()
-            .flex_col()
-            .rounded(px(10.))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap(px(12.))
-                    .h(px(48.))
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(t.border2)
-                    .child(icon(IconName::Search, 15., t.text3))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(15.))
-                            .line_height(px(22.))
-                            .child(self.input.clone()),
-                    )
-                    .child(kbd("esc", cx)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(scrollbar("palette-scroll", &self.scroll)),
-            )
+        let panel = super::dialog::picker(
+            ("palette", 620., 480.),
+            &self.input,
+            list,
+            &self.scroll,
+            Self::travel,
+            window,cx,
+        ).aria_label("Command palette")
             .child(spoken("palette-highlight", highlighted));
 
-        let app = self.app.clone();
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            // The palette opens out of the title bar's command field: its
-            // search line lands where the field was, on the window's
-            // center line.
-            .pt(px(4.))
-            .bg(Theme::fade(t.bg0, 0.3))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                app.update(cx, |model, cx| model.close_overlay(cx));
-            })
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(panel)
+        super::dialog::show_picker(panel,cx)
     }
 }
 

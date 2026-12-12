@@ -6,8 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    actions, div, prelude::*, px, AnyView, App, Context, Entity, KeyBinding, MouseButton,
-    ScrollHandle, Subscription, Task, Window,
+    div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, Subscription, Task, Window,
 };
 use jiji_core::snapshot::{HistorySearch, SearchHit};
 
@@ -18,21 +17,7 @@ use crate::logic::text::short_id;
 use crate::theme::{theme, Theme, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::a11y::spoken;
 use crate::ui::ScrollY as _;
-use crate::ui::{
-    icon, kbd, popover, scrollbar, short_age, truncated, IconName, InputEvent, NodeExt as _,
-    TextInput,
-};
-
-actions!(history_search, [SearchUp, SearchDown, SearchHold]);
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("up", SearchUp, Some("HistorySearch")),
-        KeyBinding::new("down", SearchDown, Some("HistorySearch")),
-        KeyBinding::new("tab", SearchHold, Some("HistorySearch")),
-        KeyBinding::new("shift-tab", SearchHold, Some("HistorySearch")),
-    ]);
-}
+use crate::ui::{short_age, truncated, InputEvent, NodeExt as _, TextInput};
 
 /// The pickaxe walks and diffs history, so it fires on a settled query,
 /// not per keystroke.
@@ -283,9 +268,6 @@ impl Search {
 impl Render for Search {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 96.).min(700.);
-        let max_height = (f32::from(viewport.height) * 0.72).min(520.);
 
         let mut list = div()
             .id("search-list")
@@ -348,55 +330,14 @@ impl Render for Search {
                 )
             })
             .unwrap_or_default();
-        let panel = popover(cx)
-            .id("history-search")
-            .role(gpui::Role::Dialog)
-            .aria_label("Search history")
-            .a11y(|node| node.set_modal())
-            .key_context("HistorySearch")
-            .on_action(cx.listener(|this, _: &SearchUp, _, cx| this.travel(-1, cx)))
-            .on_action(cx.listener(|this, _: &SearchDown, _, cx| this.travel(1, cx)))
-            .on_action(|_: &SearchHold, _, _| {})
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .w(px(width))
-            .max_h(px(max_height))
-            .flex()
-            .flex_col()
-            .rounded(px(10.))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap(px(12.))
-                    .h(px(48.))
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(t.border2)
-                    .child(icon(IconName::Search, 15., t.text3))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(15.))
-                            .line_height(px(22.))
-                            .child(self.input.clone()),
-                    )
-                    .child(kbd("esc", cx)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(scrollbar("search-scroll", &self.scroll)),
-            )
+        let panel = super::dialog::picker(
+            ("history-search", 700., 520.),
+            &self.input,
+            list,
+            &self.scroll,
+            Self::travel,
+            window,cx,
+        ).aria_label("Search history")
             .child(
                 div()
                     .id("search-status")
@@ -415,22 +356,7 @@ impl Render for Search {
             )
             .child(spoken("search-highlight", highlighted));
 
-        let app = self.app.clone();
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            // Like the palette: out of the title bar's command field.
-            .pt(px(4.))
-            .bg(Theme::fade(t.bg0, 0.3))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                app.update(cx, |model, cx| model.close_overlay(cx));
-            })
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(panel)
+        super::dialog::show_picker(panel,cx)
     }
 }
 

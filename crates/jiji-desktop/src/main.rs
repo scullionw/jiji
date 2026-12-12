@@ -150,9 +150,7 @@ fn main() {
         shell::bind_keys(cx);
         views::workbench::bind_keys(cx);
         views::bind_keys(cx);
-        views::palette::bind_keys(cx);
         views::publish::bind_keys(cx);
-        views::search::bind_keys(cx);
         diff::view::bind_keys(cx);
         shell::register_app_actions(cx);
         cx.set_menus(shell::menus(false));

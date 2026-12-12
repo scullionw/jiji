@@ -22,6 +22,7 @@ actions!(views, [ConfirmPlan]);
 
 /// Keys every section's plan panels share.
 pub fn bind_keys(cx: &mut App) {
+    dialog::bind_keys(cx);
     cx.bind_keys([KeyBinding::new("cmd-enter", ConfirmPlan, Some("PlanPanel"))]);
 }
 
