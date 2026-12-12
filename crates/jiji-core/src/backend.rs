@@ -697,11 +697,9 @@ pub trait RepoBackend: Send + Sync {
     /// through `interdiff`, which resolves hidden commit ids.
     fn change_evolog(&self, path: &Path, change_id: &str) -> Result<ChangeEvolog, BackendError>;
 
-    /// Restore a change to one of its earlier versions: its commit is
-    /// rewritten to carry the version's tree and description. The change
-    /// does not move — parents and author stay as they are, so a version
-    /// from before a rebase restores content without undoing the rebase —
-    /// and descendants rebase through the shared mutation plumbing. There
+    /// Restore a version's edits and description on the change's current
+    /// parents. The author stays the same. As in a rebase, overlapping edits
+    /// can conflict and descendants follow the rewritten change. There
     /// is no jj CLI verb to pin against, so the op description is Jiji's
     /// own (`restore commit <hex> to version <hex>`); the operation is
     /// revertible like any other. Refuses a commit id that is not in the
@@ -1108,12 +1106,16 @@ impl MockBackend {
         path: &Path,
         mut mutation: crate::mock::MockMutation,
     ) -> Result<MutationOutcome, BackendError> {
-        use crate::mock::MockMutation::{RestoreFile, Split, SquashInto};
+        use crate::mock::MockMutation::{RestoreFile, RestoreVersion, Split, SquashInto};
 
         let snapshot = self.overlaid_snapshot(path)?;
         // The UI pins file actions to commits. The fixture history replays
         // them by node ID after validating the version currently shown.
-        if let RestoreFile { id, .. } | Split { id, .. } | SquashInto { id, .. } = &mut mutation {
+        if let RestoreFile { id, .. }
+        | RestoreVersion { id, .. }
+        | Split { id, .. }
+        | SquashInto { id, .. } = &mut mutation
+        {
             if let Some(node) = snapshot.nodes.iter().find(|node| node.commit_id == *id) {
                 id.clone_from(&node.id);
             }

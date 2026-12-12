@@ -1434,11 +1434,15 @@ impl RepoBackend for JjBackend {
         }
 
         let version = repo.store().get_commit(&version_id).map_err(snapshot_err)?;
-        // Only tree and description restore; parents stay (a version from
-        // before a rebase restores content without undoing the rebase) and
-        // so does the author.
-        let version_tree = version.tree();
+        // Replay the edits on today's parents, just like the evolution diff.
+        // Using the old tree directly would undo unrelated upstream changes.
         let new_description = version.description().to_owned();
+        let version_tree = pollster::block_on(rebase_to_dest_parent(
+            repo.index(),
+            std::slice::from_ref(&version),
+            &commit,
+        ))
+        .map_err(mutation_err)?;
         if version_tree.tree_ids() == commit.tree().tree_ids()
             && new_description == commit.description()
         {
@@ -9128,6 +9132,34 @@ mod tests {
                 .unwrap(),
             diff
         );
+
+        // A restore must match that preview, including when another client
+        // saved a new version between the preview and the confirmation.
+        std::fs::write(root.join("notes"), "just saved\n").unwrap();
+        assert!(backend.restore_change_version(root, &new, &old).is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes")).unwrap(),
+            "just saved\n"
+        );
+        let current = node_by_description(&backend.refresh(root).unwrap(), "notes")
+            .commit_id
+            .clone();
+        let restored = backend
+            .restore_change_version(root, &current, &old)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt")).unwrap(),
+            "upstream\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes")).unwrap(),
+            "old\n"
+        );
+        assert!(backend
+            .interdiff(root, &old, &restored.target_change.unwrap())
+            .unwrap()
+            .files
+            .is_empty());
     }
 
     #[test]

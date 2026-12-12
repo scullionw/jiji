@@ -148,6 +148,7 @@ impl WorkbenchView {
             self.evolution.span_for.clear();
             self.evolution.shown = None;
         }
+        self.evolution.restore_armed = false;
         self.evolution.key = Some(key);
         self.evolution.error = None;
         self.evolution.seq += 1;
@@ -431,20 +432,17 @@ impl WorkbenchView {
         self.span_moved(cx);
     }
 
-    /// The pane's one mutation: the change's tree and description return
-    /// to the version under the cursor, as a new undoable operation.
+    /// Pin both ends to the chain on screen. A subsequent save invalidates
+    /// the reviewed head even if the change id still resolves.
     fn restore_version(&mut self, cx: &mut Context<Self>) {
-        let (Some(change), Some(span)) = (self.evolution_change(cx), self.evolution.span) else {
+        let Some(span) = self.evolution.span else {
             return;
         };
-        let Some(target) = self
-            .evolution
-            .versions
-            .get(span.to)
-            .map(|v| v.commit_id.clone())
-        else {
+        let versions = &self.evolution.versions;
+        let (Some(head), Some(version)) = (versions.last(), versions.get(span.to)) else {
             return;
         };
+        let (change, target) = (head.commit_id.clone(), version.commit_id.clone());
         if self.evolution.acting {
             return;
         }
@@ -460,9 +458,9 @@ impl WorkbenchView {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.evolution.acting = false;
-                match result {
-                    Ok(_) => this.evolution.restore_armed = false,
-                    Err(error) => this.evolution.action_error = Some(error.message),
+                this.evolution.restore_armed = false;
+                if let Err(error) = result {
+                    this.evolution.action_error = Some(error.message);
                 }
                 cx.notify();
             });
@@ -656,6 +654,41 @@ impl WorkbenchView {
         let node = find_node(&self.snapshot, &change);
         let can_restore =
             span.to + 1 != count && node.is_some_and(|node| node.kind != NodeKind::Immutable);
+        if can_restore && self.evolution.restore_armed {
+            let acting = self.evolution.acting;
+            return Some(
+                h_flex()
+                    .px(px(16.))
+                    .pb(px(6.))
+                    .gap(px(8.))
+                    .text_size(px(TEXT_S))
+                    .text_color(t.text2)
+                    .child(div().flex_1().min_w_0().child(format!(
+                        "Restore edits and description from {} on current parents? Descendants rebase.",
+                        short_id(&focal.commit_id, 8)
+                    )))
+                    .child(
+                        btn(
+                            "evolution-restore-go",
+                            if acting { "Restoring…" } else { "Restore" },
+                        )
+                        .small()
+                        .primary()
+                        .disabled(acting)
+                        .on_click(cx.listener(|this, _, _, cx| this.restore_version(cx))),
+                    )
+                    .child(
+                        btn("evolution-restore-cancel", "Cancel")
+                            .small()
+                            .disabled(acting)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.evolution.restore_armed = false;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         let mut caption = h_flex()
             .gap(px(12.))
             .min_h(px(30.))
@@ -747,56 +780,21 @@ impl WorkbenchView {
         }
         caption = caption.child(div().flex_1());
         if can_restore {
-            let acting = self.evolution.acting;
-            caption = if self.evolution.restore_armed {
-                caption
-                    .child(
-                        div()
-                            .min_w(px(40.))
-                            .flex_shrink_1()
-                            .text_color(t.text2)
-                            .child(truncated(format!(
-                                "Files and description return to {}; descendants rebase. Undoable \
-                             from the op log.",
-                                short_id(&focal.commit_id, 8)
-                            ))),
-                    )
-                    .child(
-                        btn(
-                            "evolution-restore-go",
-                            if acting { "Restoring…" } else { "Restore" },
-                        )
-                        .small()
-                        .primary()
-                        .disabled(acting)
-                        .on_click(cx.listener(|this, _, _, cx| this.restore_version(cx))),
-                    )
-                    .child(
-                        btn("evolution-restore-cancel", "Cancel")
-                            .small()
-                            .disabled(acting)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.evolution.restore_armed = false;
-                                cx.notify();
-                            })),
-                    )
-            } else {
-                caption.child(
-                    btn("evolution-restore", "Restore this version")
-                        .small()
-                        .icon(IconName::Restore)
-                        .disabled(acting)
-                        .tooltip(format!(
-                            "Restore {} to version {}",
-                            short_id(&change, 4),
-                            short_id(&focal.commit_id, 8)
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.evolution.restore_armed = true;
-                            cx.notify();
-                        })),
-                )
-            };
+            caption = caption.child(
+                btn("evolution-restore", "Restore this version")
+                    .small()
+                    .icon(IconName::Restore)
+                    .disabled(self.evolution.acting)
+                    .tooltip(format!(
+                        "Restore {} to version {}",
+                        short_id(&change, 4),
+                        short_id(&focal.commit_id, 8)
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.evolution.restore_armed = true;
+                        cx.notify();
+                    })),
+            );
         }
         Some(caption.into_any_element())
     }
