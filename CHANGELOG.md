@@ -27,6 +27,20 @@
   pull requests outside a partly linked GitHub stack.
 - When GitHub refuses a request or a stacked merge, Jiji shows its reason.
   For a declined merge it lists the pull requests that stayed open.
+- Undoing Forget in a colocated repository reconnects the Git worktree.
+  If you have since deleted the folder, jj can still restore the operation.
+- Expand unchanged lines in a diff, wrap long ones, or ignore whitespace
+  while reading. Press `X` in the graph to pick files, hunks or individual
+  lines in the diff and split them off or move them to another change.
+- A file with several conflicts can take one side here and the other
+  there. Apply the choices together, or leave some for later. Each Apply
+  is one operation you can undo.
+- Shift-click a range in the graph to rebase, squash or abandon it.
+  Absorb shows which changes will take your edits and what will stay put.
+- Click a pull request's checks in Publish to see which job failed and
+  where. Jiji now reads past the first hundred open pull requests.
+- Jiji checks `git.private-commits` before a push. While auto-land waits
+  for GitHub, you can work on another stack in the app or the terminal.
 
 ## 0.8.0 - 2026-12-10
 
