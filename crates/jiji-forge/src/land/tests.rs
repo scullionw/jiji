@@ -1094,7 +1094,7 @@ fn a_pull_request_its_author_moved_or_closed_is_left_as_it_is() {
         edit(forge.states.get_mut(&8).unwrap());
         forge.calls.borrow_mut().clear();
         let vcs = StubVcs::new(post);
-        let answer = retarget_other(
+        let answer = execute::retarget_other(
             8,
             "#8 by @sam",
             "their-mid",
