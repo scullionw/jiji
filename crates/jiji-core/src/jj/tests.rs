@@ -5607,6 +5607,26 @@ fn conflict_sections_trim_resolved_context() {
     assert_eq!(texts, vec!["l03", "l04", "l05"]);
 }
 
+#[test]
+fn a_single_oversized_conflict_region_is_not_shown_or_actionable() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = test_backend();
+    let big = "incoming\n".repeat(MAX_DIFF_TOTAL_LINES);
+    let (_, id, _) = conflicting_notes(dir.path(), &backend, "base\n", "ours\n", &big);
+    let diff = backend.change_diff(dir.path(), &id).unwrap();
+    let FileDiffContent::Conflict {
+        sections,
+        truncated,
+        revision,
+    } = &diff.files[0].content
+    else {
+        panic!("expected a conflict");
+    };
+    assert!(*truncated);
+    assert!(sections.is_empty());
+    assert!(revision.is_none());
+}
+
 fn three_sided_notes(root: &Path, backend: &JjBackend) -> (String, String) {
     let settings = test_settings();
     let (_workspace, repo) =

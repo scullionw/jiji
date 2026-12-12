@@ -131,7 +131,7 @@ const MAX_PREVIEW_PATHS: usize = 12;
 const MAX_DIFF_FILE_BYTES: usize = 1 << 20;
 /// Total rendered diff lines per change across all files; past this the
 /// remaining files keep their list entry but skip content ("omitted").
-const MAX_DIFF_TOTAL_LINES: isize = 20_000;
+const MAX_DIFF_TOTAL_LINES: usize = 20_000;
 /// Per-side cap for inlining image bytes into a diff response; a larger
 /// image still gets an entry with its metadata, just no preview.
 pub const MAX_IMAGE_INLINE_BYTES: usize = 8 << 20;
@@ -5940,7 +5940,7 @@ fn diff_trees(
                 MaterializedTreeValue::FileConflict(_) | MaterializedTreeValue::OtherConflict { .. }
             );
             let path = entry.path.target();
-            let content = if budget.lines <= 0 {
+            let content = if budget.lines == 0 {
                 FileDiffContent::Omitted
             } else {
                 file_diff_content(
@@ -5981,7 +5981,7 @@ fn diff_trees(
             truncated = true;
             break;
         }
-        let content = if budget.lines <= 0 {
+        let content = if budget.lines == 0 {
             FileDiffContent::Omitted
         } else {
             let Some(file) = pollster::block_on(try_materialize_file_conflict_value(
@@ -6057,7 +6057,7 @@ fn image_side(part: &GitDiffPart, mime: &str, image_budget: &mut usize) -> Optio
 /// Bound cached hidden text separately from rendered lines. A large
 /// change can exhaust this without costing later files their visible hunks.
 struct DiffBudget {
-    lines: isize,
+    lines: usize,
     images: usize,
     context: usize,
 }
@@ -6142,18 +6142,18 @@ fn file_diff_content(
     let mut previous_start = 0;
     let mut context = None;
     for hunk in &raw_hunks {
-        if budget.lines <= 0 {
+        if budget.lines == 0 {
             hunks_truncated = true;
             break;
         }
         // A single hunk can dwarf the remaining budget (one giant rewrite);
         // trim its tail rather than letting it overshoot the change-wide
         // cap by thousands of lines. Numbering survives a tail trim.
-        let take = (budget.lines as usize).min(hunk.lines.len());
+        let take = budget.lines.min(hunk.lines.len());
         if take < hunk.lines.len() {
             hunks_truncated = true;
         }
-        budget.lines -= take as isize;
+        budget.lines -= take;
         if let Some(family) = family {
             let start = if label_old_side {
                 hunk.left_line_range.start
@@ -6234,6 +6234,7 @@ fn conflict_diff_content(
     };
 
     let mut sections = Vec::new();
+    let mut truncated = false;
     for (index, hunk) in hunks.iter().enumerate() {
         if let Some(content) = hunk.as_resolved() {
             let head = if index == 0 { 0 } else { DIFF_CONTEXT_LINES };
@@ -6243,7 +6244,13 @@ fn conflict_diff_content(
                 DIFF_CONTEXT_LINES
             };
             let mut lines = content.split_inclusive(|b| *b == b'\n');
-            let skip = lines.clone().count().saturating_sub(head + tail);
+            let count = lines.clone().count();
+            let skip = count.saturating_sub(head + tail);
+            let Some(remaining) = budget.lines.checked_sub(count - skip) else {
+                truncated = true;
+                break;
+            };
+            budget.lines = remaining;
             let context = |bytes: &[u8]| DiffLine::plain(DiffLineKind::Context, line_text(bytes));
             // Build rows only for the flanks facing a conflict. The middle
             // stays a single string until the reader asks to see it.
@@ -6267,62 +6274,55 @@ fn conflict_diff_content(
             // As in jj's markers, side i pairs with base i while bases
             // last. A two-sided region compares both against the same base.
             let bases: Vec<_> = hunk.removes().collect();
+            // Show a region only if every side fits. Charge the budget
+            // once we know the region will actually be rendered.
+            let mut remaining = budget.lines;
             let sides = hunk
                 .adds()
                 .enumerate()
                 .map(|(index, side)| {
                     let base = bases[index.min(bases.len() - 1)];
-                    let mut lines = Vec::new();
-                    let mut append = |kind, bytes: &[u8]| {
-                        lines.extend(
-                            bytes
-                                .split_inclusive(|b| *b == b'\n')
-                                .map(|line| (kind, line_text(line))),
-                        );
-                    };
-                    for part in ContentDiff::by_line([base, side]).hunks() {
-                        if part.kind == DiffHunkKind::Matching {
-                            append(DiffLineKind::Context, part.contents[0]);
-                        } else {
-                            append(DiffLineKind::Removed, part.contents[0]);
-                            append(DiffLineKind::Added, part.contents[1]);
-                        }
-                    }
-                    ConflictSideDiff {
+                    Some(ConflictSideDiff {
                         label: file.labels.get_add(index).map(str::to_owned),
-                        lines: crate::intraline::refine_lines(&lines),
-                    }
+                        lines: conflict_side(base, side, &mut remaining)?,
+                    })
                 })
-                .collect();
+                .collect::<Option<_>>();
+            let Some(sides) = sides else {
+                truncated = true;
+                break;
+            };
+            budget.lines = remaining;
             sections.push(ConflictSection::Region { sides });
         }
-    }
-
-    // Charge rendered line rows against the change-wide budget, dropping
-    // whole sections once it runs out — a region is never cut mid-side,
-    // so one giant region can overshoot like one giant hunk does.
-    let mut kept = Vec::new();
-    let mut truncated = false;
-    for section in sections {
-        if budget.lines <= 0 {
-            truncated = true;
-            break;
-        }
-        let cost = match &section {
-            ConflictSection::Resolved { lines } => lines.len(),
-            ConflictSection::Elided { .. } => 0,
-            ConflictSection::Region { sides } => sides.iter().map(|s| s.lines.len()).sum(),
-        };
-        budget.lines -= cost as isize;
-        kept.push(section);
     }
     Some(FileDiffContent::Conflict {
         revision: (!truncated)
             .then(|| conflicts::revision(file, &options.merge))
             .flatten(),
-        sections: kept,
+        sections,
         truncated,
     })
+}
+
+fn conflict_side(base: &[u8], side: &[u8], remaining: &mut usize) -> Option<Vec<DiffLine>> {
+    let mut lines = Vec::new();
+    let mut append = |kind, bytes: &[u8]| {
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            *remaining = remaining.checked_sub(1)?;
+            lines.push((kind, line_text(line)));
+        }
+        Some(())
+    };
+    for part in ContentDiff::by_line([base, side]).hunks() {
+        if part.kind == DiffHunkKind::Matching {
+            append(DiffLineKind::Context, part.contents[0])?;
+        } else {
+            append(DiffLineKind::Removed, part.contents[0])?;
+            append(DiffLineKind::Added, part.contents[1])?;
+        }
+    }
+    Some(crate::intraline::refine_lines(&lines))
 }
 
 fn line_text(bytes: &[u8]) -> String {
