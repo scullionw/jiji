@@ -5,6 +5,8 @@
 //! and the auto-land loop's thread. Callers must not invoke it on the UI
 //! thread.
 
+pub mod feedback;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
