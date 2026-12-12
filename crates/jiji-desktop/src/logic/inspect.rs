@@ -130,7 +130,7 @@ pub struct ChangeActions {
 pub fn action_availability(snapshot: &RepoSnapshot, node: &GraphNode) -> ChangeActions {
     let immutable = node.kind == NodeKind::Immutable;
     let parent = match node.parents.as_slice() {
-        [only] => find_node(snapshot, only),
+        [only] if node.parent_count == 1 => find_node(snapshot, only),
         _ => None,
     };
     ChangeActions {
@@ -216,6 +216,9 @@ pub enum CompareMode {
 pub fn stack_base_of(snapshot: &RepoSnapshot, id: &str) -> Option<String> {
     let workstream = stack_position(snapshot, id)?.workstream;
     let bottom = find_node(snapshot, workstream.node_ids.last()?)?;
+    if bottom.parent_count > 1 && bottom.parents.len() != bottom.parent_count as usize {
+        return None;
+    }
     bottom
         .parents
         .first()
@@ -330,7 +333,11 @@ pub fn extend_range(
 /// run's root (its oldest change).
 pub fn range_compare_from(snapshot: &RepoSnapshot, ids: &[String]) -> Option<String> {
     find_node(snapshot, ids.first()?)?;
-    find_node(snapshot, ids.last()?)?.parents.first().cloned()
+    let root = find_node(snapshot, ids.last()?)?;
+    if root.parent_count as usize != root.parents.len() {
+        return None;
+    }
+    root.parents.first().cloned()
 }
 
 /// Whether a stored range still holds against a (possibly refreshed)
@@ -814,10 +821,14 @@ mod tests {
             vec![],
         );
         assert!(!actions_at(&snapshot, "wc").split);
-        let snapshot = mixed_stack();
+        let mut snapshot = mixed_stack();
         // An immutable parent, or two parents: nothing single to squash into.
         assert!(!actions_at(&snapshot, "bottom").squash);
         assert!(!actions_at(&snapshot, "merge").squash);
+        let merge = snapshot.nodes.iter_mut().find(|n| n.id == "merge").unwrap();
+        merge.parents.remove(0);
+        assert!(!actions_at(&snapshot, "merge").squash);
+        assert_eq!(range_compare_from(&snapshot, &["merge".into()]), None);
         // The working copy is edited already, and still described.
         let wc = actions_at(&snapshot, "wc");
         assert!(!wc.edit && wc.describe);

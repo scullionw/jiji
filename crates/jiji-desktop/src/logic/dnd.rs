@@ -106,7 +106,7 @@ pub fn plan_drop(
         DropOp::Rebase
     };
 
-    let sole_parent = source.parents.len() == 1 && source.parents[0] == target.id;
+    let sole_parent = source.parent_count == 1 && source.parents.first() == Some(&target.id);
     if sole_parent && (op == DropOp::Rebase || (!filtered && descendants.is_empty())) {
         return DropPlan::Refused(format!(
             "Already the parent of {} — nothing would move",
@@ -169,10 +169,10 @@ pub fn plan_drop(
             )
         });
     }
-    if source.parents.len() > 1 {
+    if source.parent_count > 1 {
         consequences.push(format!(
             "Its {} parents are replaced by the destination — the merge is dissolved.",
-            source.parents.len()
+            source.parent_count
         ));
     }
     let working_copy = &snapshot.working_copy;
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn the_card_names_a_dissolved_merge_and_where_the_working_copy_goes() {
-        let merged = graph(
+        let mut merged = graph(
             vec![
                 node("wc", NodeKind::WorkingCopy, &["mid", "side"]),
                 node("mid", NodeKind::Mutable, &["base"]),
@@ -481,6 +481,9 @@ mod tests {
             &"Its 2 parents are replaced by the destination — the merge is dissolved.".into()
         ));
         assert!(consequences.contains(&"The working copy moves with it.".into()));
+        merged.nodes[0].parents.pop();
+        let (.., consequences) = allowed(plan_drop(&merged, "wc", "mid", DropOp::Rebase));
+        assert!(consequences.iter().any(|s| s.contains("2 parents")));
         let (.., consequences) = allowed(plan_drop(&stacked(), "low", "side", DropOp::Rebase));
         assert!(consequences.contains(&"The working copy follows the rebase.".into()));
     }

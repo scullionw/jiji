@@ -990,11 +990,11 @@ impl WorkbenchView {
                 format!("Move {what} {} {onto}.{impact}", mode.preposition()),
                 false,
             ));
-            if node.parents.len() > 1 && dests.len() == 1 && mode != RebaseMode::Before {
+            if node.parent_count > 1 && dests.len() == 1 && mode != RebaseMode::Before {
                 items.push((
                     format!(
                         "Its {} parents are replaced by the destination — the merge is dissolved.",
-                        node.parents.len()
+                        node.parent_count
                     ),
                     false,
                 ));
