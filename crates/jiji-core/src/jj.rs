@@ -850,46 +850,60 @@ impl RepoBackend for JjBackend {
         build_file_annotation(&repo, change_id, file_path)
     }
 
-    fn describe(
+    fn edit_metadata(
         &self,
         path: &Path,
         change_id: &str,
-        description: &str,
+        edit: MetadataEdit<'_>,
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
+        if let MetadataEdit::SeparateCopy { operation } = edit {
+            check_operation(&repo, Some(operation), "divergent copies")?;
+        }
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-
-        let new_description = complete_newline(description.trim_end());
-        if new_description == commit.description() {
-            return Ok(MutationOutcome {
-                operation_id: None,
-                summary: format!("{change_id} already has this description"),
-                target_change: Some(change_id.to_owned()),
-            });
-        }
-
         let mut tx = repo.start_transaction();
-        let new_commit = pollster::block_on(
-            tx.repo_mut()
-                .rewrite_commit(&commit)
-                .block_on()
-                .set_description(&new_description)
-                .write(),
-        )
-        .map_err(mutation_err)?;
+        let builder = tx.repo_mut().rewrite_commit(&commit).block_on();
+        let (builder, verb, summary) = match edit {
+            MetadataEdit::Describe(text) => {
+                let text = complete_newline(text.trim_end());
+                if text == commit.description() {
+                    return Ok(MutationOutcome {
+                        operation_id: None,
+                        summary: format!("{change_id} already has this description"),
+                        target_change: Some(change_id.to_owned()),
+                    });
+                }
+                (
+                    builder.set_description(&text),
+                    "describe",
+                    format!("Described {change_id}"),
+                )
+            }
+            MetadataEdit::SeparateCopy { .. } => {
+                if !is_divergent(repo.as_ref(), &commit) {
+                    return Err(BackendError::MutationFailed(
+                        "This copy is no longer divergent.".into(),
+                    ));
+                }
+                (
+                    builder.generate_new_change_id(),
+                    "update change id of",
+                    format!("Gave copy {change_id} its own change ID"),
+                )
+            }
+        };
+        let new_commit = builder.write().block_on().map_err(mutation_err)?;
         let new_repo = finish_mutation(
             &mut workspace,
             &repo,
             tx,
-            format!("describe commit {}", commit.id().hex()),
+            format!("{verb} commit {}", commit.id().hex()),
         )?;
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Described {change_id}"),
-            // Recomputed rather than echoed: rewriting one side of a
-            // divergent change gives that node a fresh commit-id-based id.
+            summary,
             target_change: Some(display_id(new_repo.as_ref(), &new_commit)),
         })
     }
@@ -12898,6 +12912,26 @@ mod tests {
         let err = backend.describe(dir.path(), &a.id, "too late").unwrap_err();
         assert!(err.to_string().contains("rewritten"), "got {err:?}");
         assert!(backend.change_diff(dir.path(), &a.id).is_ok());
+
+        // Keep both by assigning just the selected commit a new change ID.
+        let separate = |op: &str, id: &str| backend.edit_metadata(
+            dir.path(), id, MetadataEdit::SeparateCopy { operation: op });
+        assert!(separate(&snapshot.operations[0].id, &kept.id).is_err());
+        let op = &after.operations[0].id;
+        assert!(separate(op, &wc.id).is_err());
+        let distinct = separate(op, &kept.id).unwrap().target_change.unwrap();
+        let split = backend.open(dir.path()).unwrap();
+        assert_eq!(split.nodes.len(), after.nodes.len());
+        assert!(!split.nodes.iter().any(|n| n.is_divergent));
+        assert_ne!(distinct, change_id);
+        assert_eq!(
+            node_by_description(&split, &kept.description).change_id,
+            distinct
+        );
+        let other = split.nodes.iter().find(|n| n.id == change_id).unwrap();
+        assert_eq!(other.commit_id, b.commit_id);
+        backend.undo(dir.path()).unwrap();
+        assert_eq!(backend.open(dir.path()).unwrap().nodes, after.nodes);
 
         // Abandoning the copy not wanted resolves the divergence: one
         // visible commit again, keyed by its change id.

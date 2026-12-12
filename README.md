@@ -35,9 +35,9 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   Press `R` to move the selection, `S` to combine it into the oldest change,
   or `A` to abandon it. Rebase onto a new parent or insert the selection
   before or after another change. Merge branches with a change that has
-  several parents (`jj new A B`), which rewrites nothing. Each action is
-  one jj operation: undo it from the status bar, or restore any point in
-  the operation log.
+  several parents (`jj new A B`). Keep both copies of a divergent change
+  by giving one a fresh change ID. Undo a rewrite from the status bar or
+  restore any point in the operation log.
 - **Resolve conflicts.** Pick a side for each text conflict, keep both in
   order, or restore the base. Apply one file at a time and leave other
   regions open. Whole-file choices and external merge tools are available too.

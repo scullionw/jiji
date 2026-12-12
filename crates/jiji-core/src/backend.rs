@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::snapshot::{
     ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
-    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RebasePreview, RebaseRequest, RegionChoice, RepoSnapshot, SnapshotView,
+    HistorySearch, LandedCheck, MetadataEdit, MutationOutcome, NewMergeRequest, RebasePreview, RebaseRequest, RegionChoice, RepoSnapshot, SnapshotView,
     SplitHunk, SplitSelection, TipCheck,
 };
 
@@ -224,15 +224,20 @@ pub trait RepoBackend: Send + Sync {
         }
     }
 
-    /// Set one change's description. The first mutation: every write action
-    /// shares its shape — refuse immutable targets, run one jj transaction,
-    /// and report the resulting operation as a breadcrumb. The caller
-    /// refreshes the snapshot afterwards.
     fn describe(
         &self,
         path: &Path,
         change_id: &str,
         description: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.edit_metadata(path, change_id, MetadataEdit::Describe(description))
+    }
+
+    fn edit_metadata(
+        &self,
+        path: &Path,
+        change_id: &str,
+        edit: MetadataEdit<'_>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Start a new empty change on top of `parent_change_id` and make it the
@@ -1323,19 +1328,19 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn describe(
+    fn edit_metadata(
         &self,
         path: &Path,
         change_id: &str,
-        description: &str,
+        edit: MetadataEdit<'_>,
     ) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
-            path,
-            crate::mock::MockMutation::Describe {
-                id: change_id.to_owned(),
-                text: description.trim().to_owned(),
-            },
-        )
+        use crate::mock::MockMutation;
+        let id = change_id.to_owned();
+        match edit {
+            MetadataEdit::Describe(text) => self.mutate(path, MockMutation::Describe { id, text: text.trim().to_owned() }),
+            MetadataEdit::SeparateCopy { operation } =>
+                self.mutate_at(path, Some(operation), MockMutation::SeparateCopy { id }),
+        }
     }
 
     fn new_change(

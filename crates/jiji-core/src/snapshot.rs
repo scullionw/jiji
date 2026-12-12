@@ -158,6 +158,14 @@ pub struct TakeOverRequest<'a> {
     pub head: Option<&'a str>,
 }
 
+/// One metadata rewrite. Separating a divergent copy is pinned to the
+/// operation in which the user compared the copies.
+#[derive(Clone, Copy)]
+pub enum MetadataEdit<'a> {
+    Describe(&'a str),
+    SeparateCopy { operation: &'a str },
+}
+
 /// Rebase a stack, move just the selection, or insert it into another stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebaseMode {

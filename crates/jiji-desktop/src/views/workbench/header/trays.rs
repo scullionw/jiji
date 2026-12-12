@@ -8,7 +8,7 @@ use jiji_core::snapshot::{
 };
 
 use super::panel::LIST_MAX_H;
-use super::{kind_glyph, title_or_none, Confirm};
+use super::{kind_glyph, title_or_none, Confirm, CopyAction};
 use crate::logic::inspect::{
     bookmarks_at, descendants_of, divergent_siblings, find_node,
     move_direction, resolve_compare_from, sync_label, CompareMode,
@@ -135,10 +135,8 @@ impl WorkbenchView {
             .text_color(t.text2)
             .child(div().child(rich(
                 &format!(
-                    "Divergent change — {} visible commits share **{}**, so each copy goes by its commit id. Keep one and abandon the other{} to resolve.",
-                    siblings.len() + 1,
-                    node.change_id,
-                    if siblings.len() == 1 { "" } else { "s" }
+                    "Divergent change. Several commits share **{}**.",
+                    node.change_id
                 ),
                 cx,
             )));
@@ -157,10 +155,36 @@ impl WorkbenchView {
                 .hover(|style| style.bg(t.bg_hover))
                 .child(label)
         };
+        let confirming = self
+            .header
+            .diverge_confirm
+            .as_ref()
+            .map(|(choice, _)| choice);
+        if node.kind != NodeKind::Immutable && node.diverged_here() && !acting {
+            let label = if siblings.len() == 1 && !snapshot.may_hide_descendants() {
+                "Keep both"
+            } else {
+                "Separate this copy"
+            };
+            note = note.child(
+                small(
+                    "copy-separate".into(),
+                    label,
+                    "Give this copy its own change ID".into(),
+                    t.accent_strong,
+                )
+                .aria_expanded(confirming == Some(&CopyAction::Separate))
+                .tooltip(tooltip(
+                    "Keep every copy and give this one its own change ID",
+                ))
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.toggle_copy_action(CopyAction::Separate, cx)),
+                ),
+            );
+        }
         for (ix, sibling) in siblings.iter().enumerate() {
             let commit = short_id(&sibling.commit_id, 8).to_owned();
-            let (jump_id, compare_id, confirm_id) =
-                (sibling.id.clone(), sibling.id.clone(), sibling.id.clone());
+            let (jump_id, compare_id) = (sibling.id.clone(), sibling.id.clone());
             let comparing = self.compare == CompareMode::Change(sibling.id.clone());
             let mut group = h_flex().gap(px(2.)).child(
                 div()
@@ -195,6 +219,7 @@ impl WorkbenchView {
                 })),
             );
             if sibling.kind != NodeKind::Immutable && !acting {
+                let choice = CopyAction::Abandon(sibling.id.clone());
                 group = group.child(
                     small(
                         ("copy-abandon", ix).into(),
@@ -202,16 +227,10 @@ impl WorkbenchView {
                         format!("Abandon copy {commit}"),
                         t.danger,
                     )
-                    .aria_expanded(self.header.diverge_confirm.as_ref() == Some(&sibling.id))
+                    .aria_expanded(confirming == Some(&choice))
                     .tooltip(tooltip(format!("Abandon copy {commit} and keep this one")))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.header.diverge_confirm =
-                            if this.header.diverge_confirm.as_ref() == Some(&confirm_id) {
-                                None
-                            } else {
-                                Some(confirm_id.clone())
-                            };
-                        cx.notify();
+                        this.toggle_copy_action(choice.clone(), cx);
                     })),
                 );
             }
@@ -228,22 +247,21 @@ impl WorkbenchView {
             );
         }
         let mut out = vec![note.into_any_element()];
-        let confirming = self.header.diverge_confirm.clone();
-        if let Some(sibling) = siblings
-            .iter()
-            .find(|sibling| Some(&sibling.id) == confirming.as_ref())
-        {
-            let id = sibling.id.clone();
-            let text = format!(
-                "Abandon copy **{}** \u{201c}{}\u{201d} and keep this one. Bookmarks on it are deleted and its descendants rebase onto its parents{}. Undoable from the op log.",
-                short_id(&sibling.commit_id, 8),
-                title_or_none(&sibling.description),
-                if siblings.len() == 1 {
-                    format!("; {} stops being divergent", node.change_id)
-                } else {
-                    String::new()
+        if let Some(choice) = confirming {
+            let (text, confirm) = match choice {
+                CopyAction::Separate => (
+                    format!("Give this copy **{}** a new change ID. Its bookmarks and descendants follow it. The other copies keep **{}**.", short_id(&node.commit_id, 8), node.change_id),
+                    btn("copy-confirm", if acting { "Separating…" } else { "Give new ID" }).primary(),
+                ),
+                CopyAction::Abandon(id) => {
+                    let Some(sibling) = siblings.iter().find(|s| &s.id == id) else { return out };
+                    (
+                        format!("Abandon **{}** “{}” and keep this copy. Its bookmarks are deleted and its descendants move to its parents.",
+                            short_id(&sibling.commit_id, 8), title_or_none(&sibling.description)),
+                        btn("copy-confirm", if acting { "Abandoning…" } else { "Abandon copy" }).danger_solid(),
+                    )
                 }
-            );
+            };
             out.push(
                 h_flex()
                     .gap(px(8.))
@@ -264,19 +282,9 @@ impl WorkbenchView {
                             })),
                     )
                     .child(
-                        btn(
-                            "copy-confirm",
-                            if acting {
-                                "Abandoning…"
-                            } else {
-                                "Abandon copy"
-                            },
-                        )
-                        .danger_solid()
-                        .disabled(acting)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.abandon_copy(id.clone(), window, cx),
-                        )),
+                        confirm.disabled(acting).on_click(
+                            cx.listener(|this, _, window, cx| this.resolve_copy(window, cx)),
+                        ),
                     )
                     .into_any_element(),
             );

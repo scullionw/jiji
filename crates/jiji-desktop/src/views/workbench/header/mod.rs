@@ -45,6 +45,12 @@ pub(super) enum Confirm {
     Abandon,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum CopyAction {
+    Separate,
+    Abandon(String),
+}
+
 /// The one tray open under the header, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Tray {
@@ -96,7 +102,7 @@ pub(super) struct HeaderState {
     pub(super) split_into: bool,
     select_all_files: bool,
     pub(super) merge: merge_tray::MergeState,
-    diverge_confirm: Option<String>,
+    diverge_confirm: Option<(CopyAction, String)>,
     diverge_error: Option<String>,
     pub(super) more: PopoverState,
     files: PopoverState,
@@ -1118,18 +1124,38 @@ impl WorkbenchView {
         .detach();
     }
 
-    fn abandon_copy(&mut self, sibling: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_copy_action(&mut self, choice: CopyAction, cx: &mut Context<Self>) {
+        let next = (choice, self.op_id());
+        self.header.diverge_confirm =
+            (self.header.diverge_confirm.as_ref() != Some(&next)).then_some(next);
+        self.header.diverge_error = None;
+        cx.notify();
+    }
+
+    fn resolve_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use jiji_core::snapshot::MetadataEdit;
         if self.header.acting {
             return;
         }
-        let Some(node) = self.header_node() else {
+        let (Some(node), Some((choice, op))) =
+            (self.header_node(), self.header.diverge_confirm.clone())
+        else {
             return;
         };
         let (kept_id, kept_change) = (node.id.clone(), node.change_id.clone());
-        let op = self.op_id();
+        let commit = node.commit_id.clone();
+        let repo = self.snapshot.repo_path.clone();
+        let separate = choice == CopyAction::Separate;
         let task = self.app.update(cx, |model, cx| {
-            model.mutate(cx, move |backend, path| {
-                backend.abandon_at_operation(path, &[sibling], Some(&op))
+            model.mutate(cx, move |backend, path| match choice {
+                CopyAction::Separate => backend.edit_metadata(
+                    path,
+                    &commit,
+                    MetadataEdit::SeparateCopy { operation: &op },
+                ),
+                CopyAction::Abandon(sibling) => {
+                    backend.abandon_at_operation(path, &[sibling], Some(&op))
+                }
             })
         });
         self.header.acting = true;
@@ -1139,9 +1165,13 @@ impl WorkbenchView {
             let result = task.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.header.acting = false;
+                if this.snapshot.repo_path != repo {
+                    return;
+                }
+                this.header.diverge_confirm = None;
                 match result {
+                    Ok(_) if separate => {}
                     Ok(_) => {
-                        this.header.diverge_confirm = None;
                         // The survivor may go back to its change id once it
                         // is the only copy.
                         this.app.update(cx, |model, cx| {

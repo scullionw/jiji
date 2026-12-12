@@ -82,6 +82,7 @@ fn divergent_node(
 #[derive(Debug, Clone)]
 pub enum MockMutation {
     Describe { id: String, text: String },
+    SeparateCopy { id: String },
     New { parent: String },
     NewMerge {
         parents: Vec<String>,
@@ -275,6 +276,14 @@ pub fn mutation_outcome(
                 });
             }
             Ok(recorded(format!("Described {id}"), id))
+        }
+        MockMutation::SeparateCopy { id } => {
+            let node = find(id)?;
+            require_mutable(node)?;
+            if !node.is_divergent {
+                return refused("This copy is no longer divergent.".into());
+            }
+            Ok(recorded(format!("Gave copy {id} its own change ID"), id))
         }
         MockMutation::New { parent } => {
             find(parent)?;
@@ -1099,6 +1108,18 @@ pub fn apply_mutation(
             node.description = text.clone();
             let commit = node.commit_id.clone();
             push_op(snapshot, index, format!("describe commit {commit}"), vec![]);
+        }
+        MockMutation::SeparateCopy { id } => {
+            let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else { return };
+            node.is_divergent = false;
+            let old = std::mem::replace(&mut node.change_id, mock_new_change_id(index));
+            settle_divergence(snapshot, &old);
+            push_op(
+                snapshot,
+                index,
+                format!("update change id of commit {id}"),
+                vec![],
+            );
         }
         MockMutation::New { parent } => {
             let new_id = spawn_working_copy(snapshot, parent, index);
@@ -2177,6 +2198,7 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
     };
     match mutation {
         MockMutation::Describe { id, .. } => format!("describe commit {}", commit_of(id)),
+        MockMutation::SeparateCopy { id } => format!("update change id of commit {id}"),
         MockMutation::New { .. } => "new empty commit".into(),
         MockMutation::NewMerge { .. } => "new merge commit".into(),
         MockMutation::Edit { id } => format!("edit commit {}", commit_of(id)),
@@ -2448,19 +2470,23 @@ fn spawn_working_copy_as(
     }
 }
 
-fn remove_node(snapshot: &mut RepoSnapshot, id: &str) -> Option<GraphNode> {
-    let position = snapshot.nodes.iter().position(|n| n.id == id)?;
-    let removed = snapshot.nodes.remove(position);
+fn settle_divergence(snapshot: &mut RepoSnapshot, change_id: &str) {
     // Removing one copy of a divergent change can resolve the divergence.
     // Mock approximation: the surviving copy keeps its commit-id-based `id`
     // (the real backend re-keys it by change id on the next snapshot).
     let mut siblings = snapshot
         .nodes
         .iter_mut()
-        .filter(|n| n.change_id == removed.change_id);
+        .filter(|n| n.change_id == change_id);
     if let (Some(last), None) = (siblings.next(), siblings.next()) {
         last.is_divergent = false;
     }
+}
+
+fn remove_node(snapshot: &mut RepoSnapshot, id: &str) -> Option<GraphNode> {
+    let position = snapshot.nodes.iter().position(|n| n.id == id)?;
+    let removed = snapshot.nodes.remove(position);
+    settle_divergence(snapshot, &removed.change_id);
     // Conflict items follow the graph: a removed change takes its inbox
     // entries along, and a removed bookmark-conflict candidate leaves the
     // list (mock approximation: with one candidate left the conflict reads
