@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -270,6 +271,8 @@ enum Column {
 }
 
 struct Metrics {
+    /// Crossfade frames share a palette ID, but each has its own colors.
+    theme: Rc<Theme>,
     code: Font,
     ui: Font,
     /// Advance of one column at the code size and at the gutter size.
@@ -333,8 +336,6 @@ pub struct DiffSurface {
     /// When a selection drag last pulled the view along, for its pace.
     pulled_at: Option<Instant>,
     metrics: Option<Metrics>,
-    /// The palette the cached shapes were colored for.
-    shaped_for: &'static str,
     geo: Option<Geo>,
     /// Shaped code lines near the viewport, kept across frames so a steady
     /// frame shapes nothing.
@@ -381,7 +382,6 @@ impl DiffSurface {
             wheel: AxisLock::default(),
             pulled_at: None,
             metrics: None,
-            shaped_for: "",
             geo: None,
             shaped: HashMap::new(),
             numbers: HashMap::new(),
@@ -1227,14 +1227,13 @@ impl DiffSurface {
 
     // ── Paint ──
 
-    fn ensure_metrics(&mut self, theme: &Theme, window: &Window) {
-        if self.metrics.is_some() && self.shaped_for == theme.id {
+    fn ensure_metrics(&mut self, theme: &Rc<Theme>, window: &Window) {
+        if self.metrics.as_ref().is_some_and(|m| Rc::ptr_eq(&m.theme, theme)) {
             return;
         }
         // Another palette: every cached shape carries the old colors.
         self.shaped.clear();
         self.numbers.clear();
-        self.shaped_for = theme.id;
         let system = window.text_system();
         let code = font(theme.mono.clone());
         let ui = font(crate::theme::FONT_UI);
@@ -1250,6 +1249,7 @@ impl DiffSurface {
             ..code.clone()
         };
         self.metrics = Some(Metrics {
+            theme: theme.clone(),
             ch: advance(CODE_SIZE),
             ch_xs: advance(XS),
             plus: label("+", &bold, XS, theme.add_fg, window),
