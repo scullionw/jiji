@@ -399,6 +399,14 @@ pub enum ConflictSide {
     Theirs,
 }
 
+/// A choice for one region in file order. Side indices are zero-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionChoice {
+    Side(usize),
+    Both,
+    Base,
+}
+
 /// Per-change data too expensive to compute for every node in a snapshot.
 /// Fetched lazily when the UI inspects one change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -476,11 +484,14 @@ pub enum FileDiffContent {
     Text { hunks: Vec<DiffHunk>, truncated: bool },
     /// The file is conflicted in the shown tree: resolved runs (trimmed to
     /// context like diff hunks) interleaved with conflict regions, in file
-    /// order. Read-only — the choice this view informs is made by the
-    /// resolve verbs.
+    /// order.
     Conflict {
         sections: Vec<ConflictSection>,
         truncated: bool,
+        /// Opaque identity of the inputs and merge rules. Absent for
+        /// conflicts which cannot safely be resolved region by region.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Binary content at renderable image paths, compared as pictures.
     /// A missing side means the file was added or removed.

@@ -495,6 +495,7 @@ impl DiffDoc {
                 FileDiffContent::Conflict {
                     sections,
                     truncated,
+                    ..
                 } => {
                     doc.push_conflict(sections, &mut job);
                     if *truncated {
@@ -1529,6 +1530,7 @@ mod tests {
             renamed_from: None,
             has_conflict: true,
             content: FileDiffContent::Conflict {
+                revision: None,
                 sections: vec![
                     ConflictSection::Elided { lines: 4 },
                     ConflictSection::Resolved {

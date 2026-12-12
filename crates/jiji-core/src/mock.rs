@@ -3592,6 +3592,7 @@ fn conflict_list_content() -> FileDiffContent {
         lines: lines.iter().map(|l| line(Added, l)).collect(),
     };
     FileDiffContent::Conflict {
+        revision: Some("mock".into()),
         sections: vec![ConflictSection::Region {
             sides: vec![
                 side(&[

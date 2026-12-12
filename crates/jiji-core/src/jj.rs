@@ -76,6 +76,7 @@ use crate::backend::{validate_repo_path, BackendError, RepoBackend};
 use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset_aliases, UserConfigSource};
 use crate::snapshot::*;
 
+mod conflicts;
 pub mod hidden;
 mod taken;
 
@@ -3075,8 +3076,10 @@ impl RepoBackend for JjBackend {
         let tool = crate::merge_tool::resolve_merge_tool(workspace.settings())?;
 
         let tree = commit.tree();
-        let (repo_path, conflict, file, executable) =
-            materialized_file_conflict(repo.store(), &tree, change_id, file_path)?;
+        let conflict = conflicts::Conflict::read(repo.store(), &tree, change_id, file_path)?;
+        conflict.two_sides()?;
+        let repo_path = conflict.path;
+        let file = &conflict.file;
 
         // Marker length and the pre-populated output, mirroring the CLI:
         // markers only for tools that edit them in place; the tool's marker
@@ -3144,7 +3147,7 @@ impl RepoBackend for JjBackend {
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
         let tree = commit.tree();
         let current_value = pollster::block_on(tree.path_value(repo_path)).map_err(snapshot_err)?;
-        if current_value != conflict {
+        if current_value != conflict.value {
             return Err(BackendError::MutationFailed(format!(
                 "{file_path} in {change_id} changed while the merge tool was open; \
                  nothing was recorded — resolve it again"
@@ -3178,45 +3181,7 @@ impl RepoBackend for JjBackend {
                 tool.name
             )));
         }
-        let fully_resolved = new_file_ids.is_resolved();
-
-        let new_value = match new_file_ids.into_resolved() {
-            Ok(file_id) => Merge::resolved(file_id.map(|id| jj_lib::backend::TreeValue::File {
-                id,
-                executable,
-                copy_id: jj_lib::backend::CopyId::placeholder(),
-            })),
-            // Still conflicted: update the file ids, keep the rest of the
-            // conflict's shape (executable bits and such) as it was.
-            Err(file_ids) => conflict.with_new_file_ids(&file_ids),
-        };
-        let mut tree_builder = MergedTreeBuilder::new(tree);
-        tree_builder
-            .set_or_remove_merge(repo_path.to_owned(), new_value)
-            .map_err(mutation_err)?;
-        let new_tree = pollster::block_on(tree_builder.write_tree()).map_err(mutation_err)?;
-
-        let mut tx = repo.start_transaction();
-        let new_commit = pollster::block_on(
-            tx.repo_mut().rewrite_commit(&commit).block_on().set_tree(new_tree).write(),
-        )
-        .map_err(mutation_err)?;
-        let new_repo = finish_mutation(
-            &mut workspace,
-            &repo,
-            tx,
-            format!("Resolve conflicts in commit {}", commit.id().hex()),
-        )?;
-        let summary = if fully_resolved {
-            format!("Resolved {file_path} in {change_id}")
-        } else {
-            format!("Partially resolved {file_path} in {change_id} — conflicts remain")
-        };
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary,
-            target_change: Some(display_id(new_repo.as_ref(), &new_commit)),
-        })
+        conflict.record(&mut workspace, &repo, &commit, change_id, new_file_ids, "")
     }
 
     fn resolve_conflict_take(
@@ -3226,54 +3191,28 @@ impl RepoBackend for JjBackend {
         file_path: &str,
         side: ConflictSide,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
-        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-        let tree = commit.tree();
-        let (repo_path, _conflict, file, executable) =
-            materialized_file_conflict(repo.store(), &tree, change_id, file_path)?;
-
-        // The CLI's built-in `:ours`/`:theirs` tools: keep the picked side's
-        // file id wholesale — including its absence, so a side that deleted
-        // the file deletes it.
-        let add_index = match side {
-            ConflictSide::Ours => 0,
-            ConflictSide::Theirs => 1,
+        let (index, suffix) = match side {
+            ConflictSide::Ours => (0, " by taking ours"),
+            ConflictSide::Theirs => (1, " by taking theirs"),
         };
-        let picked = file
-            .ids
-            .get_add(add_index)
-            .cloned()
-            .expect("a 2-sided conflict has both sides");
-        let new_value = picked.map(|id| TreeValue::File {
-            id,
-            executable,
-            copy_id: CopyId::placeholder(),
-        });
-        let mut tree_builder = MergedTreeBuilder::new(tree);
-        tree_builder.set_or_remove(repo_path.to_owned(), new_value);
-        let new_tree = pollster::block_on(tree_builder.write_tree()).map_err(mutation_err)?;
+        self.resolve_with(path, change_id, file_path, suffix, |conflict, _| {
+            conflict.two_sides()?;
+            Ok(Merge::resolved(
+                conflict.file.ids.get_add(index).unwrap().clone(),
+            ))
+        })
+    }
 
-        let mut tx = repo.start_transaction();
-        let new_commit = pollster::block_on(
-            tx.repo_mut().rewrite_commit(&commit).block_on().set_tree(new_tree).write(),
-        )
-        .map_err(mutation_err)?;
-        let new_repo = finish_mutation(
-            &mut workspace,
-            &repo,
-            tx,
-            format!("Resolve conflicts in commit {}", commit.id().hex()),
-        )?;
-        let side_word = match side {
-            ConflictSide::Ours => "ours",
-            ConflictSide::Theirs => "theirs",
-        };
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Resolved {file_path} in {change_id} by taking {side_word}"),
-            target_change: Some(display_id(new_repo.as_ref(), &new_commit)),
+    fn resolve_regions(
+        &self,
+        path: &Path,
+        change_id: &str,
+        file_path: &str,
+        revision: &str,
+        choices: &[Option<RegionChoice>],
+    ) -> Result<MutationOutcome, BackendError> {
+        self.resolve_with(path, change_id, file_path, "", |conflict, store| {
+            conflict.apply(store, revision, choices)
         })
     }
 
@@ -4506,62 +4445,6 @@ fn view_revset_text(view: &SnapshotView) -> Option<String> {
         SnapshotView::All => Some("all()".to_owned()),
         SnapshotView::Custom { revset } => Some(revset.clone()),
     }
-}
-
-/// The opening move both resolve verbs share (external tool and
-/// take-a-side): parse the path, find the conflict in the commit's tree,
-/// and materialize its file content. Refuses paths that are not conflicted
-/// or not present, conflicts involving something other than normal files,
-/// conflicts with more than 2 sides (both surfaces present exactly one
-/// base and two sides, like the CLI), and executable-bit conflicts.
-fn materialized_file_conflict<'a>(
-    store: &Store,
-    tree: &MergedTree,
-    change_id: &str,
-    file_path: &'a str,
-) -> Result<(&'a RepoPath, MergedTreeValue, MaterializedFileConflictValue, bool), BackendError> {
-    let repo_path = RepoPath::from_internal_string(file_path).map_err(|err| {
-        BackendError::MutationFailed(format!("not a valid repository path: {err}"))
-    })?;
-    let conflict = match pollster::block_on(tree.path_value(repo_path)).map_err(snapshot_err)?.into_resolved() {
-        Err(conflict) => conflict,
-        Ok(Some(_)) => {
-            return Err(BackendError::MutationFailed(format!(
-                "{file_path} has no conflict in {change_id}"
-            )))
-        }
-        Ok(None) => {
-            return Err(BackendError::MutationFailed(format!(
-                "{file_path} does not exist in {change_id}"
-            )))
-        }
-    };
-    let file = pollster::block_on(try_materialize_file_conflict_value(
-        store,
-        repo_path,
-        &conflict,
-        tree.labels(),
-    ))
-    .map_err(snapshot_err)?
-    .ok_or_else(|| {
-        BackendError::MutationFailed(format!(
-            "the conflict in {file_path} involves something other than normal files \
-             (a symlink or a deleted directory); resolve it from the CLI"
-        ))
-    })?;
-    if file.ids.num_sides() > 2 {
-        return Err(BackendError::MutationFailed(format!(
-            "the conflict in {file_path} has {} sides; only 2-sided conflicts can be \
-             resolved here — resolve it in steps from the CLI",
-            file.ids.num_sides()
-        )));
-    }
-    let Some(executable) = file.executable else {
-        return Err(BackendError::MutationFailed(format!(
-            "{file_path} has a conflict in its executable bit; resolve it from the CLI"
-        )));
-    };
-    Ok((repo_path, conflict, file, executable))
 }
 
 fn check_mutable(
@@ -6298,6 +6181,9 @@ fn conflict_diff_content(
         kept.push(section);
     }
     Some(FileDiffContent::Conflict {
+        revision: (!truncated)
+            .then(|| conflicts::revision(file, &options.merge))
+            .flatten(),
         sections: kept,
         truncated,
     })
@@ -12985,7 +12871,12 @@ mod tests {
         let diff = backend.change_diff(dir.path(), &theirs_id).unwrap();
         let file = diff.files.iter().find(|f| f.path == "notes.txt").unwrap();
         assert!(file.has_conflict);
-        let FileDiffContent::Conflict { sections, truncated } = &file.content else {
+        let FileDiffContent::Conflict {
+            sections,
+            truncated,
+            ..
+        } = &file.content
+        else {
             panic!("expected conflict content, got {:?}", file.content);
         };
         assert!(!truncated);
@@ -13023,12 +12914,6 @@ mod tests {
     #[test]
     fn conflict_sections_trim_resolved_context() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = test_settings();
-        let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
-        let store = repo.store().clone();
-        let root_commit_id = store.root_commit_id().clone();
-        let mut tx = repo.start_transaction();
         // Twelve lines with one contested line in the middle: five resolved
         // above the region, six below.
         let numbered = |mid: &str| -> String {
@@ -13043,34 +12928,14 @@ mod tests {
             }
             s
         };
-        let base = write_commit_with_tree(
-            &mut tx,
-            vec![root_commit_id],
-            "base: long notes",
-            file_tree(&store, &[("notes.txt", &numbered("mid"))]),
-        );
-        tx.repo_mut()
-            .set_local_bookmark_target(RefName::new("main"), RefTarget::normal(base.id().clone()));
-        let _ours = write_commit_with_tree(
-            &mut tx,
-            vec![base.id().clone()],
-            "feat: ours",
-            file_tree(&store, &[("notes.txt", &numbered("ours-mid"))]),
-        );
-        let theirs = write_commit_with_tree(
-            &mut tx,
-            vec![base.id().clone()],
-            "feat: theirs",
-            file_tree(&store, &[("notes.txt", &numbered("theirs-mid"))]),
-        );
-        let _ = theirs;
-        pollster::block_on(tx.commit("set up conflicting siblings")).unwrap();
         let backend = test_backend();
-        let before = backend.open(dir.path()).unwrap();
-        let ours_id = node_by_description(&before, "feat: ours").id.clone();
-        let theirs_id = node_by_description(&before, "feat: theirs").id.clone();
-        backend.rebase_change(dir.path(), &theirs_id, &ours_id).unwrap();
-
+        let (_, theirs_id, _) = conflicting_notes(
+            dir.path(),
+            &backend,
+            &numbered("mid"),
+            &numbered("ours-mid"),
+            &numbered("theirs-mid"),
+        );
         let diff = backend.change_diff(dir.path(), &theirs_id).unwrap();
         let file = diff.files.iter().find(|f| f.path == "notes.txt").unwrap();
         let FileDiffContent::Conflict { sections, .. } = &file.content else {
@@ -13097,15 +12962,10 @@ mod tests {
         assert_eq!(texts, vec!["l03", "l04", "l05"]);
     }
 
-    /// Conflicts the take verbs refuse (more than two sides) still render:
-    /// the view is read-only and shows every side.
-    #[test]
-    fn conflict_sections_render_every_side_of_many_sided_conflicts() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = test_backend();
+    fn three_sided_notes(root: &Path, backend: &JjBackend) -> (String, String) {
         let settings = test_settings();
         let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
+            pollster::block_on(Workspace::init_simple(&settings, root, DEFAULT)).unwrap();
         let store = repo.store().clone();
         let root_commit_id = store.root_commit_id().clone();
         let mut tx = repo.start_transaction();
@@ -13126,27 +12986,42 @@ mod tests {
             );
         }
         pollster::block_on(tx.commit("set up three siblings")).unwrap();
-        let snap = backend.open(dir.path()).unwrap();
+        let snap = backend.open(root).unwrap();
         let a_id = node_by_description(&snap, "feat: a").id.clone();
         let b_id = node_by_description(&snap, "feat: b").id.clone();
         let c_id = node_by_description(&snap, "feat: c").id.clone();
-        backend.rebase_change(dir.path(), &b_id, &a_id).unwrap();
-        backend.rebase_change(dir.path(), &c_id, &b_id).unwrap();
+        backend.rebase_change(root, &b_id, &a_id).unwrap();
+        backend.rebase_change(root, &c_id, &b_id).unwrap();
 
+        (a_id, c_id)
+    }
+
+    #[test]
+    fn resolve_regions_can_pick_the_third_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let (_, c_id) = three_sided_notes(dir.path(), &backend);
         let diff = backend.change_diff(dir.path(), &c_id).unwrap();
         let file = diff.files.iter().find(|f| f.path == "notes.txt").unwrap();
-        let FileDiffContent::Conflict { sections, .. } = &file.content else {
+        let FileDiffContent::Conflict {
+            sections,
+            revision: Some(revision),
+            ..
+        } = &file.content
+        else {
             panic!("expected conflict content, got {:?}", file.content);
         };
-        let regions: Vec<_> = sections
-            .iter()
-            .filter_map(|s| match s {
-                ConflictSection::Region { sides } => Some(sides),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(regions.len(), 1);
-        assert_eq!(regions[0].len(), 3, "all three sides render: {:?}", regions[0]);
+        let [ConflictSection::Region { sides }] = sections.as_slice() else {
+            panic!()
+        };
+        assert_eq!(sides.len(), 3);
+        let apply = |choice| {
+            backend.resolve_regions(dir.path(), &c_id, "notes.txt", revision, &[Some(choice)])
+        };
+        assert!(apply(RegionChoice::Both).is_err());
+        assert!(apply(RegionChoice::Base).is_err());
+        apply(RegionChoice::Side(2)).unwrap();
+        assert!(!backend.change_diff(dir.path(), &c_id).unwrap().files[0].has_conflict);
     }
 
     /// A bookmark moved to different targets in concurrent operations
@@ -19145,6 +19020,16 @@ mod tests {
     }
 
     fn build_conflicted_repo(root: &Path, backend: &JjBackend) -> (String, String, String) {
+        conflicting_notes(root, backend, "base\n", "ours\n", "theirs\n")
+    }
+
+    fn conflicting_notes(
+        root: &Path,
+        backend: &JjBackend,
+        base: &str,
+        ours: &str,
+        theirs_text: &str,
+    ) -> (String, String, String) {
         let settings = test_settings();
         let (_workspace, repo) =
             pollster::block_on(Workspace::init_simple(&settings, root, DEFAULT)).unwrap();
@@ -19155,7 +19040,7 @@ mod tests {
             &mut tx,
             vec![root_commit_id],
             "base: shared notes",
-            file_tree(&store, &[("notes.txt", "base\n")]),
+            file_tree(&store, &[("notes.txt", base)]),
         );
         tx.repo_mut()
             .set_local_bookmark_target(RefName::new("main"), RefTarget::normal(base.id().clone()));
@@ -19163,19 +19048,19 @@ mod tests {
             &mut tx,
             vec![base.id().clone()],
             "feat: ours",
-            file_tree(&store, &[("notes.txt", "ours\n")]),
+            file_tree(&store, &[("notes.txt", ours)]),
         );
         let theirs = write_commit_with_tree(
             &mut tx,
             vec![base.id().clone()],
             "feat: theirs",
-            file_tree(&store, &[("notes.txt", "theirs\n")]),
+            file_tree(&store, &[("notes.txt", theirs_text)]),
         );
         write_commit_with_tree(
             &mut tx,
             vec![theirs.id().clone()],
             "docs: readme only",
-            file_tree(&store, &[("notes.txt", "theirs\n"), ("README.md", "hi\n")]),
+            file_tree(&store, &[("notes.txt", theirs_text), ("README.md", "hi\n")]),
         );
         pollster::block_on(tx.commit("set up conflicting siblings")).unwrap();
 
@@ -19185,6 +19070,58 @@ mod tests {
         let child_id = node_by_description(&before, "docs: readme only").id.clone();
         backend.rebase_change(root, &theirs_id, &ours_id).unwrap();
         (ours_id, theirs_id, child_id)
+    }
+
+    #[test]
+    fn resolve_regions_preserves_bytes_rejects_stale_choices_and_undoes_per_file() {
+        use RegionChoice::*;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let text = |side: &str| format!("{side}\r\n{}end {side}", "common\r\n".repeat(10));
+        let (_, id, _) = conflicting_notes(root, &backend, &text("base"), &text("a"), &text("b"));
+        backend.edit_change(root, &id).unwrap();
+        let revision = || {
+            let diff = backend.change_diff(root, &id).unwrap();
+            let FileDiffContent::Conflict {
+                revision: Some(key),
+                ..
+            } = &diff.files[0].content
+            else {
+                panic!("missing conflict")
+            };
+            key.clone()
+        };
+        let read = || std::fs::read_to_string(root.join("notes.txt")).unwrap();
+        let apply = |key: &str, choices: &[_]| {
+            backend.resolve_regions(root, &id, "notes.txt", key, choices)
+        };
+        let before = revision();
+        let original = read();
+        let operations = || backend.open(root).unwrap().operations.len();
+        let count = operations();
+        assert!(apply(&before, &[None, None]).is_err());
+        assert!(apply(&before, &[Some(Both)]).is_err());
+        assert!(apply(&before, &[Some(Side(2)), None]).is_err());
+        assert_eq!(operations(), count);
+
+        apply(&before, &[Some(Side(0)), None]).unwrap();
+        assert_eq!(operations(), count + 1);
+        assert!(read().starts_with("a\r\ncommon\r\n"));
+        assert_eq!(read().matches("<<<<<<<").count(), 1);
+        assert!(apply(&before, &[Some(Both)]).is_err());
+        assert_eq!(operations(), count + 1);
+        apply(&revision(), &[Some(Side(1))]).unwrap();
+        assert_eq!(read(), text("a").replace("end a", "end b"));
+
+        backend.undo(root).unwrap();
+        assert_eq!(read().matches("<<<<<<<").count(), 1);
+        backend.undo(root).unwrap();
+        assert_eq!(read(), original);
+        apply(&revision(), &[Some(Base), Some(Both)]).unwrap();
+        assert_eq!(read(), text("base").replace("end base", "end a\nend b"));
+        backend.undo(root).unwrap();
+        assert_eq!(read(), original);
     }
 
     /// Points the repo's `ui.merge-editor` at a fake tool: a shell script
@@ -19561,37 +19498,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = test_backend();
 
-        // Three siblings all rewriting the same file, chained by rebases:
-        // C ends up carrying a conflict with three sides (A, B, and C).
-        let settings = test_settings();
-        let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
-        let store = repo.store().clone();
-        let root_commit_id = store.root_commit_id().clone();
-        let mut tx = repo.start_transaction();
-        let base = write_commit_with_tree(
-            &mut tx,
-            vec![root_commit_id],
-            "base: shared notes",
-            file_tree(&store, &[("notes.txt", "base\n")]),
-        );
-        tx.repo_mut()
-            .set_local_bookmark_target(RefName::new("main"), RefTarget::normal(base.id().clone()));
-        for (name, content) in [("a", "a\n"), ("b", "b\n"), ("c", "c\n")] {
-            write_commit_with_tree(
-                &mut tx,
-                vec![base.id().clone()],
-                &format!("feat: {name}"),
-                file_tree(&store, &[("notes.txt", content)]),
-            );
-        }
-        pollster::block_on(tx.commit("set up three siblings")).unwrap();
-        let snap = backend.open(dir.path()).unwrap();
-        let a_id = node_by_description(&snap, "feat: a").id.clone();
-        let b_id = node_by_description(&snap, "feat: b").id.clone();
-        let c_id = node_by_description(&snap, "feat: c").id.clone();
-        backend.rebase_change(dir.path(), &b_id, &a_id).unwrap();
-        backend.rebase_change(dir.path(), &c_id, &b_id).unwrap();
+        let (a_id, c_id) = three_sided_notes(dir.path(), &backend);
         let before = backend.open(dir.path()).unwrap();
         assert!(
             before.conflicts.iter().any(|c| c.node_id.as_deref() == Some(c_id.as_str())),

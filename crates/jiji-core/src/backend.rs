@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::snapshot::{
     ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
-    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RepoSnapshot, SnapshotView,
+    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RegionChoice, RepoSnapshot, SnapshotView,
     SplitHunk, SplitSelection, TipCheck,
 };
 
@@ -915,6 +915,17 @@ pub trait RepoBackend: Send + Sync {
         path: &Path,
         change_id: &str,
         file_path: &str,
+    ) -> Result<MutationOutcome, BackendError>;
+
+    /// Apply all choices as a single operation. None keeps a region
+    /// conflicted. The revision and region count must still match the diff.
+    fn resolve_regions(
+        &self,
+        path: &Path,
+        change_id: &str,
+        file_path: &str,
+        revision: &str,
+        choices: &[Option<RegionChoice>],
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Resolve one conflicted file by keeping one side wholesale — the
@@ -1918,6 +1929,29 @@ impl RepoBackend for MockBackend {
                 side: Some(side),
             },
         )
+    }
+
+    fn resolve_regions(
+        &self,
+        path: &Path,
+        change_id: &str,
+        file_path: &str,
+        revision: &str,
+        choices: &[Option<RegionChoice>],
+    ) -> Result<MutationOutcome, BackendError> {
+        if revision != "mock"
+            || !matches!(
+                choices,
+                [Some(
+                    RegionChoice::Side(0 | 1) | RegionChoice::Both | RegionChoice::Base
+                )]
+            )
+        {
+            return Err(BackendError::MutationFailed(
+                "Invalid conflict choice".into(),
+            ));
+        }
+        self.resolve_conflict(path, change_id, file_path)
     }
 
     fn update_stale_workspace(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
