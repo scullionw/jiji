@@ -4,8 +4,8 @@
 //! change a refresh must pick up: working-copy file edits, operations
 //! written by another client (the jj CLI in a terminal), and git refs moved
 //! by plain git in a colocated checkout. Events are classified and
-//! debounced here; the callback only says "something relevant changed" and
-//! the caller refreshes through the backend.
+//! debounced here. Distinguish operation-only bursts so callers can skip
+//! work they already published without losing any file or Git ref edits.
 //!
 //! Filtering matters more than it looks: a `cargo build` writes thousands
 //! of gitignored files, and Jiji's own refreshes rewrite working-copy state
@@ -48,12 +48,12 @@ impl RepoWatcher {
     /// `base_ignores` are the same global/repo-level gitignores the
     /// working-copy snapshot uses; per-directory `.gitignore` files chain
     /// onto them on demand.
-    pub fn start(
+    pub(crate) fn start(
         workspace_root: &Path,
         repo_path: &Path,
         git_dirs: Option<(&Path, &Path)>,
         base_ignores: Arc<GitIgnoreFile>,
-        on_change: Box<dyn Fn() + Send + 'static>,
+        on_change: Box<dyn Fn(bool) + Send + 'static>,
     ) -> Result<Self, BackendError> {
         let watch_err =
             |err: &notify::Error| BackendError::OpenFailed(format!("could not watch repo: {err}"));
@@ -102,11 +102,12 @@ impl RepoWatcher {
 fn debounce_loop(
     rx: &mpsc::Receiver<notify::Result<notify::Event>>,
     filter: &mut EventFilter,
-    on_change: &(dyn Fn() + Send),
+    on_change: &(dyn Fn(bool) + Send),
     max_delay: Duration,
 ) {
     // (fire-at, latest-allowed-fire-at) while a change is pending.
     let mut pending: Option<(Instant, Instant)> = None;
+    let mut dirty = Dirty::None;
     loop {
         let timeout = match pending {
             Some((at, cap)) => at.min(cap).saturating_duration_since(Instant::now()),
@@ -116,42 +117,61 @@ fn debounce_loop(
         // repository can keep that queue nonempty past either deadline.
         if timeout.is_zero() {
             pending = None;
-            on_change();
+            on_change(dirty == Dirty::Operations);
+            dirty = Dirty::None;
             continue;
         }
-        match rx.recv_timeout(timeout) {
-            Ok(Ok(event)) if !event_is_relevant(&event, filter) => continue,
-            Ok(Ok(_)) => {}
+        let trigger = match rx.recv_timeout(timeout) {
+            Ok(Ok(event)) => classify(&event, filter),
             Ok(Err(err)) => {
                 // A lost or errored event means we cannot tell whether
                 // something changed, including an ignore file.
                 tracing::warn!("repo watcher event error: {err}");
                 filter.ignore_chains.clear();
+                Dirty::Files
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        if trigger == Dirty::None {
+            continue;
         }
+        dirty = dirty.max(trigger);
         let now = Instant::now();
         let cap = pending.map_or(now + max_delay, |(_, cap)| cap);
         pending = Some((now + DEBOUNCE, cap));
     }
 }
 
-fn event_is_relevant(event: &notify::Event, filter: &mut EventFilter) -> bool {
+// The strongest signal wins across paths and events in the same burst.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Dirty {
+    None,
+    Operations,
+    Files,
+}
+
+fn classify(event: &notify::Event, filter: &mut EventFilter) -> Dirty {
     if event.need_rescan() {
         filter.ignore_chains.clear();
-        return true;
+        return Dirty::Files;
     }
     if matches!(event.kind, notify::EventKind::Access(_)) {
-        return false;
+        return Dirty::None;
     }
     // A rename can report both paths. Even when the first needs a
     // refresh, the second can invalidate a cached .gitignore.
-    let mut relevant = false;
+    let mut dirty = Dirty::None;
     for path in &event.paths {
-        relevant |= filter.is_relevant(path);
+        if filter.is_relevant(path) {
+            dirty = dirty.max(if filter.is_op_head(path) {
+                Dirty::Operations
+            } else {
+                Dirty::Files
+            });
+        }
     }
-    relevant
+    dirty
 }
 
 /// Classifies one event path. Pure with respect to the filesystem except
@@ -178,19 +198,27 @@ impl EventFilter {
         }
     }
 
+    fn is_op_head(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.repo_dir)
+            .is_ok_and(|rel| rel.starts_with("op_heads"))
+    }
+
     fn is_relevant(&mut self, path: &Path) -> bool {
         if path == self.git_head {
             return true;
         }
         if let Ok(rel) = path.strip_prefix(&self.git_common) {
             return rel == Path::new("packed-refs")
-                || (rel.starts_with("refs") && !rel.extension().is_some_and(|ext| ext == "lock"));
+                || (rel.starts_with("refs")
+                    // jj writes a GC pin per commit, even for a plain save.
+                    && !rel.starts_with("refs/jj/keep")
+                    && !rel.extension().is_some_and(|ext| ext == "lock"));
         }
         // Op-store first: `.jj/repo` usually sits inside the root, and only
         // `op_heads` distinguishes a finished operation from index/lock
         // noise (every op — ours or another client's — moves a head file).
-        if let Ok(rel) = path.strip_prefix(&self.repo_dir) {
-            return rel.starts_with("op_heads");
+        if path.starts_with(&self.repo_dir) {
+            return self.is_op_head(path);
         }
         let Ok(rel) = path.strip_prefix(&self.root) else {
             return false;
@@ -315,6 +343,7 @@ mod tests {
         assert!(filter.is_relevant(&root.join(".git/packed-refs")));
         assert!(!filter.is_relevant(&root.join(".git/HEAD.lock")));
         assert!(!filter.is_relevant(&root.join(".git/refs/heads/main.lock")));
+        assert!(!filter.is_relevant(&root.join(".git/refs/jj/keep/abc")));
         assert!(!filter.is_relevant(&root.join(".git/index")));
         assert!(!filter.is_relevant(&root.join(".git/objects/ab/cdef")));
 
@@ -377,7 +406,7 @@ mod tests {
 
         let rescan =
             notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
-        assert!(event_is_relevant(&rescan, &mut filter));
+        assert_eq!(classify(&rescan, &mut filter), Dirty::Files);
         assert!(filter.is_relevant(&root.join("build.log")));
     }
 
@@ -394,7 +423,7 @@ mod tests {
         )))
         .add_path(root.join("ignore.tmp"))
         .add_path(root.join(".gitignore"));
-        assert!(event_is_relevant(&rename, &mut filter));
+        assert_eq!(classify(&rename, &mut filter), Dirty::Files);
         assert!(!filter.is_relevant(&root.join("build.log")));
     }
 
@@ -403,7 +432,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut filter = test_filter(dir.path());
         let (events, rx) = mpsc::channel();
-        for name in ["a", "b"] {
+        for name in [".jj/repo/op_heads/heads/abc", "b"] {
             let event = notify::Event::new(notify::EventKind::Any).add_path(dir.path().join(name));
             events.send(Ok(event)).unwrap();
         }
@@ -413,10 +442,10 @@ mod tests {
         debounce_loop(
             &rx,
             &mut filter,
-            &move || fired.send(()).unwrap(),
+            &move |ops_only| fired.send(ops_only).unwrap(),
             Duration::ZERO,
         );
-        assert_eq!(calls.try_iter().count(), 2);
+        assert_eq!(calls.try_iter().collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]
@@ -437,17 +466,22 @@ mod tests {
             &root.join(".jj/repo"),
             Some((&private, git.path())),
             GitIgnoreFile::empty(),
-            Box::new(move || {
-                tx.send(()).ok();
+            Box::new(move |ops_only| {
+                tx.send(ops_only).ok();
             }),
         )
         .unwrap();
         // FSEvents needs a beat to arm before it reports changes.
         std::thread::sleep(Duration::from_millis(300));
 
+        let head = root.join(".jj/repo/op_heads/heads/abc");
+        std::fs::write(&head, "").unwrap();
+        // FSEvents can attach a rescan or a late setup event to the first
+        // burst. The exact classification is tested with queued events above.
+        rx.recv_timeout(Duration::from_secs(10)).expect("head event");
         std::fs::write(root.join("notes.txt"), "hello").unwrap();
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("watcher fires for a tracked-path edit");
+        std::fs::remove_file(head).unwrap();
+        assert!(!rx.recv_timeout(Duration::from_secs(10)).unwrap());
 
         // The quiet period coalesces a burst into one callback.
         std::fs::write(root.join("a.txt"), "a").unwrap();
@@ -460,7 +494,7 @@ mod tests {
         );
         for path in [private.join("HEAD"), git.path().join("refs/heads/main")] {
             std::fs::write(path, "moved").unwrap();
-            rx.recv_timeout(Duration::from_secs(5)).expect("linked ref change");
+            assert!(!rx.recv_timeout(Duration::from_secs(5)).expect("linked ref change"));
         }
     }
 }

@@ -745,7 +745,7 @@ impl RepoBackend for JjBackend {
     fn watch(
         &self,
         path: &Path,
-        on_change: Box<dyn Fn() + Send + 'static>,
+        on_change: Box<dyn Fn(Option<String>) + Send + 'static>,
     ) -> Result<Option<crate::watch::RepoWatcher>, BackendError> {
         // Loading the workspace resolves the real `.jj/repo` location (it
         // lives outside the root in non-default workspaces) and gives the
@@ -754,12 +754,19 @@ impl RepoBackend for JjBackend {
         let base_ignores = base_ignores(repo.store()).map_err(snapshot_err)?;
         let git = git::get_git_backend(repo.store()).ok()
             .and_then(|git| git.open_git_repo_at_workdir(workspace.workspace_root()).ok());
+        let heads = repo.op_heads_store().clone();
         crate::watch::RepoWatcher::start(
             workspace.workspace_root(),
             workspace.repo_path(),
             git.as_ref().map(|g| (g.git_dir(), g.common_dir())),
             base_ignores,
-            on_change,
+            Box::new(move |ops_only| {
+                let head = ops_only.then(|| pollster::block_on(heads.get_op_heads()));
+                on_change(match head.as_ref() {
+                    Some(Ok(ids)) if ids.len() == 1 => Some(short_operation_id(&ids[0])),
+                    _ => None,
+                });
+            }),
         )
         .map(Some)
     }

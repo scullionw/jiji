@@ -381,8 +381,8 @@ fn watch_loop(backend: &dyn RepoBackend, path: &std::path::Path) {
     let watcher = backend
         .watch(
             path,
-            Box::new(move || {
-                let _ = tx.send(());
+            Box::new(move |head| {
+                let _ = tx.send(head);
             }),
         )
         .unwrap_or_else(fail);
@@ -391,7 +391,10 @@ fn watch_loop(backend: &dyn RepoBackend, path: &std::path::Path) {
         std::process::exit(1);
     }
     println!("watching {} (Ctrl-C to stop)", path.display());
-    for () in rx {
+    for head in rx {
+        if head.is_some_and(|id| last.operations.first().is_some_and(|op| op.id == id)) {
+            continue;
+        }
         match backend.refresh(path) {
             Ok(snapshot) => {
                 if snapshot == last {

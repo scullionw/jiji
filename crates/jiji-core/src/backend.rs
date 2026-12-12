@@ -164,13 +164,14 @@ pub trait RepoBackend: Send + Sync {
     /// Watch the repository for out-of-band changes — working-copy file
     /// edits (gitignored paths excluded), operations from another client
     /// (the CLI in a terminal), and externally-moved git refs. `on_change`
-    /// fires debounced on a background thread; the caller is expected to
-    /// `refresh` and republish. Dropping the returned watcher stops it.
+    /// fires debounced on a background thread. For operation-only bursts
+    /// it supplies the sole head id, so a caller already showing that
+    /// operation can skip refresh. Dropping the watcher stops it.
     /// Backends with nothing real to watch (the mock) return `None`.
     fn watch(
         &self,
         path: &Path,
-        on_change: Box<dyn Fn() + Send + 'static>,
+        on_change: Box<dyn Fn(Option<String>) + Send + 'static>,
     ) -> Result<Option<crate::watch::RepoWatcher>, BackendError> {
         let _ = (path, on_change);
         Ok(None)

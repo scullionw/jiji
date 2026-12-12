@@ -229,9 +229,9 @@ impl Host {
         self.backend
             .watch(
                 Path::new(path),
-                Box::new(move || {
+                Box::new(move |head| {
                     if let Some(host) = host.upgrade() {
-                        host.auto_refresh(&repo_path);
+                        host.auto_refresh(&repo_path, head);
                     }
                 }),
             )
@@ -245,17 +245,19 @@ impl Host {
     /// changed. Runs on the watcher thread; concurrent jj access from
     /// commands is safe the same way two CLI processes are. A session
     /// closed since the tick was queued is left alone.
-    fn auto_refresh(&self, path: &str) {
-        let Some(view) = self.session_view(path) else {
+    fn auto_refresh(&self, path: &str, head: Option<String>) {
+        let Some(previous) = self.snapshot_for(path) else {
             return;
         };
-        match self.backend.refresh_with(Path::new(path), &view) {
+        if head.is_some_and(|id| previous.operations.first().is_some_and(|op| op.id == id)) {
+            return;
+        }
+        match self.backend.refresh_with(Path::new(path), &previous.view) {
             Ok(snapshot) => {
-                let unchanged = self
-                    .sessions()
-                    .get(path)
-                    .is_some_and(|session| *session.snapshot == snapshot);
-                if !unchanged {
+                if self
+                    .snapshot_for(path)
+                    .is_some_and(|current| *current != snapshot)
+                {
                     self.publish(snapshot);
                 }
             }
@@ -660,6 +662,20 @@ mod tests {
         let first = host.open_repo(&display(&dir)).unwrap();
         let again = host.refresh_snapshot(&first.repo_path).unwrap();
         assert!(Arc::ptr_eq(&first, &again));
+
+        // An op-only echo is ignored. A file edit in the same burst must
+        // still sync, even if no newer operation is visible yet.
+        let path = &first.repo_path;
+        host.backend
+            .new_change(Path::new(path), &first.working_copy)
+            .unwrap();
+        host.auto_refresh(path, Some(first.operations[0].id.clone()));
+        assert!(Arc::ptr_eq(&first, &host.snapshot_for(path).unwrap()));
+        host.auto_refresh(path, None);
+        assert_ne!(
+            host.snapshot_for(path).unwrap().working_copy,
+            first.working_copy
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
