@@ -212,7 +212,14 @@ fn rest_of_stack(
 /// conflict — the push gate's question, walked over the refreshed
 /// snapshot from the bookmark's target down to the immutable base.
 fn conflicted_under(snapshot: &RepoSnapshot, bookmark: &str) -> bool {
-    let Some(state) = snapshot.bookmarks.iter().find(|b| b.name == bookmark) else {
+    if snapshot.bookmark_conflicted(bookmark) {
+        return true;
+    }
+    let Some(state) = snapshot
+        .bookmarks
+        .iter()
+        .find(|b| b.is_local && b.name == bookmark)
+    else {
         return false;
     };
     let by_id: std::collections::HashMap<&str, &GraphNode> =
@@ -960,15 +967,27 @@ fn run_land_step(
         }
         LandAction::CleanupBookmark { bookmark, commit } => {
             let snapshot = vcs.snapshot().map_err(|err| err.to_string())?;
-            let Some(state) = snapshot.bookmarks.iter().find(|b| b.name == *bookmark)
-            else {
+            if snapshot.bookmark_conflicted(bookmark) {
+                return Err(format!(
+                    "Bookmark {bookmark} became conflicted. Resolve it before cleanup."
+                ));
+            }
+            let remote = |b: &jiji_core::snapshot::BookmarkState| {
+                b.name == *bookmark && b.remote.as_deref() == Some(plan.remote.as_str())
+            };
+            let tracked = snapshot.bookmarks.iter().find(|b| remote(b));
+            let local = snapshot
+                .bookmarks
+                .iter()
+                .find(|b| b.is_local && b.name == *bookmark);
+            let Some(state) = local.or(tracked) else {
                 return Ok(format!(
                     "\u{201c}{bookmark}\u{201d} is already gone — GitHub deleted it \
                      on merge and the fetch pruned it here"
                 ));
             };
-            let had_remote = state.remote.is_some();
-            let was_local = state.is_local;
+            let had_remote = tracked.is_some();
+            let was_local = local.is_some();
             // What landed is the commit the plan names. A bookmark that
             // points anywhere else was moved since, by an edit here or by
             // a push to its branch that the fetch brought: deleting it
@@ -1101,12 +1120,9 @@ fn run_land_step(
                     // is all there is to it: with the branch gone from
                     // the remote, nothing is left to delete.
                     let gone = vcs.git_fetch(&plan.remote).is_ok()
-                        && vcs.snapshot().is_ok_and(|after| {
-                            !after
-                                .bookmarks
-                                .iter()
-                                .any(|b| b.name == *bookmark && b.remote.is_some())
-                        });
+                        && vcs
+                            .snapshot()
+                            .is_ok_and(|after| !after.bookmarks.iter().any(remote));
                     if !gone {
                         return Err(err.to_string());
                     }

@@ -2320,6 +2320,18 @@ fn post_fetch_snapshot() -> RepoSnapshot {
     answer
 }
 
+// Snapshots list untracked branches before a local bookmark of the same name.
+fn post_with_mirror() -> RepoSnapshot {
+    let mut post = post_fetch_snapshot();
+    for name in ["auth", "profile"] {
+        let mut other = bookmark(name, "m", SyncState::RemoteOnly, false);
+        other.is_local = false;
+        other.remote = Some("mirror".into());
+        post.bookmarks.insert(0, other);
+    }
+    post
+}
+
 fn ready_plan(forge: &StubLandForge) -> LandPlan {
     let snap = land_snapshot();
     let prs = pr_state(
@@ -2392,7 +2404,7 @@ fn execute_runs_merge_and_reconcile_in_order() {
     forge.states.insert(7, PrLandState { base_branch: "auth".into(), ..ready_state() });
     let plan = ready_plan(&forge);
     forge.calls.borrow_mut().clear();
-    let vcs = StubVcs::new(post_fetch_snapshot());
+    let vcs = StubVcs::new(post_with_mirror());
 
     let outcome = execute_land(&plan, &vcs, &forge).unwrap();
     assert!(!outcome.failed, "{:?}", outcome.steps);
@@ -2851,7 +2863,7 @@ fn execute_refuses_to_push_a_conflicted_rebase() {
     forge.states.insert(7, PrLandState { base_branch: "auth".into(), ..ready_state() });
     let plan = ready_plan(&forge);
     // The rebase left b1 conflicted against the squashed trunk.
-    let mut post = post_fetch_snapshot();
+    let mut post = post_with_mirror();
     post.nodes[0].has_conflict = true;
     let vcs = StubVcs::new(post);
 
