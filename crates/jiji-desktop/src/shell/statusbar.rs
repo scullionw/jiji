@@ -74,12 +74,45 @@ impl Shell {
                     div()
                         .id("status-error")
                         .debug_selector(|| "status-error".into())
-                        .alert(error.clone())
+                        .alert(error.message.clone())
                         .min_w_0()
                         .truncate()
                         .text_color(t.danger)
-                        .tooltip(tooltip(error.clone()))
-                        .child(error.lines().next().unwrap_or_default().to_owned()),
+                        .tooltip(tooltip(error.message.clone()))
+                        .child(error.message.lines().next().unwrap_or_default().to_owned()),
+                )
+                .when_some(
+                    error.workspace.as_ref().and_then(|name| {
+                        snapshot
+                            .as_ref()?
+                            .workspaces
+                            .iter()
+                            .find(|w| !w.is_current && w.name == *name)?
+                            .path
+                            .clone()
+                    }),
+                    |bar, path| {
+                        bar.child(
+                            div()
+                                .id("undo-switch")
+                                .debug_selector(|| "undo-switch".into())
+                                .aria_label("Switch workspace")
+                                .role(Role::Button)
+                                .tabbable_in(t.accent)
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(t.accent_strong)
+                                .hover(|el| el.underline())
+                                .tooltip(tooltip(format!("Open {path} without undoing anything")))
+                                .child("Switch workspace")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.app.update(cx, |model, cx| {
+                                        model.dismiss_error(cx);
+                                        model.open_workspace(&path, cx);
+                                    });
+                                })),
+                        )
+                    },
                 )
                 .child(
                     dismiss("error-dismiss", "Dismiss error")
@@ -395,6 +428,37 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use crate::shell::Shell;
+
+    #[gpui::test]
+    fn refused_undo_offers_the_origin_without_retrying_it(cx: &mut TestAppContext) {
+        use jiji_core::{JjBackend, RepoBackend as _};
+        let dir = crate::testing::scratch("undo-switch");
+        let repo = crate::testing::jj_repo(&dir, "main");
+        let sibling = dir.join("second");
+        let jj = JjBackend::default();
+        jj.add_workspace(repo.as_ref(), "second", &sibling, None)
+            .unwrap();
+        let wc = jj.open(&sibling).unwrap().working_copy;
+        jj.describe(&sibling, &wc, "keep this").unwrap();
+        let before = jj.open(&sibling).unwrap().operations[0].id.clone();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |model, cx| model.open_repo_at(repo, cx));
+        let window = cx.add_window(Shell::new);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-z");
+        cx.run_until_parked();
+        let button = cx.debug_bounds("undo-switch").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+        model.read_with(&cx, |m, _| {
+            assert_eq!(m.repo_path().as_deref(), sibling.to_str());
+            assert_eq!(m.snapshot().unwrap().operations[0].id, before);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn an_error_shows_its_first_line_reads_whole_on_hover_and_is_dismissed(

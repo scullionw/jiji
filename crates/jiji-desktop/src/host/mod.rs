@@ -40,6 +40,8 @@ pub struct CommandError {
     /// The folder the error is about, when the UI can act on it (the Git
     /// root that `git_repo_without_jj` offers to set jj up in).
     pub path: Option<String>,
+    /// The workspace required for Undo or Redo.
+    pub workspace: Option<String>,
 }
 
 impl CommandError {
@@ -48,6 +50,7 @@ impl CommandError {
             code: code.into(),
             message: message.into(),
             path: None,
+            workspace: None,
         }
     }
 }
@@ -61,8 +64,10 @@ impl std::fmt::Display for CommandError {
 impl From<BackendError> for CommandError {
     fn from(err: BackendError) -> Self {
         let mut command = Self::new(err.code(), err.to_string());
-        if let BackendError::GitRepoWithoutJj(root) = &err {
-            command.path = Some(root.clone());
+        match err {
+            BackendError::GitRepoWithoutJj(root) => command.path = Some(root),
+            BackendError::OtherWorkspace { workspace, .. } => command.workspace = Some(workspace),
+            _ => {}
         }
         command
     }

@@ -1578,7 +1578,13 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
             model.read_with(cx, |model, _| {
-                assert!(model.ui().error.as_deref().unwrap().contains("rewritten"));
+                assert!(model
+                    .ui()
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .message
+                    .contains("rewritten"));
                 assert!(model.ui().last_mutation.is_none());
             });
         }
@@ -2219,7 +2225,10 @@ mod tests {
         // mock refuses: its refusal is how this test sees them arrive.
         for (key, verb) in [("cmd-z", "undo"), ("cmd-shift-z", "redo")] {
             crate::testing::press(keys, key, cx);
-            assert!(error(cx).is_some_and(|error| error.contains(verb)), "{key}");
+            assert!(
+                error(cx).is_some_and(|error| error.message.contains(verb)),
+                "{key}"
+            );
             model.update(cx, |model, cx| model.dismiss_error(cx));
         }
         // In a field they take typing back and forth, and nothing further

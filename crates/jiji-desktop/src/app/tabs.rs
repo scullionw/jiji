@@ -286,7 +286,7 @@ impl AppModel {
                 let Some(tab) = self.tab_by_id(tab_id) else {
                     return;
                 };
-                tab.ui.error = Some(error.message);
+                tab.ui.error = Some(error.clone());
                 if error.code == "git_repo_without_jj" {
                     if let Some(root) = error.path.clone() {
                         // Still this folder's tab while the offer is up.
@@ -420,7 +420,7 @@ impl AppModel {
                 Err(error) => {
                     if let Some(tab) = this.tab_by_id(tab_id) {
                         tab.opening = None;
-                        tab.ui.error = Some(error.message);
+                        tab.ui.error = Some(error);
                     }
                     cx.notify();
                 }
@@ -635,8 +635,9 @@ mod tests {
             assert!(model
                 .ui()
                 .error
-                .as_deref()
+                .as_ref()
                 .unwrap()
+                .message
                 .contains(gone.to_str().unwrap()));
         });
         let _ = std::fs::remove_dir_all(dir);

@@ -39,6 +39,12 @@ pub enum BackendError {
     BookmarkMissing(String),
     #[error("Operation {0} is not in the repository's operation log")]
     OperationMissing(String),
+    #[error("Refusing to {verb} operation {operation} because it was performed in workspace {workspace}. You can revert it in Operations.")]
+    OtherWorkspace {
+        verb: &'static str,
+        operation: String,
+        workspace: String,
+    },
     #[error("The working copy is stale: {0}")]
     StaleWorkspace(String),
     #[error("Could not apply the change: {0}")]
@@ -61,6 +67,7 @@ impl BackendError {
             BackendError::ImmutableChange(_) => "immutable_change",
             BackendError::BookmarkMissing(_) => "bookmark_missing",
             BackendError::OperationMissing(_) => "operation_missing",
+            BackendError::OtherWorkspace { .. } => "other_workspace",
             BackendError::StaleWorkspace(_) => "stale_workspace",
             BackendError::MutationFailed(_) => "mutation_failed",
         }

@@ -3572,17 +3572,14 @@ fn restored_by(
 fn refuse_other_workspace(
     workspace: &Workspace,
     op: &Operation,
-    verb: &str,
+    verb: &'static str,
 ) -> Result<(), BackendError> {
     match &op.metadata().workspace_name {
-        Some(name) if name != workspace.workspace_name() => {
-            Err(BackendError::MutationFailed(format!(
-                "refusing to {verb} operation {} because it was performed in workspace {}; \
-                 revert it in Operations instead",
-                short_operation_id(op.id()),
-                name.as_symbol()
-            )))
-        }
+        Some(name) if name != workspace.workspace_name() => Err(BackendError::OtherWorkspace {
+            verb,
+            operation: short_operation_id(op.id()),
+            workspace: name.as_str().to_owned(),
+        }),
         _ => Ok(()),
     }
 }
@@ -12855,7 +12852,10 @@ mod tests {
         assert_eq!(head(), before, "a refusal records nothing");
         backend.undo(second.path()).unwrap();
         let err = backend.redo(dir.path()).unwrap_err();
-        assert!(err.to_string().contains("refusing to redo operation"), "{err}");
+        assert!(
+            matches!(err, BackendError::OtherWorkspace { verb: "redo", ref workspace, .. } if workspace == "second"),
+            "{err}"
+        );
         backend.redo(second.path()).unwrap();
     }
 

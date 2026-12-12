@@ -193,7 +193,7 @@ impl Render for WelcomeView {
         let pane_height = f32::from(window.viewport_size().height) - TITLEBAR_H - STATUSBAR_H - 2.;
         let model = self.app.read(cx);
         let opening = model.tab().opening.is_some();
-        let error = model.ui().error.clone();
+        let error = model.ui().error.as_ref().map(|e| e.message.clone());
         let recents = model.recent_repos.clone();
         let cli = &model.cli;
         // The one-time offer to install the terminal launcher. A foreign

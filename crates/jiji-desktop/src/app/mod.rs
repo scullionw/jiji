@@ -182,7 +182,7 @@ pub struct TabUi {
     /// The conflict currently handed to the external merge tool
     /// (change id, path), for the whole time the tool's window is open.
     pub resolving_conflict: Option<(String, String)>,
-    pub error: Option<String>,
+    pub error: Option<CommandError>,
     /// The annotate pane: which change's tree and file are being read
     /// line by line.
     pub annotate: Option<(String, String)>,
@@ -681,18 +681,13 @@ impl AppModel {
         });
         cx.spawn(async move |this, cx| {
             let result = refreshed.await;
-            let _ = this.update(cx, |this, cx| match result {
-                // A refresh that worked answers the error a failed one
-                // left, even when nothing changed: no new snapshot arrives
-                // to clear it.
-                Ok(_) => this.set_error_for(&path, None, cx),
-                Err(error) => this.set_error_for(&path, Some(error.message), cx),
-            });
+            // A successful refresh clears a prior failure even if the snapshot is unchanged.
+            let _ = this.update(cx, |this, cx| this.set_error_for(&path, result.err(), cx));
         })
         .detach();
     }
 
-    fn set_error_for(&mut self, path: &str, message: Option<String>, cx: &mut Context<Self>) {
+    fn set_error_for(&mut self, path: &str, message: Option<CommandError>, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_for_path(path) {
             tab.ui.error = message;
             cx.notify();
@@ -724,7 +719,7 @@ impl AppModel {
     }
 
     pub fn set_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.tab_mut().ui.error = Some(message.into());
+        self.tab_mut().ui.error = Some(CommandError::new("ui", message));
         cx.notify();
     }
 }
