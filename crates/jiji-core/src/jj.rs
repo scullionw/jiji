@@ -5,9 +5,8 @@
 //! types stay inside this module; hosts consume snapshot and local workflow
 //! DTOs.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -76,6 +75,7 @@ use crate::snapshot::*;
 
 mod conflicts;
 mod hunks;
+mod operations;
 mod rebase;
 use hunks::line_hunks;
 pub mod hidden;
@@ -3955,7 +3955,7 @@ fn build_snapshot(
 
     let mut conflicts = file_conflicts(&mutable_commits, &wc_commit_id, &change_ids);
     let bookmarks = build_bookmarks(repo_ref, &trunk, &mut conflicts, &mut change_ids)?;
-    let operations = build_operations(repo)?;
+    let operations = operations::build(repo)?;
 
     let current_name = workspace.workspace_name().as_str().to_owned();
     let staleness = current_workspace_staleness(workspace, repo)?;
@@ -7531,201 +7531,6 @@ fn classify_sync(repo: &dyn Repo, local_id: &CommitId, remote_id: Option<&Commit
 
 fn is_ancestor(repo: &dyn Repo, ancestor: &CommitId, descendant: &CommitId) -> bool {
     pollster::block_on(repo.index().is_ancestor(ancestor, descendant)).unwrap_or(false)
-}
-
-fn build_operations(repo: &Arc<ReadonlyRepo>) -> Result<Vec<OperationItem>, BackendError> {
-    let store = repo.store();
-    let head_op = repo.operation().clone();
-    // Adjacent ops in a linear history share one view between them; memoize
-    // the extracted summaries so each view loads once.
-    let mut summaries: HashMap<ViewId, Rc<OpViewSummary>> = HashMap::new();
-    let mut operations = Vec::new();
-    for op in blocking_iter(op_walk::walk_ancestors(&[head_op])).take(MAX_OPERATIONS) {
-        let op = op.map_err(snapshot_err)?;
-        // Effects only make sense against a single parent; the root op and
-        // merges of divergent operations report none.
-        let (effects, more_effects) = if op.parent_ids().len() == 1 {
-            let parent = pollster::block_on(op.parents())
-                .map_err(snapshot_err)?
-                .into_iter()
-                .next()
-                .expect("single-parent op");
-            let before = op_view_summary(&mut summaries, &parent)?;
-            let after = op_view_summary(&mut summaries, &op)?;
-            op_effects(store, &before, &after)
-        } else {
-            (Vec::new(), 0)
-        };
-        let metadata = op.metadata();
-        operations.push(OperationItem {
-            id: op.id().hex().chars().take(12).collect(),
-            description: metadata.description.clone(),
-            timestamp: format_timestamp(&metadata.time.end),
-            is_current: op.id() == repo.op_id(),
-            user: format!("{}@{}", metadata.username, metadata.hostname),
-            workspace: metadata
-                .workspace_name
-                .as_ref()
-                .map(|name| name.as_str().to_owned()),
-            is_snapshot: metadata.is_snapshot,
-            effects,
-            more_effects,
-        });
-    }
-    Ok(operations)
-}
-
-/// The slice of an operation's view that the timeline diffs: ref targets
-/// keyed by display name, and working-copy commits keyed by workspace.
-struct OpViewSummary {
-    local_bookmarks: BTreeMap<String, Vec<CommitId>>,
-    /// Keyed `name@remote`; the hidden colocated `git` remote is excluded.
-    remote_bookmarks: BTreeMap<String, Vec<CommitId>>,
-    wc_commits: BTreeMap<String, CommitId>,
-}
-
-fn op_view_summary(
-    cache: &mut HashMap<ViewId, Rc<OpViewSummary>>,
-    op: &Operation,
-) -> Result<Rc<OpViewSummary>, BackendError> {
-    if let Some(summary) = cache.get(op.view_id()) {
-        return Ok(summary.clone());
-    }
-    let view = pollster::block_on(op.view()).map_err(snapshot_err)?;
-    let summary = Rc::new(OpViewSummary {
-        local_bookmarks: view
-            .local_bookmarks()
-            .map(|(name, target)| {
-                (name.as_str().to_owned(), target.present_adds().cloned().collect())
-            })
-            .collect(),
-        remote_bookmarks: view
-            .all_remote_bookmarks()
-            .filter(|(symbol, _)| symbol.remote != REMOTE_NAME_FOR_LOCAL_GIT_REPO)
-            .map(|(symbol, remote_ref)| {
-                (
-                    format!("{}@{}", symbol.name.as_str(), symbol.remote.as_str()),
-                    remote_ref.target.present_adds().cloned().collect(),
-                )
-            })
-            .collect(),
-        wc_commits: view
-            .wc_commit_ids()
-            .iter()
-            .map(|(name, id)| (name.as_str().to_owned(), id.clone()))
-            .collect(),
-    });
-    cache.insert(op.view_id().clone(), summary.clone());
-    Ok(summary)
-}
-
-fn op_effects(
-    store: &Arc<Store>,
-    before: &OpViewSummary,
-    after: &OpViewSummary,
-) -> (Vec<OpEffect>, u32) {
-    let mut effects = Vec::new();
-    diff_ref_maps(
-        store,
-        &before.local_bookmarks,
-        &after.local_bookmarks,
-        OpEffectKind::Bookmark,
-        "moved",
-        &mut effects,
-    );
-    diff_ref_maps(
-        store,
-        &before.remote_bookmarks,
-        &after.remote_bookmarks,
-        OpEffectKind::RemoteBookmark,
-        "updated",
-        &mut effects,
-    );
-
-    let wc_label = |name: &str, what: &str| OpEffect {
-        kind: OpEffectKind::WorkingCopy,
-        label: if name == "default" {
-            format!("working copy {what}")
-        } else {
-            format!("{name} working copy {what}")
-        },
-    };
-    for (name, after_id) in &after.wc_commits {
-        match before.wc_commits.get(name) {
-            None => effects.push(OpEffect {
-                kind: OpEffectKind::WorkingCopy,
-                label: format!("workspace {name} added"),
-            }),
-            // A rewrite that keeps the working copy on the same change
-            // (snapshot, describe, rebase) is not a move.
-            Some(before_id) if before_id != after_id
-                && change_keys(store, std::slice::from_ref(before_id))
-                    != change_keys(store, std::slice::from_ref(after_id))
-                => {
-                    effects.push(wc_label(name, "moved"));
-                }
-            _ => {}
-        }
-    }
-    for name in before.wc_commits.keys() {
-        if !after.wc_commits.contains_key(name) {
-            effects.push(OpEffect {
-                kind: OpEffectKind::WorkingCopy,
-                label: format!("workspace {name} forgotten"),
-            });
-        }
-    }
-
-    let more = effects.len().saturating_sub(MAX_OP_EFFECTS) as u32;
-    effects.truncate(MAX_OP_EFFECTS);
-    (effects, more)
-}
-
-fn diff_ref_maps(
-    store: &Arc<Store>,
-    before: &BTreeMap<String, Vec<CommitId>>,
-    after: &BTreeMap<String, Vec<CommitId>>,
-    kind: OpEffectKind,
-    moved_verb: &str,
-    out: &mut Vec<OpEffect>,
-) {
-    let effect = |name: &str, verb: &str| OpEffect {
-        kind,
-        label: format!("{name} {verb}"),
-    };
-    for (name, after_ids) in after {
-        match before.get(name) {
-            None => out.push(effect(name, "created")),
-            Some(before_ids) if before_ids != after_ids => {
-                if after_ids.len() > 1 {
-                    out.push(effect(name, "conflicted"));
-                } else if change_keys(store, before_ids) != change_keys(store, after_ids) {
-                    // Same change rewritten in place is not a move.
-                    out.push(effect(name, moved_verb));
-                }
-            }
-            _ => {}
-        }
-    }
-    for name in before.keys() {
-        if !after.contains_key(name) {
-            out.push(effect(name, "deleted"));
-        }
-    }
-}
-
-/// Change-id identities for a set of commits, so ref moves can be compared
-/// at change granularity. Commits an old operation references may have been
-/// garbage-collected; fall back to the commit id itself.
-fn change_keys(store: &Arc<Store>, ids: &[CommitId]) -> BTreeSet<String> {
-    ids.iter()
-        .map(|id| {
-            store
-                .get_commit(id)
-                .map(|commit| commit.change_id().hex())
-                .unwrap_or_else(|_| id.hex())
-        })
-        .collect()
 }
 
 /// jj renders change ids in reverse hex ("z-k" digits). Eight characters is
