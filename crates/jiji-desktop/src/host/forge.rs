@@ -304,10 +304,12 @@ impl Preview<LandPlan> {
     pub(super) fn queued(self, host: &Host, path: &str) -> HostResult<jiji_forge::AutoLandState> {
         self.refresh(host, path, "queue auto-land")?;
         Ok(jiji_forge::AutoLandState {
-            target: self.repo,
             options: self.plan.options,
             segments: self.plan.segments,
-            ..jiji_forge::AutoLandState::queued(&self.plan.head_bookmark)
+            ..jiji_forge::AutoLandState::queued(
+                &self.plan.head_bookmark,
+                self.repo.ok_or_else(no_github_remote)?,
+            )
         })
     }
 }

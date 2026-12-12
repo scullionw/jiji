@@ -33,7 +33,7 @@ impl ForgeRepo {
         format!("{}/{}", self.owner, self.name)
     }
 
-    fn same_project(&self, other: &Self) -> bool {
+    pub(crate) fn same_project(&self, other: &Self) -> bool {
         self.host.eq_ignore_ascii_case(&other.host)
             && self.owner.eq_ignore_ascii_case(&other.owner)
             && self.name.eq_ignore_ascii_case(&other.name)

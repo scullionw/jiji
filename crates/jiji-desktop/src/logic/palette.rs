@@ -1668,7 +1668,11 @@ mod tests {
     }
 
     fn job(head: &str, phase: AutoLandPhase, live: bool, bypass: bool) -> AutoLandStatus {
-        let mut state = AutoLandState::queued(head);
+        let mut state = AutoLandState::queued(
+            head,
+            jiji_forge::parse_github_url("origin", "https://github.com/jiji-mock/workbench")
+                .unwrap(),
+        );
         state.phase = phase;
         state.options.bypass = bypass;
         AutoLandStatus {

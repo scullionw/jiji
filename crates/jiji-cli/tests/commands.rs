@@ -67,9 +67,11 @@ fn jobs_share_desktop_progress_and_keep_legacy_watches_and_overrides_separate() 
     let legacy = repo.join(".jj/jiji/cli-autoland.json");
     let store = data.join(prefs::AUTOLAND);
     let path = repo.to_str().unwrap();
-    let mut state = AutoLandState::queued("topic");
+    let target =
+        jiji_forge::parse_github_url("origin", "https://github.com/jiji-mock/workbench").unwrap();
+    let mut state = AutoLandState::queued("topic", target.clone());
     AutoLandRecord::publish(&legacy, path, &state).unwrap();
-    AutoLandRecord::publish(&legacy, path, &AutoLandState::queued("old")).unwrap();
+    AutoLandRecord::publish(&legacy, path, &AutoLandState::queued("old", target)).unwrap();
     state.rounds = 3;
     AutoLandRecord::publish(&store, path, &state).unwrap();
     AutoLandRecord::publish(&store, "/unrelated", &state).unwrap();

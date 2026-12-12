@@ -206,10 +206,10 @@ pub struct AutoLandState {
 
 impl AutoLandState {
     /// A fresh job queued on a bookmark, about to take its first look.
-    pub fn queued(head_bookmark: &str) -> Self {
+    pub fn queued(head_bookmark: &str, repo: ForgeRepo) -> Self {
         Self {
             head_bookmark: head_bookmark.to_owned(),
-            target: None,
+            target: Some(repo),
             options: LandOptions::default(),
             phase: AutoLandPhase::Waiting {
                 attention: false,
@@ -226,17 +226,35 @@ impl AutoLandState {
     /// A saved bypass must never follow a repointed remote to another project.
     pub fn pin_repo(&mut self, repo: &ForgeRepo) -> Result<(), ForgeError> {
         let matches = match &self.target {
-            Some(saved) => saved == repo,
+            Some(saved) => saved.remote == repo.remote && saved.same_project(repo),
             None => {
-                let prefix = format!("https://{}/{}/pull/", repo.host, repo.slug());
-                self.merged.iter().map(|m| &m.url)
-                    .chain(self.segments.iter().filter_map(|s| Some(&s.pr.as_ref()?.url)))
-                    .all(|url| url.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(&prefix)))
+                let mut links = self
+                    .merged
+                    .iter()
+                    .map(|m| (m.number, &m.url))
+                    .chain(
+                        self.segments
+                            .iter()
+                            .filter_map(|s| s.pr.as_ref().map(|p| (p.number, &p.url))),
+                    )
+                    .chain(self.segments.iter().filter_map(|s| match &s.status {
+                        LandSegmentStatus::Merged { number, url } => Some((*number, url)),
+                        _ => None,
+                    }))
+                    .peekable();
+                links.peek().is_some()
+                    && links.all(|(number, url)| {
+                        url.eq_ignore_ascii_case(&format!(
+                            "https://{}/{}/pull/{number}",
+                            repo.host,
+                            repo.slug()
+                        ))
+                    })
             }
         };
         if !matches {
             return Err(ForgeError::Plan(format!(
-                "The saved watch belongs to a different remote or project. Check {} on {} and start a new watch.",
+                "Cannot verify the saved watch for {} on {}. Check the remote and start a new watch.",
                 repo.slug(), repo.host
             )));
         }
@@ -1226,7 +1244,7 @@ mod tests {
     /// Drive a job to its end, logging every published state. The safety
     /// stop keeps a wrong loop from spinning forever.
     fn run(sim: &Sim, head: &str, config: &AutoLandConfig, stop: &StopSignal) -> (AutoLandState, Vec<AutoLandState>) {
-        run_from(sim, AutoLandState::queued(head), config, stop)
+        run_from(sim, AutoLandState::queued(head, forge_repo()), config, stop)
     }
 
     fn run_from(
@@ -1275,7 +1293,7 @@ mod tests {
         let stop = StopSignal::new();
         let state = run_autoland(
             &forge_repo(),
-            AutoLandState::queued("auth"),
+            AutoLandState::queued("auth", forge_repo()),
             &sim,
             &sim,
             &sim,
@@ -1306,11 +1324,10 @@ mod tests {
     #[test]
     fn resuming_a_watch_cannot_carry_bypass_to_a_different_project() {
         let sim = ready_stack();
-        let mut old = AutoLandState::queued("auth");
-        old.options.bypass = true;
         let mut elsewhere = forge_repo();
         elsewhere.owner = "another".into();
-        old.pin_repo(&elsewhere).unwrap();
+        let mut old = AutoLandState::queued("auth", elsewhere.clone());
+        old.options.bypass = true;
         let saved = serde_json::to_vec(&old).unwrap();
         let state = AutoLandState::resumed(serde_json::from_slice(&saved).unwrap());
         let (end, _) = run_from(&sim, state, &test_config(), &StopSignal::new());
@@ -1319,9 +1336,24 @@ mod tests {
         assert!(sim.calls.borrow().is_empty());
 
         let mut legacy = waiting_record("auth").state;
+        legacy.target = None;
         assert!(legacy.pin_repo(&elsewhere).is_err());
         legacy.pin_repo(&forge_repo()).unwrap();
         assert_eq!(legacy.target, Some(forge_repo()));
+        legacy.target = None;
+        let pr = legacy.merged.pop().unwrap();
+        assert!(legacy.pin_repo(&forge_repo()).is_err());
+        legacy.segments.push(LandSegment {
+            bookmark: pr.bookmark,
+            change_ids: vec![],
+            pr: None,
+            status: LandSegmentStatus::Merged {
+                number: pr.number,
+                url: pr.url,
+            },
+        });
+        assert!(legacy.pin_repo(&elsewhere).is_err());
+        legacy.pin_repo(&forge_repo()).unwrap();
     }
 
     #[test]
@@ -1425,7 +1457,7 @@ mod tests {
         };
         let final_state = run_autoland(
             &forge_repo(),
-            AutoLandState::queued("auth"),
+            AutoLandState::queued("auth", forge_repo()),
             &sim,
             &sim,
             &sim,
@@ -1963,7 +1995,7 @@ mod tests {
                     url: "https://github.com/o/r/pull/100".into(),
                     bookmark: "profile".into(),
                 }],
-                ..AutoLandState::queued(head)
+                ..AutoLandState::queued(head, forge_repo())
             },
             saved_at_ms: 1_751_500_000_000,
         }
@@ -2093,7 +2125,7 @@ mod tests {
         };
         run_autoland(
             &forge_repo(),
-            AutoLandState::queued("auth"),
+            AutoLandState::queued("auth", forge_repo()),
             &sim,
             &sim,
             &sim,
@@ -2485,7 +2517,10 @@ mod tests {
             after_fetch: None,
             fetch_fails: 0,
         });
-        let prior = AutoLandState { rounds: 1, ..AutoLandState::queued("auth") };
+        let prior = AutoLandState {
+            rounds: 1,
+            ..AutoLandState::queued("auth", forge_repo())
+        };
         let (state, _) = run_from(
             &sim,
             AutoLandState::resumed(prior),
@@ -2541,7 +2576,7 @@ mod tests {
                 pr: None,
                 status: LandSegmentStatus::Landing,
             }],
-            ..AutoLandState::queued("auth")
+            ..AutoLandState::queued("auth", forge_repo())
         };
         let (state, _) = run_from(
             &sim,

@@ -187,7 +187,12 @@ mod tests {
                 for head in ["topic", "other"] {
                     let path = &path;
                     scope.spawn(move || {
-                        AutoLandRecord::publish(path, repo, &AutoLandState::queued(head)).unwrap()
+                        AutoLandRecord::publish(
+                            path,
+                            repo,
+                            &AutoLandState::queued(head, crate::test_support::forge_repo()),
+                        )
+                        .unwrap()
                     });
                 }
             }
@@ -213,7 +218,7 @@ mod tests {
     fn legacy_record_is_kept_and_invalid_stores_are_never_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("jobs");
-        let state = AutoLandState::queued("topic");
+        let state = AutoLandState::queued("topic", crate::test_support::forge_repo());
         let v1 = serde_json::json!({"version":1,"repoPath":"/a","state":state,"savedAtMs":10});
         fs::write(&path, v1.to_string()).unwrap();
         let jobs = AutoLandRecord::publish(&path, "/b", &state).unwrap();

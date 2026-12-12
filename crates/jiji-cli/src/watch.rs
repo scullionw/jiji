@@ -47,6 +47,7 @@ pub fn saved_jobs(repo: &Path, file: Option<&Path>) -> Result<(PathBuf, Vec<Auto
 
 fn initial_state(
     records: &[AutoLandRecord],
+    target: &ForgeRepo,
     repo: &str,
     head: &str,
     args: &WatchArgs,
@@ -67,7 +68,7 @@ fn initial_state(
         }
         AutoLandState::resumed(record.state.clone())
     } else {
-        AutoLandState::queued(head)
+        AutoLandState::queued(head, target.clone())
     };
     state.options = args.land.rules.apply(state.options);
     Ok(state)
@@ -87,7 +88,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         args.land.write.head.as_deref(),
     )?)?;
     let (path, records) = saved_jobs(&vcs.path, args.state_file.as_deref())?;
-    let mut initial = initial_state(&records, &snapshot.repo_path, &head, &args)?;
+    let mut initial = initial_state(&records, &forge.repo, &snapshot.repo_path, &head, &args)?;
     initial.pin_repo(&forge.repo)?;
     // Preview uses the saved options too, with no record or lock file writes.
     if args.land.write.dry_run {
@@ -187,9 +188,13 @@ mod tests {
         args
     }
 
+    fn target() -> ForgeRepo {
+        parse_github_url("origin", "https://github.com/o/r").unwrap()
+    }
+
     #[test]
     fn stopped_watch_resumes_progress_and_saved_rules() {
-        let mut state = AutoLandState::queued("topic");
+        let mut state = AutoLandState::queued("topic", target());
         state.phase = AutoLandPhase::Stopped;
         state.rounds = 3;
         state.options = LandOptions {
@@ -201,18 +206,15 @@ mod tests {
             state,
             saved_at_ms: 10,
         };
-        let resumed =
-            initial_state(std::slice::from_ref(&record), "/repo", "topic", &args(&["--resume"])).unwrap();
+        let resume = |flags: &[&str]| {
+            let saved = std::slice::from_ref(&record);
+            initial_state(saved, &target(), "/repo", "topic", &args(flags)).unwrap()
+        };
+        let resumed = resume(&["--resume"]);
         assert_eq!(resumed.rounds, 3);
         assert_eq!(resumed.options, record.state.options);
         assert!(matches!(resumed.phase, AutoLandPhase::Waiting { .. }));
-        let resumed = initial_state(
-            &[record],
-            "/repo",
-            "topic",
-            &args(&["--resume", "--no-bypass", "--method", "auto"]),
-        )
-        .unwrap();
+        let resumed = resume(&["--resume", "--no-bypass", "--method", "auto"]);
         assert_eq!(resumed.options, LandOptions::default());
     }
 
@@ -220,10 +222,12 @@ mod tests {
     fn resume_never_substitutes_a_different_repo_or_head() {
         let record = AutoLandRecord {
             repo_path: "/other".into(),
-            state: AutoLandState::queued("topic"),
+            state: AutoLandState::queued("topic", target()),
             saved_at_ms: 0,
         };
-        assert!(initial_state(&[record], "/repo", "topic", &args(&["--resume"])).is_err());
-        assert!(initial_state(&[], "/repo", "topic", &args(&["--resume"])).is_err());
+        assert!(
+            initial_state(&[record], &target(), "/repo", "topic", &args(&["--resume"])).is_err()
+        );
+        assert!(initial_state(&[], &target(), "/repo", "topic", &args(&["--resume"])).is_err());
     }
 }

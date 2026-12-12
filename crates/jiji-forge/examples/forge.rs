@@ -476,7 +476,7 @@ fn watch(
             );
             jiji_forge::AutoLandState::resumed(record.state)
         }
-        None => jiji_forge::AutoLandState::queued(head),
+        None => jiji_forge::AutoLandState::queued(head, repo.clone()),
     };
 
     let record_repo_path = snapshot.repo_path.clone();

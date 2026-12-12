@@ -2900,7 +2900,11 @@ mod tests {
         // it ended.
         let dir = crate::testing::scratch("publish-resume");
         let repo = dir.join("repo").to_string_lossy().into_owned();
-        let mut state = AutoLandState::queued("diff-virtualization");
+        let mut state = AutoLandState::queued(
+            "diff-virtualization",
+            jiji_forge::parse_github_url("origin", "https://github.com/jiji-mock/workbench")
+                .unwrap(),
+        );
         state.phase = AutoLandPhase::Waiting {
             attention: false,
             reasons: vec!["#41 still needs an approving review".into()],
