@@ -86,28 +86,29 @@ pub fn cli_status() -> HostResult<CliStatus> {
 }
 
 fn scan_install_dirs() -> CliStatus {
-    for dir in INSTALL_DIRS {
-        let candidate = Path::new(dir).join("jiji");
-        if !candidate.exists() {
+    scan(INSTALL_DIRS.iter().map(Path::new))
+}
+
+fn scan<'a>(dirs: impl Iterator<Item = &'a Path>) -> CliStatus {
+    let mut status = CliStatus::default();
+    for dir in dirs {
+        let candidate = dir.join("jiji");
+        if candidate.symlink_metadata().is_err() {
             continue;
         }
-        let body = std::fs::read_to_string(&candidate).unwrap_or_default();
-        let path = Some(candidate.to_string_lossy().into_owned());
-        return if body.contains(LAUNCHER_MARKER) {
-            CliStatus {
+        let path = candidate.to_string_lossy().into_owned();
+        if let Some(current) = launcher_version(&candidate) {
+            return CliStatus {
                 installed: true,
-                upgrade_available: !body.contains(CURRENT_LAUNCHER_MARKER),
-                path,
+                upgrade_available: !current,
+                path: Some(path),
                 ..CliStatus::default()
-            }
-        } else {
-            CliStatus {
-                conflict: path,
-                ..CliStatus::default()
-            }
-        };
+            };
+        }
+        // A different binary may precede a launcher in the other directory.
+        status.conflict.get_or_insert(path);
     }
-    CliStatus::default()
+    status
 }
 
 /// An installed launcher, with any other `jiji` on this machine.
@@ -120,8 +121,8 @@ fn with_other(mut status: CliStatus) -> CliStatus {
 }
 
 /// Where another `jiji` would be: Cargo's bin, where `cargo install` puts
-/// it, the usual bins in the home folder, then this process's own PATH —
-/// for an app started from Finder that is launchd's, not the shell's.
+/// it, the home and installation directories, then this process's PATH.
+/// Finder supplies a minimal PATH.
 fn other_dirs() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(cargo) = std::env::var_os("CARGO_HOME") {
@@ -131,6 +132,7 @@ fn other_dirs() -> Vec<PathBuf> {
         let home = PathBuf::from(home);
         candidates.extend([".cargo/bin", ".local/bin", "bin"].map(|dir| home.join(dir)));
     }
+    candidates.extend(INSTALL_DIRS.iter().map(PathBuf::from));
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path));
     }
@@ -153,7 +155,7 @@ fn find_other(dirs: &[PathBuf], launcher: Option<&Path>, limit: Duration) -> Opt
         .map(|dir| dir.join("jiji"))
         .filter(|candidate| super::integrations::is_executable(candidate))
         .filter(|candidate| launcher.is_none() || candidate.canonicalize().ok() != launcher)
-        .filter(|candidate| !holds_marker(candidate))
+        .filter(|candidate| launcher_version(candidate).is_none())
         .map(|candidate| OtherJiji {
             version: read_version(&candidate, limit),
             path: candidate.to_string_lossy().into_owned(),
@@ -161,14 +163,21 @@ fn find_other(dirs: &[PathBuf], launcher: Option<&Path>, limit: Duration) -> Opt
         .find(|other| other.version.as_deref() != Some(super::update::CURRENT_VERSION))
 }
 
-/// Whether the file is one of our launchers: a few lines of shell, so its
-/// start says.
-fn holds_marker(path: &Path) -> bool {
+/// Some(true) for this launcher, Some(false) for one we can upgrade.
+/// A foreign candidate can be a large binary.
+fn launcher_version(path: &Path) -> Option<bool> {
     use std::io::Read as _;
-    let mut head = Vec::new();
+    if !path.is_file() {
+        return None;
+    }
+    let mut head = String::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(1024).read_to_end(&mut head))
-        .is_ok_and(|_| String::from_utf8_lossy(&head).contains(LAUNCHER_MARKER))
+        .ok()?
+        .take(1024)
+        .read_to_string(&mut head)
+        .ok()?;
+    head.contains(LAUNCHER_MARKER)
+        .then(|| head.contains(CURRENT_LAUNCHER_MARKER))
 }
 
 /// What the file answers to `--version`, the one thing it is ever run
@@ -411,6 +420,26 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             version: version.map(str::to_owned),
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finder_checks_both_install_dirs_even_when_a_foreign_binary_comes_first() {
+        let dirs = other_dirs();
+        assert!(INSTALL_DIRS
+            .iter()
+            .all(|dir| dirs.contains(&PathBuf::from(dir))));
+        let dir = scratch("finder");
+        let local = dir.join("local");
+        let brew = dir.join("homebrew");
+        std::fs::create_dir(&local).unwrap();
+        std::fs::create_dir(&brew).unwrap();
+        executable(&local.join("jiji"), "#!/bin/sh\necho 'jiji 0.4.0'\n");
+        executable(&brew.join("jiji"), "#!/bin/sh\n# jiji-cli-launcher\n");
+        let status = scan([local.as_path(), brew.as_path()].into_iter());
+        assert!(status.installed && status.upgrade_available);
+        assert_eq!(status.path.as_deref(), brew.join("jiji").to_str());
+        assert!(status.conflict.is_none());
     }
 
     #[cfg(unix)]
