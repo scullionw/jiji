@@ -1290,7 +1290,8 @@ mod tests {
         )]);
         let emphasized: Vec<bool> = doc.lines.iter().map(|l| !l.changed.is_empty()).collect();
         assert_eq!(emphasized, [true, false, false]);
-        assert_eq!(doc.lines[0].changed, [8..9]);
+        let digit = 8..9;
+        assert_eq!(doc.lines[0].changed, [digit]);
     }
 
     #[test]

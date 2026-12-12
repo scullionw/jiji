@@ -187,25 +187,27 @@ pub(crate) mod tests {
         let mut spelling = Spelling::new(std::rc::Rc::new(Known::default()));
         // "fix teh wrod now": two flags.
         spelling.flagged = vec![4..7, 8..12];
+        const FIRST: Range<usize> = 0..3;
+        const SECOND: Range<usize> = 10..14;
         // Two letters typed at the start move both.
         spelling.edited(0..0, "a ");
-        assert_eq!(spelling.flagged, [6..9, 10..14]);
+        assert_eq!(spelling.flagged, [6..9, SECOND]);
         // An edit inside the first drops it until the next check.
         spelling.edited(7..8, "x");
-        assert_eq!(spelling.flagged, [10..14]);
+        assert_eq!(spelling.flagged, [SECOND]);
         // A letter typed onto a word's end changes the word; a space does
         // not, and the space typed before one moves it.
-        spelling.flagged = vec![0..3, 10..14];
+        spelling.flagged = vec![FIRST, SECOND];
         spelling.edited(14..14, "s");
-        assert_eq!(spelling.flagged, [0..3]);
-        spelling.flagged = vec![0..3, 10..14];
+        assert_eq!(spelling.flagged, [FIRST]);
+        spelling.flagged = vec![FIRST, SECOND];
         spelling.edited(14..14, " ");
-        assert_eq!(spelling.flagged, [0..3, 10..14]);
+        assert_eq!(spelling.flagged, [FIRST, SECOND]);
         spelling.edited(10..10, " ");
-        assert_eq!(spelling.flagged, [0..3, 11..15]);
+        assert_eq!(spelling.flagged, [FIRST, 11..15]);
         // The word that ends where typing stopped is not drawn yet.
         spelling.typed_to = Some(15);
-        assert_eq!(spelling.shown().collect::<Vec<_>>(), [0..3]);
+        assert_eq!(spelling.shown().collect::<Vec<_>>(), [FIRST]);
         assert_eq!(spelling.word_at(15), Some(11..15));
         assert_eq!(spelling.word_at(5), None);
     }

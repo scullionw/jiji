@@ -1602,17 +1602,19 @@ mod tests {
             cx.run_until_parked();
         };
 
+        const TEH: Range<usize> = 4..7;
+        const WROD: Range<usize> = 12..16;
         // Checked once typing pauses.
         cx.simulate_input("fix teh bug");
         assert!(flagged(cx).0.is_empty());
         pause(cx);
-        assert_eq!(flagged(cx), (vec![4..7], vec![4..7]));
+        assert_eq!(flagged(cx), (vec![TEH], vec![TEH]));
         // A word still being typed is not judged until it is finished.
         cx.simulate_input(" wrod");
         pause(cx);
-        assert_eq!(flagged(cx), (vec![4..7, 12..16], vec![4..7]));
+        assert_eq!(flagged(cx), (vec![TEH, WROD], vec![TEH]));
         cx.simulate_keystrokes("left");
-        assert_eq!(flagged(cx).1, [4..7, 12..16]);
+        assert_eq!(flagged(cx).1, [TEH, WROD]);
 
         // A right-click on a misspelling takes the word, and the menu
         // leads with its guesses and the ways to leave it be.
@@ -1627,7 +1629,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             input.read_with(cx, |input, _| input.selection.clone()),
-            4..7
+            TEH
         );
         let menu: Vec<(&str, String)> = model.read_with(cx, |model, _| {
             model
@@ -1662,7 +1664,7 @@ mod tests {
             input.read_with(cx, |input, _| input.text.clone()),
             "fix the bug wrod"
         );
-        assert_eq!(flagged(cx).0, [12..16]);
+        assert_eq!(flagged(cx).0, [WROD]);
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(
             input.read_with(cx, |input, _| input.text.clone()),
@@ -1674,7 +1676,7 @@ mod tests {
         cx.simulate_mouse_down(wrod, MouseButton::Right, gpui::Modifiers::none());
         cx.run_until_parked();
         cx.dispatch_action(Spell(SpellChoice::Ignore));
-        assert_eq!(flagged(cx).0, [4..7]);
+        assert_eq!(flagged(cx).0, [TEH]);
 
         // A field that did not ask is never checked: its menu is the
         // clipboard's alone.
