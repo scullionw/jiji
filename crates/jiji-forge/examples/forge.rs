@@ -453,9 +453,11 @@ fn watch(
     // published state upserts its own record, leaving other stacks'
     // records alone.
     let record_path = state_file.map(std::path::PathBuf::from);
-    let mut records = record_path
+    let records = record_path
         .as_deref()
-        .map(jiji_forge::load_autoland_records)
+        .map(jiji_forge::read_autoland_records)
+        .transpose()
+        .map_err(|e| ForgeError::Land(e.to_string()))?
         .unwrap_or_default();
     let initial = match records
         .iter()
@@ -479,13 +481,8 @@ fn watch(
     let record_repo_path = snapshot.repo_path.clone();
     let mut publish = |state: &jiji_forge::AutoLandState| {
         if let Some(path) = &record_path {
-            let record = jiji_forge::AutoLandRecord {
-                repo_path: record_repo_path.clone(),
-                state: state.clone(),
-                saved_at_ms: jiji_forge::unix_now_ms(),
-            };
-            jiji_forge::upsert_autoland_record(&mut records, record);
-            if let Err(err) = jiji_forge::save_autoland_records(path, &records) {
+            if let Err(err) = jiji_forge::AutoLandRecord::publish(path, &record_repo_path, state) {
+                stop.stop();
                 eprintln!("  (could not save the job record: {err})");
             }
         }

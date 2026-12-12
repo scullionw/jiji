@@ -17,22 +17,13 @@
 //! derive — each round is exactly the plan → execute the manual Land
 //! button runs, including its just-in-time re-checks.
 //!
-//! Job state also persists: [`AutoLandRecord`] is one job's record, and a
-//! host saves its records on every publish and loads them at the next
-//! launch, so a waiting or parked job survives a restart as cleanly
-//! resumable status. The format and file IO live here — plain JSON
-//! written atomically via a sibling temp file and rename — so the app and
-//! the CLI persist the exact same records; the host owns only where the
-//! file lives and when to save. Deliberately no database crate: the
-//! requirement is a small human-debuggable file written at most once per
-//! poll, which JSON meets outright.
-//!
-//! Deliberately deferred: queue-position/ETA supervision beyond polling
-//! until GitHub's automation finishes.
+//! Both hosts publish to the same atomic job store. A new poll always
+//! rechecks the repository and GitHub, even when resuming saved progress.
+
+mod store;
+pub use store::{read_autoland_records, AutoLandRecord, AutoLandStatus};
 
 use std::collections::{HashMap, HashSet};
-use std::io;
-use std::path::Path;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -243,154 +234,6 @@ impl AutoLandState {
     }
 }
 
-/// The persisted-file format version: a file written by a different
-/// version loads as nothing rather than being guessed at. Version 1 was a
-/// single-record file; it still loads, lifted into a one-record list, so
-/// a job that survived the upgrade keeps its story.
-const AUTOLAND_RECORDS_VERSION: u32 = 2;
-
-/// One job's record as a host persists it: the state plus which repo it
-/// belongs to and when it was saved. Every job story the host knows keeps
-/// its own record in one list file, keyed by repo and head bookmark — so
-/// queueing a stack never supersedes another stack's (or another repo's)
-/// interrupted story. Saved on every publish and loaded at the next
-/// launch; a record only renders while its repo is open, which is why the
-/// repo path rides along.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoLandRecord {
-    /// The repo the job was queued in (`RepoSnapshot::repo_path`).
-    pub repo_path: String,
-    pub state: AutoLandState,
-    /// Unix milliseconds of the save — the "as of" behind a restored
-    /// status.
-    pub saved_at_ms: u64,
-}
-
-impl AutoLandRecord {
-    /// Whether this record tells the story of `head_bookmark` in the repo
-    /// at `repo_path` — the record key: one job story per stack per repo.
-    pub fn is_for(&self, repo_path: &str, head_bookmark: &str) -> bool {
-        self.repo_path == repo_path && self.state.head_bookmark == head_bookmark
-    }
-}
-
-/// The list file on disk. Private: hosts hold a plain
-/// `Vec<AutoLandRecord>` and go through [`save_autoland_records`] /
-/// [`load_autoland_records`].
-#[derive(Serialize, Deserialize)]
-struct AutoLandRecordsFile {
-    version: u32,
-    records: Vec<AutoLandRecord>,
-}
-
-/// The retired version-1 file shape — one record wearing its own version
-/// field — kept only so [`load_autoland_records`] can lift it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AutoLandRecordV1 {
-    version: u32,
-    repo_path: String,
-    state: AutoLandState,
-    saved_at_ms: u64,
-}
-
-/// A record as a host answers it to a (re)connecting surface: `live`
-/// distinguishes a record a thread is driving right now from one that
-/// survived from an earlier session (or whose thread died) — the UI's
-/// "interrupted — resume?" state is a non-terminal record that is not
-/// live.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoLandStatus {
-    pub record: AutoLandRecord,
-    pub live: bool,
-}
-
-/// Unix milliseconds now — the record's `saved_at_ms` clock. Lives here so
-/// every host stamps records the same way (the engine itself stays
-/// clock-free; only the persistence edge tells time).
-pub fn unix_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Replace the record telling this same story — same repo and head
-/// bookmark — or append a new one. Order stays stable: an updated record
-/// keeps its place, a new job's record goes last.
-pub fn upsert_autoland_record(records: &mut Vec<AutoLandRecord>, record: AutoLandRecord) {
-    let key = (record.repo_path.clone(), record.state.head_bookmark.clone());
-    match records.iter_mut().find(|r| r.is_for(&key.0, &key.1)) {
-        Some(slot) => *slot = record,
-        None => records.push(record),
-    }
-}
-
-/// Remove the record for this stack — dismissing it. Answers whether one
-/// was there.
-pub fn remove_autoland_record(
-    records: &mut Vec<AutoLandRecord>,
-    repo_path: &str,
-    head_bookmark: &str,
-) -> bool {
-    let before = records.len();
-    records.retain(|r| !r.is_for(repo_path, head_bookmark));
-    records.len() != before
-}
-
-/// Save the records atomically: write a sibling temp file, then rename it
-/// over the target, so a crash mid-write leaves the previous file intact
-/// instead of half a JSON document. An empty list removes the file — no
-/// records and no file are the same state.
-pub fn save_autoland_records(path: &Path, records: &[AutoLandRecord]) -> io::Result<()> {
-    if records.is_empty() {
-        return match std::fs::remove_file(path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        };
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let file = AutoLandRecordsFile {
-        version: AUTOLAND_RECORDS_VERSION,
-        records: records.to_vec(),
-    };
-    let json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &json)?;
-    std::fs::rename(&tmp, path)
-}
-
-/// Load the saved records. Anything wrong — no file, unreadable JSON, a
-/// foreign format version — answers an empty list: a state file must
-/// never stop the app from starting, and stale-format records are dropped
-/// rather than guessed at. The one exception is the retired version-1
-/// single-record file, which lifts into a one-record list so a job that
-/// survived the format upgrade keeps its story.
-pub fn load_autoland_records(path: &Path) -> Vec<AutoLandRecord> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    if let Ok(file) = serde_json::from_slice::<AutoLandRecordsFile>(&bytes) {
-        return if file.version == AUTOLAND_RECORDS_VERSION {
-            file.records
-        } else {
-            Vec::new()
-        };
-    }
-    match serde_json::from_slice::<AutoLandRecordV1>(&bytes) {
-        Ok(v1) if v1.version == 1 => vec![AutoLandRecord {
-            repo_path: v1.repo_path,
-            state: v1.state,
-            saved_at_ms: v1.saved_at_ms,
-        }],
-        _ => Vec::new(),
-    }
-}
-
 /// What one poll decided.
 enum Step {
     /// Publish this phase and sleep before the next poll.
@@ -442,6 +285,7 @@ pub fn run_autoland(
             &mut consecutive_errors,
             &mut repo_path,
             &mut fetched_for,
+            stop,
             publish,
         );
         match step {
@@ -476,6 +320,7 @@ fn poll_once(
     consecutive_errors: &mut u32,
     repo_path: &mut Option<String>,
     fetched_for: &mut Option<Vec<String>>,
+    stop: &StopSignal,
     publish: &mut dyn FnMut(&AutoLandState),
 ) -> Step {
     // Transient failures (network flakes, GitHub hiccups, a jj op-store
@@ -742,6 +587,10 @@ fn poll_once(
     // just-in-time re-checks included.
     state.phase = AutoLandPhase::Round;
     publish(state);
+    // The host may have failed to persist this round. Stop before a merge.
+    if stop.is_stopped() {
+        return Step::End(AutoLandPhase::Stopped);
+    }
     let mut outcome = match execute_land(&plan, vcs, forge) {
         Ok(outcome) => outcome,
         Err(err) => return transient(config, consecutive_errors, err.to_string()),
@@ -1371,22 +1220,42 @@ mod tests {
         (final_state, log.into_inner())
     }
 
-    #[test]
-    fn lands_a_ready_single_stack_and_finishes() {
-        let mut land_states = HashMap::new();
-        land_states.insert(1, ready_state());
-        let sim = Sim::new(World {
+    fn ready_stack() -> Sim {
+        Sim::new(World {
             snapshot: single_stack(),
             prs: vec![open_pr(1, "auth", "main")],
-            land_states,
+            land_states: HashMap::from([(1, ready_state())]),
             merged: HashMap::new(),
             prs_fail: false,
             merge_fails: false,
             landings: HashMap::new(),
             after_fetch: None,
             fetch_fails: 0,
-        });
+        })
+    }
 
+    #[test]
+    fn stop_on_a_failed_round_publish_prevents_the_merge() {
+        let sim = ready_stack();
+        let stop = StopSignal::new();
+        let state = run_autoland(
+            &forge_repo(),
+            AutoLandState::queued("auth"),
+            &sim,
+            &sim,
+            &sim,
+            &test_config(),
+            &stop,
+            &mut |_| stop.stop(),
+        );
+        assert_eq!(state.phase, AutoLandPhase::Stopped);
+        assert_eq!(state.rounds, 0);
+        assert!(!sim.calls.borrow().iter().any(|c| c.starts_with("merge:")));
+    }
+
+    #[test]
+    fn lands_a_ready_single_stack_and_finishes() {
+        let sim = ready_stack();
         let (state, log) = run(&sim, "auth", &test_config(), &StopSignal::new());
         assert_eq!(state.phase, AutoLandPhase::Done);
         assert_eq!(state.rounds, 1);
@@ -2027,91 +1896,6 @@ mod tests {
             },
             saved_at_ms: 1_751_500_000_000,
         }
-    }
-
-    #[test]
-    fn records_round_trip_through_disk() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("autoland.json");
-        let auth = waiting_record("auth");
-        let mut profile = waiting_record("profile");
-        profile.repo_path = "/tmp/other".into();
-
-        let mut records = vec![auth.clone(), profile.clone()];
-        save_autoland_records(&path, &records).unwrap();
-        assert_eq!(load_autoland_records(&path), records);
-        // The atomic-write temp file does not linger.
-        assert!(!path.with_extension("json.tmp").exists());
-
-        // Upserting the same story overwrites in place — order stays put.
-        let mut newer = auth.clone();
-        newer.state.rounds = 3;
-        upsert_autoland_record(&mut records, newer.clone());
-        assert_eq!(records, vec![newer.clone(), profile.clone()]);
-        save_autoland_records(&path, &records).unwrap();
-        assert_eq!(load_autoland_records(&path), records);
-
-        // A new story appends; removing takes only its own record along.
-        upsert_autoland_record(&mut records, waiting_record("search"));
-        assert_eq!(records.len(), 3);
-        assert!(remove_autoland_record(&mut records, "/tmp/repo", "search"));
-        assert!(!remove_autoland_record(&mut records, "/tmp/repo", "search"));
-        // Same bookmark, different repo — not this story.
-        assert!(!remove_autoland_record(&mut records, "/tmp/repo", "profile"));
-        assert_eq!(records, vec![newer, profile]);
-
-        // Saving an empty list removes the file; twice is fine.
-        save_autoland_records(&path, &[]).unwrap();
-        assert_eq!(load_autoland_records(&path), Vec::new());
-        assert!(!path.exists());
-        save_autoland_records(&path, &[]).unwrap();
-    }
-
-    #[test]
-    fn broken_or_foreign_records_load_as_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("autoland.json");
-
-        // No file at all.
-        assert_eq!(load_autoland_records(&path), Vec::new());
-        // Garbage on disk must never stop the app from starting.
-        std::fs::write(&path, b"{ not json").unwrap();
-        assert_eq!(load_autoland_records(&path), Vec::new());
-        // A file from a different format version is dropped, not guessed at.
-        let foreign = serde_json::json!({
-            "version": AUTOLAND_RECORDS_VERSION + 1,
-            "records": [waiting_record("auth")],
-        });
-        std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
-        assert_eq!(load_autoland_records(&path), Vec::new());
-    }
-
-    #[test]
-    fn a_version_one_file_lifts_into_a_one_record_list() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("autoland.json");
-        let record = waiting_record("auth");
-
-        // The retired single-record shape, byte-for-byte as version 1
-        // wrote it (camelCase keys, the record wearing its own version).
-        let v1 = serde_json::json!({
-            "version": 1,
-            "repoPath": record.repo_path,
-            "state": record.state,
-            "savedAtMs": record.saved_at_ms,
-        });
-        std::fs::write(&path, serde_json::to_vec(&v1).unwrap()).unwrap();
-        assert_eq!(load_autoland_records(&path), vec![record.clone()]);
-
-        // A single-record file claiming any other version stays dropped.
-        let stale = serde_json::json!({
-            "version": 3,
-            "repoPath": record.repo_path,
-            "state": record.state,
-            "savedAtMs": record.saved_at_ms,
-        });
-        std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
-        assert_eq!(load_autoland_records(&path), Vec::new());
     }
 
     #[test]

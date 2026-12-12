@@ -2892,7 +2892,9 @@ mod tests {
             .update(cx, |model, cx| model.dismiss_autoland(&stopped[0], cx));
         cx.run_until_parked();
         assert!(jobs(&bench, cx).is_empty());
-        assert!(jiji_forge::load_autoland_records(&records).is_empty());
+        assert!(jiji_forge::read_autoland_records(&records)
+            .unwrap()
+            .is_empty());
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
@@ -2914,15 +2916,7 @@ mod tests {
         state.options.bypass = true;
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let records = dir.join("data").join("autoland.json");
-        jiji_forge::save_autoland_records(
-            &records,
-            &[AutoLandRecord {
-                repo_path: repo,
-                state,
-                saved_at_ms: 0,
-            }],
-        )
-        .unwrap();
+        AutoLandRecord::publish(&records, &repo, &state).unwrap();
         let bench = bench_in(dir, &fixture, true, cx);
         let jobs = |bench: &Bench, cx: &mut TestAppContext| {
             bench

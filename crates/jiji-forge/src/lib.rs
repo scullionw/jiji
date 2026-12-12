@@ -52,8 +52,7 @@ pub use auth::{
     TokenSource, TokenStore,
 };
 pub use autoland::{
-    load_autoland_records, remove_autoland_record, run_autoland, save_autoland_records,
-    unix_now_ms, upsert_autoland_record, AutoLandConfig, AutoLandMerged, AutoLandPhase,
+    read_autoland_records, run_autoland, AutoLandConfig, AutoLandMerged, AutoLandPhase,
     AutoLandPrs, AutoLandRecord, AutoLandState, AutoLandStatus, StopSignal,
 };
 pub use ci::{rerun_failed_ci, CiRerunReport};

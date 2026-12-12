@@ -14,23 +14,13 @@ pub fn default_state_file(repo: &Path) -> PathBuf {
     repo.join(".jj/jiji/cli-autoland.json")
 }
 
-/// Unlike app startup, an explicit CLI resume must report corrupt records.
-/// Silently replacing them would lose the progress the user asked to resume.
 pub fn read_records(path: &Path) -> Result<Vec<AutoLandRecord>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(err) => return Err(err.into()),
-    };
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    match value["version"].as_u64() {
-        Some(2) => serde_json::from_value(value["records"].clone()).map_err(Into::into),
-        Some(1) => Ok(vec![serde_json::from_value(value)?]),
-        _ => Err(Error::new(
+    read_autoland_records(path).map_err(|err| {
+        Error::new(
             "invalid_state_file",
-            format!("Unsupported auto-land record format in {}", path.display()),
-        )),
-    }
+            format!("Cannot read {}: {err}", path.display()),
+        )
+    })
 }
 
 fn initial_state(
@@ -83,14 +73,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
             "--state-file must name a file, not a directory",
         ));
     }
-    let mut lock_path = path.as_os_str().to_os_string();
-    lock_path.push(".lock");
-    let _records_lock = if args.land.write.dry_run {
-        None
-    } else {
-        Some(MutationLock::file(Path::new(&lock_path))?)
-    };
-    let mut records = read_records(&path)?;
+    let records = read_records(&path)?;
     let initial = initial_state(&records, &snapshot.repo_path, &head, &args)?;
     // Preview uses the saved options too, with no record or lock file writes.
     if args.land.write.dry_run {
@@ -136,15 +119,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
     }
     let mut failure = None;
     let mut publish = |state: &AutoLandState| {
-        upsert_autoland_record(
-            &mut records,
-            AutoLandRecord {
-                repo_path: snapshot.repo_path.clone(),
-                state: state.clone(),
-                saved_at_ms: unix_now_ms(),
-            },
-        );
-        let result = save_autoland_records(&path, &records)
+        let result = AutoLandRecord::publish(&path, &snapshot.repo_path, state)
             .map_err(Error::from)
             .and_then(|_| out.event(state));
         if let Err(error) = result {
@@ -236,36 +211,5 @@ mod tests {
         };
         assert!(initial_state(&[record], "/repo", "topic", &args(&["--resume"])).is_err());
         assert!(initial_state(&[], "/repo", "topic", &args(&["--resume"])).is_err());
-    }
-
-    #[test]
-    fn invalid_records_are_reported_and_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        assert!(read_records(&path).unwrap().is_empty());
-        for text in [
-            "broken",
-            "{\"version\":99,\"records\":[]}",
-            "{\"version\":2,\"records\":[{}]}",
-        ] {
-            std::fs::write(&path, text).unwrap();
-            assert!(read_records(&path).is_err());
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        }
-    }
-
-    #[test]
-    fn records_round_trip_without_losing_other_stacks() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        let records: Vec<_> = ["a", "b"]
-            .map(|head| AutoLandRecord {
-                repo_path: "/repo".into(),
-                state: AutoLandState::queued(head),
-                saved_at_ms: 10,
-            })
-            .to_vec();
-        save_autoland_records(&path, &records).unwrap();
-        assert_eq!(read_records(&path).unwrap(), records);
     }
 }

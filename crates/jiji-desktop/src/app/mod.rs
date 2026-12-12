@@ -403,6 +403,7 @@ impl AppModel {
                 let delivered = weak.update(cx, |this, cx| match event {
                     HostEvent::Snapshot(snapshot) => this.apply_snapshot(snapshot, cx),
                     HostEvent::AutoLand(statuses) => this.set_autoland_jobs(statuses, cx),
+                    HostEvent::AutoLandError(path, error) => this.set_error_for(&path, Some(error), cx),
                 });
                 if delivered.is_err() {
                     break;

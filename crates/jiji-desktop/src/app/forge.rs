@@ -141,12 +141,6 @@ pub struct AutoLandUi {
     pub stopping: bool,
 }
 
-/// A non-terminal record no thread is driving: a restart survivor or a
-/// detached job, offering resume.
-pub fn is_interrupted(status: &AutoLandStatus) -> bool {
-    !status.live && !status.record.state.phase.is_terminal()
-}
-
 impl AppModel {
     pub fn open_feedback(&mut self, number: u64, cx: &mut Context<Self>) {
         self.overlay = Some(Overlay::Feedback(number));
@@ -539,29 +533,24 @@ impl AppModel {
     /// Ask the live job to stop. It winds down at the next safe point and
     /// the stopped phase arrives on the event.
     pub fn stop_autoland(&mut self, cx: &mut Context<Self>) {
-        self.autoland.stopping = true;
-        let statuses = self.host.autoland_stop();
-        self.set_autoland_jobs(statuses, cx);
         self.autoland.stopping = self.autoland.jobs.iter().any(|status| status.live);
+        self.host.autoland_stop();
+        cx.notify();
     }
 
-    /// Clear one finished or interrupted job's record — from the shell
-    /// and from the host's persisted list.
     pub fn dismiss_autoland(&mut self, status: &AutoLandStatus, cx: &mut Context<Self>) {
-        if !status.record.state.phase.is_terminal() && !is_interrupted(status) {
+        if status.live {
             return;
         }
-        let repo = status.record.repo_path.clone();
-        let head = status.record.state.head_bookmark.clone();
-        self.autoland
-            .jobs
-            .retain(|job| !job.record.is_for(&repo, &head));
-        cx.notify();
-        let dismissed = self.bg(cx, move |host| host.autoland_dismiss(&repo, &head));
+        let record = status.record.clone();
+        let repo = record.repo_path.clone();
+        let dismissed = self.bg(cx, move |host| host.autoland_dismiss(&record));
         cx.spawn(async move |this, cx| {
-            if let Ok(statuses) = dismissed.await {
-                let _ = this.update(cx, |this, cx| this.set_autoland_jobs(statuses, cx));
-            }
+            let result = dismissed.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(statuses) => this.set_autoland_jobs(statuses, cx),
+                Err(err) => this.set_error_for(&repo, Some(err), cx),
+            });
         })
         .detach();
     }

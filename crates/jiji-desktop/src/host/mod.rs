@@ -92,6 +92,7 @@ pub enum HostEvent {
     Snapshot(Arc<RepoSnapshot>),
     /// The auto-land records changed; carries every status the host knows.
     AutoLand(Vec<AutoLandStatus>),
+    AutoLandError(String, CommandError),
 }
 
 /// One open repo (one tab): its latest snapshot, the view lens its
@@ -158,9 +159,6 @@ impl Host {
             data_dir,
             this: this.clone(),
         });
-        // A job record that survived the last session loads before any
-        // surface asks, so the shell can offer "interrupted — resume?".
-        host.autoland.load_persisted(&host.autoland_path());
         (host, receiver)
     }
 
