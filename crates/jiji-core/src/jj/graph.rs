@@ -800,7 +800,11 @@ fn build_bookmarks(
         let (remote, sync, remote_has_unmerged) = match tracked_remote {
             None => (None, SyncState::LocalOnly, false),
             Some((remote, remote_ref)) => {
-                let sync = classify_sync(repo, local_id, remote_ref.target.present_adds().next());
+                let sync = if local_target.is_resolved() && remote_ref.target.is_resolved() {
+                    classify_sync(repo, local_id, remote_ref.target.present_adds().next())
+                } else {
+                    SyncState::Diverged
+                };
                 // Only a bookmark behind or beside its remote can lack a
                 // commit of the remote's; the others skip the walk.
                 let unmerged = matches!(sync, SyncState::Behind | SyncState::Diverged)

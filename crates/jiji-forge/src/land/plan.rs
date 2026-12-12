@@ -228,7 +228,7 @@ fn landed_head_plan(
         return Ok(None);
     }
     let trunk = snapshot.trunk_bookmark.clone();
-    let mut blockers = push_blockers(snapshot, repo);
+    let mut blockers = push_blockers(snapshot, repo, [head_bookmark]);
     // And that commit has to be part of trunk here, content included. A
     // merge can take a branch in and keep none of its changes; GitHub
     // calls that merged too (seen on the sandbox). Then the bookmark is
@@ -409,11 +409,26 @@ fn stack_run(
 
 // Status also reads this plan. A different GitHub project invalidates the
 // whole read, while a push URL mismatch only prevents execution.
-fn push_blockers(snapshot: &RepoSnapshot, repo: &ForgeRepo) -> Vec<LandBlocker> {
-    match crate::remote::check_push(snapshot, &repo.remote) {
-        Ok(()) => Vec::new(),
-        Err(error) => vec![LandBlocker::needs_user(error.to_string())],
+fn push_blockers<'a>(
+    snapshot: &'a RepoSnapshot,
+    repo: &ForgeRepo,
+    bookmarks: impl IntoIterator<Item = &'a str>,
+) -> Vec<LandBlocker> {
+    let mut blockers = Vec::new();
+    if let Err(error) = crate::remote::check_push(snapshot, &repo.remote) {
+        blockers.push(LandBlocker::needs_user(error.to_string()));
     }
+    for name in bookmarks
+        .into_iter()
+        .chain([snapshot.trunk_bookmark.as_str()])
+    {
+        if snapshot.bookmark_conflicted(name) {
+            blockers.push(LandBlocker::needs_user(format!(
+                "Bookmark {name} is conflicted. Resolve it before landing."
+            )));
+        }
+    }
+    blockers
 }
 
 /// Build the landing plan for the stack under `head_bookmark`.
@@ -466,7 +481,7 @@ pub fn plan_land(
         }
     }
     let trunk = snapshot.trunk_bookmark.clone();
-    let mut blockers = push_blockers(snapshot, repo);
+    let mut blockers = push_blockers(snapshot, repo, raw_segments.iter().map(|raw| raw.bookmark));
     if let Some(reason) = crate::stacks::pending_base(snapshot, below, &repo.remote) {
         blockers.push(LandBlocker::needs_user(reason));
     }

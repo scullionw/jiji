@@ -540,6 +540,31 @@ impl LandVcs for StubVcs {
 }
 
 #[test]
+fn a_conflicted_bookmark_blocks_even_if_one_target_matches_the_remote() {
+    let mut snap = land_snapshot();
+    snap.conflicts
+        .push(jiji_core::snapshot::ConflictItem::bookmark("auth", vec![]));
+    let prs = pr_state(vec![open_pr(1, "auth", "main")], false);
+    let mut forge = StubLandForge::default();
+    forge.states.insert(1, ready_state());
+    let plan = plan_land(
+        &snap,
+        &prs,
+        &forge_repo(),
+        "auth",
+        &forge,
+        &at_plan(),
+        &opts(),
+    )
+    .unwrap();
+    assert!(plan
+        .blockers
+        .iter()
+        .any(|b| b.message.contains("conflicted")));
+    assert!(execute_land(&plan, &at_plan(), &forge).is_err());
+}
+
+#[test]
 fn status_can_explain_a_stack_even_when_its_push_destination_is_ambiguous() {
     let mut snap = land_snapshot();
     snap.git_remotes[0].push_url = None;
@@ -5884,11 +5909,11 @@ fn a_landing_through_a_divergent_change_is_refused() {
             vec![],
         ));
     assert!(
-        blockers(&snap)[0].ends_with(
+        blockers(&snap).iter().any(|b| b.ends_with(
             "Resolve the divergence first. The other copy may be an earlier one that came \
              back when \u{201c}their-top\u{201d} (#9 by @kim) was pushed to again: once that \
              branch is brought together, abandon what is left of it"
-        ),
+        )),
         "{:?}",
         blockers(&snap)
     );

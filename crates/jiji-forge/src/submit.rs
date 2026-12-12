@@ -581,6 +581,11 @@ pub fn plan_submit(
     let mut actions = Vec::new();
     let mut pending = Pending::default();
     let base_branch = foreign.unwrap_or(&snapshot.trunk_bookmark);
+    if snapshot.bookmark_conflicted(base_branch) {
+        blockers.push(format!(
+            "The base bookmark {base_branch} is conflicted. Resolve it before publishing."
+        ));
+    }
     let mut effective_base = base_branch.to_owned();
     for seg in &planned {
         let name = seg.name.as_str();
@@ -609,6 +614,18 @@ pub fn plan_submit(
             pr: pr.clone(),
             taken_over: taken_over.clone(),
         };
+
+        if state.is_some() && snapshot.bookmark_conflicted(name) {
+            // For a branch that was taken over, a conflict is what a
+            // fetch leaves when its author pushed to it again.
+            blockers.push(match &taken_over {
+                Some(entry) => crate::takeover::conflicted_story(entry),
+                None => format!(
+                    "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
+                     publishing"
+                ),
+            });
+        }
 
         // An all-empty segment pushes nothing: an empty diff would make
         // GitHub auto-close the PR (jjpr's rule). It still becomes the
@@ -657,17 +674,6 @@ pub fn plan_submit(
 
         let needs_push = state.is_none_or(|s| s.sync != SyncState::Synced || s.remote.is_none());
         if needs_push {
-            if state.is_some() && snapshot.bookmark_conflicted(name) {
-                // For a branch that was taken over, a conflict is what a
-                // fetch leaves when its author pushed to it again.
-                blockers.push(match &taken_over {
-                    Some(entry) => crate::takeover::conflicted_story(entry),
-                    None => format!(
-                        "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
-                         publishing"
-                    ),
-                });
-            }
             // Only commits that would land on the remote need to be
             // presentable — the same checks the push itself enforces,
             // surfaced at plan time so the panel can say so.

@@ -5730,7 +5730,32 @@ fn conflicted_bookmark_lists_its_candidate_targets() {
         pollster::block_on(tx.commit(op)).unwrap();
     }
 
+    backend.open(dir.path()).unwrap();
+    // Tracking one of the two targets does not put the bookmark in sync.
+    let release = RefName::new("release");
+    let repo = pollster::block_on(workspace.load_at_head()).unwrap();
+    let first = repo
+        .view()
+        .get_local_bookmark(release)
+        .present_adds()
+        .next()
+        .unwrap();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut().set_remote_bookmark(
+        release.to_remote_symbol(RemoteName::new("origin")),
+        jj_lib::op_store::RemoteRef {
+            target: RefTarget::normal(first.clone()),
+            state: RemoteRefState::Tracked,
+        },
+    );
+    pollster::block_on(tx.commit("track one side")).unwrap();
     let merged = backend.open(dir.path()).unwrap();
+    let local = merged
+        .bookmarks
+        .iter()
+        .find(|b| b.name == "release" && b.is_local)
+        .unwrap();
+    assert_eq!(local.sync, SyncState::Diverged);
     let item = merged
         .conflicts
         .iter()

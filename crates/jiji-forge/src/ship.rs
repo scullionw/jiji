@@ -409,6 +409,11 @@ pub fn plan_ship(
                 let Some(pr) = prs.by_branch.get(name.as_str()) else {
                     continue;
                 };
+                if snapshot.bookmark_conflicted(name) {
+                    blockers.push(format!(
+                        "Bookmark {name} is conflicted. Resolve it before shipping."
+                    ));
+                }
                 // GitHub marks a pull request merged when its head is
                 // inside its base. The head has to be the commit that
                 // ships: the branch is pushed first where the rebase is
@@ -1479,7 +1484,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conflicted_trunk_bookmark_blocks() {
+    fn conflicted_trunk_and_pr_bookmarks_block() {
         let mut snap = stack_on_trunk();
         snap.conflicts.push(ConflictItem::bookmark("main", vec![]));
         let plan = plan_ship(&snap, None, "origin", "b2").unwrap();
@@ -1488,6 +1493,14 @@ mod tests {
             "{:?}",
             plan.blockers
         );
+
+        snap.nodes[0].bookmarks.push("topic".into());
+        snap.bookmarks
+            .push(bookmark("topic", "b2", SyncState::Synced, false));
+        snap.conflicts = vec![ConflictItem::bookmark("topic", vec![])];
+        let prs = prs_with(vec![open_pr(1, "topic")]);
+        let plan = plan_ship(&snap, Some(&prs), "origin", "b2").unwrap();
+        assert!(plan.blockers.iter().any(|b| b.contains("conflicted")));
     }
 
     #[test]

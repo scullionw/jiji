@@ -1097,6 +1097,11 @@ fn a_merge_alone_under_a_bookmark_is_skipped_and_told_how_it_is_pushed() {
 #[test]
 fn conflicted_bookmarks_block_and_bad_targets_refuse() {
     let mut snap = stack_snapshot();
+    snap.bookmarks
+        .iter_mut()
+        .find(|b| b.name == "profile")
+        .unwrap()
+        .sync = SyncState::Synced;
     snap.conflicts
         .push(ConflictItem::bookmark("profile", vec![]));
     let prs = pr_state(vec![], false);
