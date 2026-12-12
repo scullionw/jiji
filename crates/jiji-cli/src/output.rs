@@ -49,7 +49,7 @@ pub fn clean(text: &str) -> String {
         .collect()
 }
 
-fn count(n: usize, noun: &str) -> String {
+pub(super) fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -98,7 +98,8 @@ pub fn stacks(repo: &str, stacks: &[PublishStack], hidden: usize, warnings: &[St
     }
     if hidden > 0 {
         text.push_str(&format!(
-            "{hidden} local stacks hidden; use --all to include them.\n"
+            "{} hidden. Use --all to include hidden stacks.\n",
+            count(hidden, "local stack")
         ));
     }
     for warning in warnings {

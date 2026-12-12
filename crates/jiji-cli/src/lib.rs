@@ -874,9 +874,9 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
             let text = match &report {
                 Some(r) => {
                     let mut text = format!(
-                        "#{} · {} workflow runs restarted\n",
+                        "#{} · {} restarted\n",
                         pr.number,
-                        r.rerun.len()
+                        output::count(r.rerun.len(), "workflow run")
                     );
                     for run in &r.rerun {
                         text.push_str(&format!("  ✓ {}\n", output::clean(run)));
