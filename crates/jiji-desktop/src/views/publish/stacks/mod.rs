@@ -699,7 +699,7 @@ impl PublishView {
                     } else if self.land_loading {
                         None
                     } else {
-                        self.land.as_ref().map(land_notes).or_else(settled)
+                        self.land.as_deref().map(land_notes).or_else(settled)
                     },
                     Some("This round"),
                 ),
@@ -709,7 +709,7 @@ impl PublishView {
                     } else if self.plan_loading {
                         None
                     } else {
-                        self.plan.as_ref().map(publish_notes).or_else(settled)
+                        self.plan.as_deref().map(publish_notes).or_else(settled)
                     },
                     Some("This publish"),
                 ),

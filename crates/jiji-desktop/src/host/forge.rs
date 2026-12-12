@@ -255,18 +255,48 @@ impl ForgeState {
     }
 }
 
-/// Keep the exact destination off the wire. Its URL can contain credentials.
+/// An edit or remote change can leave every planned action identical.
+/// Keep URLs (potentially containing credentials) out of serializable plans.
 #[derive(Clone)]
-pub struct ShipPreview {
-    target: GitRemote,
+pub struct Preview<P> {
+    repo: Option<ForgeRepo>,
+    remotes: Vec<GitRemote>,
     operation: Option<String>,
-    plan: ShipPlan,
+    path: String,
+    plan: P,
 }
 
-impl std::ops::Deref for ShipPreview {
-    type Target = ShipPlan;
-    fn deref(&self) -> &ShipPlan {
+impl<P> std::ops::Deref for Preview<P> {
+    type Target = P;
+    fn deref(&self) -> &P {
         &self.plan
+    }
+}
+
+impl<P> Preview<P> {
+    fn new(snapshot: &RepoSnapshot, repo: Option<ForgeRepo>, plan: P) -> Self {
+        Self {
+            repo,
+            remotes: snapshot.git_remotes.clone(),
+            operation: snapshot.operations.first().map(|op| op.id.clone()),
+            path: snapshot.repo_path.clone(),
+            plan,
+        }
+    }
+
+    fn refresh(&self, host: &Host, path: &str, verb: &str) -> HostResult<Arc<RepoSnapshot>> {
+        if self.path != path {
+            return Err(plan_stale("The workspace", verb));
+        }
+        host.refresh_snapshot(path)?;
+        let snapshot = host.workflow_snapshot(path)?;
+        if snapshot.git_remotes != self.remotes || host.detected_repo(path) != self.repo {
+            return Err(plan_stale("The remote", verb));
+        }
+        if snapshot.operations.first().map(|op| &op.id) != self.operation.as_ref() {
+            return Err(plan_stale("The repository", verb));
+        }
+        Ok(snapshot)
     }
 }
 
@@ -410,12 +440,12 @@ impl Host {
         repo_path: &str,
         head: &SubmitHead,
         options: Option<SubmitOptions>,
-    ) -> HostResult<SubmitPlan> {
+    ) -> HostResult<Preview<SubmitPlan>> {
         let snapshot = self.workflow_snapshot(repo_path)?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let template = self.pr_template(repo_path);
         let forge = client.publishing(&repo);
-        plan_submit(
+        let plan = plan_submit(
             &snapshot,
             &prs,
             &repo,
@@ -423,8 +453,9 @@ impl Host {
             &*forge,
             template.as_ref(),
             &options.unwrap_or_default(),
-        )
-        .map_err(Into::into)
+        )?;
+        drop(forge);
+        Ok(Preview::new(&snapshot, Some(repo), plan))
     }
 
     /// Execute a confirmed submit plan. The plan is re-derived first,
@@ -434,9 +465,9 @@ impl Host {
         &self,
         repo_path: &str,
         head: &SubmitHead,
-        plan: &SubmitPlan,
+        plan: &Preview<SubmitPlan>,
     ) -> HostResult<SubmitOutcome> {
-        let snapshot = self.workflow_snapshot(repo_path)?;
+        let snapshot = plan.refresh(self, repo_path, "publish")?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let template = self.pr_template(repo_path);
         let forge = client.publishing(&repo);
@@ -588,7 +619,7 @@ impl Host {
         repo_path: &str,
         head_bookmark: &str,
         options: Option<LandOptions>,
-    ) -> HostResult<LandPlan> {
+    ) -> HostResult<Preview<LandPlan>> {
         let snapshot = self.workflow_snapshot(repo_path)?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let forge = client.land(&repo);
@@ -598,7 +629,7 @@ impl Host {
             host: self,
             repo_path: repo_path.to_owned(),
         };
-        plan_land(
+        let plan = plan_land(
             &snapshot,
             &prs,
             &repo,
@@ -606,8 +637,9 @@ impl Host {
             &*forge,
             &vcs,
             &options.unwrap_or_default(),
-        )
-        .map_err(Into::into)
+        )?;
+        drop(forge);
+        Ok(Preview::new(&snapshot, Some(repo), plan))
     }
 
     /// Execute a confirmed land plan, re-derived under the options the
@@ -617,9 +649,9 @@ impl Host {
         &self,
         repo_path: &str,
         head_bookmark: &str,
-        plan: &LandPlan,
+        plan: &Preview<LandPlan>,
     ) -> HostResult<LandOutcome> {
-        let snapshot = self.workflow_snapshot(repo_path)?;
+        let snapshot = plan.refresh(self, repo_path, "land")?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let forge = client.land(&repo);
         let vcs = HostVcs {
@@ -651,7 +683,7 @@ impl Host {
     }
 
     /// Fetch first, then pin the destination as well as the planned actions.
-    pub fn ship_plan(&self, path: &str, head: &str) -> HostResult<ShipPreview> {
+    pub fn ship_plan(&self, path: &str, head: &str) -> HostResult<Preview<ShipPlan>> {
         let (target, repo) = self.ship_target(path)?;
         self.mutate(path, |backend, path| {
             backend.git_fetch(path, Some(std::slice::from_ref(&target.name)))
@@ -667,12 +699,7 @@ impl Host {
             plan.warnings
                 .push(jiji_forge::SHIPPED_WITHOUT_GITHUB.into());
         }
-        let operation = snapshot.operations.first().map(|op| op.id.clone());
-        Ok(ShipPreview {
-            target,
-            operation,
-            plan,
-        })
+        Ok(Preview::new(&snapshot, repo, plan))
     }
 
     /// Only a plain remote or an absent token can skip the PR read.
@@ -689,20 +716,16 @@ impl Host {
     }
 
     /// No second fetch. Keep the push lease from the confirmed preview.
-    pub fn ship_stack(&self, repo_path: &str, preview: &ShipPreview) -> HostResult<ShipOutcome> {
-        // An edit can leave every action and even the jj change ID unchanged.
-        let snapshot = self.refresh_snapshot(repo_path)?;
-        if snapshot.operations.first().map(|op| &op.id) != preview.operation.as_ref() {
-            return Err(plan_stale("The repository", "ship"));
-        }
-        let snapshot = self.workflow_snapshot(repo_path)?;
-        let (target, repo) = self.ship_target(repo_path)?;
-        if target != preview.target {
-            return Err(plan_stale("The remote", "ship"));
-        }
+    pub fn ship_stack(
+        &self,
+        repo_path: &str,
+        preview: &Preview<ShipPlan>,
+    ) -> HostResult<ShipOutcome> {
+        let snapshot = preview.refresh(self, repo_path, "ship")?;
+        let repo = &preview.repo;
         let side = self.ship_side(repo.as_ref())?;
         let prs = side.as_ref().map(|(_, prs)| prs);
-        let fresh = plan_ship(&snapshot, prs, &target.name, &preview.head_change)?;
+        let fresh = plan_ship(&snapshot, prs, &preview.remote, &preview.head_change)?;
         if fresh.actions != preview.actions {
             return Err(plan_stale("The stack or its pull requests", "ship"));
         }
@@ -895,6 +918,44 @@ impl ShipVcs for HostVcs<'_> {
     fn new_change(&self, parent_change: &str) -> Result<String, BackendError> {
         self.run(|backend, path| backend.new_change(path, parent_change))
     }
+}
+
+#[test]
+fn a_plan_expires_on_an_edit_or_remote_change_outside_the_app() {
+    use std::io::Write;
+
+    let dir = crate::testing::scratch("stale-forge-preview");
+    let path = crate::testing::jj_repo(&dir, "repo");
+    let (host, _events) = Host::with_backend(
+        Box::new(jiji_core::JjBackend::default()),
+        Box::new(Offline),
+        dir.join("data"),
+    );
+    let snapshot = host.open_repo(&path).unwrap();
+    let preview = Preview::new(&snapshot, None, ());
+    preview.refresh(&host, &path, "publish").unwrap();
+    std::fs::write(dir.join("repo/work"), "unseen edit").unwrap();
+    let check = |preview: &Preview<()>| {
+        let error = preview.refresh(&host, &path, "publish").unwrap_err();
+        assert_eq!(error.code, "plan_stale");
+        error.message
+    };
+    assert!(check(&preview).contains("repository"));
+    let updated = host.snapshot_for(&path).unwrap();
+    assert_eq!(snapshot.working_copy, updated.working_copy);
+    let preview = Preview::new(&updated, None, ());
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("repo/.git/config"))
+        .unwrap();
+    writeln!(
+        config,
+        "[remote \"origin\"]\nurl = git@github.com:other/project.git"
+    )
+    .unwrap();
+    assert!(check(&preview).contains("remote"));
+    host.close_repo(&path);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -24,6 +24,7 @@ use jiji_forge::{
 
 use crate::app::{app, AppEvent, AppModel, ForgePhase, UiIntent};
 use crate::host::autoland::Watch;
+use crate::host::forge::Preview;
 use crate::logic::autoland::{live_job, resumable, resume_blocker, story, visible_jobs};
 use crate::logic::publish::{
     autoland_options_story, job_title, job_tone, land_action_text,
@@ -81,7 +82,7 @@ pub struct PublishView {
     open: HashSet<String>,
 
     plan_head: Option<SubmitHead>,
-    plan: Option<SubmitPlan>,
+    plan: Option<Preview<SubmitPlan>>,
     plan_loading: bool,
     plan_error: Option<String>,
     publishing: bool,
@@ -90,7 +91,7 @@ pub struct PublishView {
     plan_seq: u64,
 
     land_for: Option<String>,
-    land: Option<LandPlan>,
+    land: Option<Preview<LandPlan>>,
     land_loading: bool,
     land_error: Option<String>,
     landing: bool,
@@ -104,7 +105,7 @@ pub struct PublishView {
     /// re-plans too.
     submit_options: SubmitOptions,
 
-    ship: Option<crate::host::forge::ShipPreview>,
+    ship: Option<Preview<jiji_forge::ShipPlan>>,
     ship_loading: bool,
     ship_error: Option<String>,
     shipping: bool,
@@ -1433,7 +1434,10 @@ mod tests {
         fn land(&self, cx: &TestAppContext) -> jiji_forge::LandPlan {
             self.publish.read_with(cx, |view, _| {
                 assert_eq!(view.land_error, None);
-                view.land.clone().expect("a land plan is on the card")
+                view.land
+                    .as_deref()
+                    .expect("a land plan is on the card")
+                    .clone()
             })
         }
 
