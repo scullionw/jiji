@@ -20,6 +20,7 @@ use crate::land::{parse_pr_land_state, MergeMethod, PrLandState};
 use crate::pr::{parse_rest_pr, read_open_prs, PrState, PrStateReport, PrSummary};
 use crate::readiness::PrDraftState;
 use crate::remote::ForgeRepo;
+use crate::submit::ExistingComment;
 
 /// Creation order keeps a new comment or check from moving a PR between
 /// pages. The assembled list is sorted by last update for branch matching.
@@ -312,30 +313,29 @@ impl GitHubClient {
         Ok(())
     }
 
-    /// A PR's issue comments as `(id, body)` pairs
-    /// (`GET /repos/{owner}/{name}/issues/{number}/comments`). One page of
-    /// 100 — the stack comment is posted early in a PR's life, so it is
-    /// practically always in the first page.
-    pub fn list_comments(
+    /// A stack can be published after a long discussion. Search until
+    /// the sentinel is found to avoid posting a duplicate.
+    pub(crate) fn stack_comment(
         &self,
         owner: &str,
         name: &str,
         number: u64,
-    ) -> Result<Vec<(u64, String)>, ForgeError> {
-        let answer = self.get(&format!(
-            "repos/{owner}/{name}/issues/{number}/comments?per_page=100"
-        ))?;
-        let comments = answer
-            .as_array()
-            .ok_or_else(|| ForgeError::Api("comments answer was not a list".to_owned()))?;
-        Ok(comments
-            .iter()
-            .filter_map(|comment| {
-                let id = comment["id"].as_u64()?;
-                let body = comment["body"].as_str().unwrap_or_default().to_owned();
-                Some((id, body))
-            })
-            .collect())
+    ) -> Result<Option<ExistingComment>, ForgeError> {
+        let path = format!("repos/{owner}/{name}/issues/{number}/comments");
+        find_item(
+            |page| self.get(&format!("{path}?{page}")),
+            |id, comment| {
+                let body = comment["body"].as_str().ok_or_else(|| {
+                    ForgeError::Api("GitHub returned a comment without its body".into())
+                })?;
+                Ok(
+                    crate::comment::is_stack_comment(body).then(|| ExistingComment {
+                        id,
+                        body: body.to_owned(),
+                    }),
+                )
+            },
+        )
     }
 
     /// Post an issue comment on a PR
@@ -429,19 +429,14 @@ impl GitHubClient {
     ) -> Result<Option<PrSummary>, ForgeError> {
         let head: String =
             url::form_urlencoded::byte_serialize(format!("{owner}:{branch}").as_bytes()).collect();
-        let answer = self.get(&format!(
-            "repos/{owner}/{name}/pulls?head={head}&state=closed&per_page=30"
-        ))?;
-        let prs = answer
-            .as_array()
-            .ok_or_else(|| ForgeError::Api("closed-PR answer was not a list".to_owned()))?;
-        for pr in prs {
-            let parsed = parse_rest_pr(pr)?;
-            if parsed.state == PrState::Merged {
-                return Ok(Some(parsed));
-            }
-        }
-        Ok(None)
+        let path = format!("repos/{owner}/{name}/pulls?head={head}&state=closed");
+        find_item(
+            |page| self.get(&format!("{path}&{page}")),
+            |_, pr| {
+                let parsed = parse_rest_pr(pr)?;
+                Ok((parsed.state == PrState::Merged).then_some(parsed))
+            },
+        )
     }
 
     /// The commit a branch is at (`GET …/branches/{branch}`).
@@ -889,6 +884,39 @@ impl GitHubClient {
     }
 }
 
+/// GitHub numbers REST pages from one. Keep the request on the same host
+/// and stop as soon as the caller has its answer.
+fn find_item<T>(
+    mut fetch: impl FnMut(&str) -> Result<Value, ForgeError>,
+    mut pick: impl FnMut(u64, &Value) -> Result<Option<T>, ForgeError>,
+) -> Result<Option<T>, ForgeError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut page = 1;
+    loop {
+        let answer = fetch(&format!("per_page=100&page={page}"))?;
+        let rows = answer
+            .as_array()
+            .ok_or_else(|| ForgeError::Api("Expected a list from GitHub".into()))?;
+        for row in rows {
+            let id = row["id"]
+                .as_u64()
+                .filter(|id| seen.insert(*id))
+                .ok_or_else(|| {
+                    ForgeError::Api(
+                        "Missing or repeated GitHub result. Refresh and try again.".into(),
+                    )
+                })?;
+            if let Some(found) = pick(id, row)? {
+                return Ok(Some(found));
+            }
+        }
+        if rows.len() < 100 {
+            return Ok(None);
+        }
+        page += 1;
+    }
+}
+
 fn retry_in(seconds: u64) -> ForgeError {
     ForgeError::RateLimited(format!("try again in {seconds}s"))
 }
@@ -1130,6 +1158,23 @@ fn async_merge_outcome(answer: &Value, number: u64) -> Result<Option<AsyncMerge>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rest_search_stops_at_the_match_and_rejects_repeated_pages() {
+        let full = json!((1..=100).map(|id| json!({"id":id})).collect::<Vec<_>>());
+        let pick = |id, _: &Value| Ok((id == 101).then_some(id));
+        let found = find_item(
+            |query| match query {
+                "per_page=100&page=1" => Ok(full.clone()),
+                "per_page=100&page=2" => Ok(json!([{"id":101}, {}])),
+                _ => panic!("{query}"),
+            },
+            pick,
+        );
+        assert_eq!(found.unwrap(), Some(101));
+        assert!(find_item(|_| Ok(full.clone()), pick).is_err());
+        assert!(find_item(|_| Ok(json!([])), pick).unwrap().is_none());
+    }
 
     #[test]
     fn rate_limits_are_observed_even_on_success_and_shared_only_for_secondary_limits() {

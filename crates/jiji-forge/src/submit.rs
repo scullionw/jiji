@@ -364,13 +364,8 @@ pub struct RepoForge<'a> {
 
 impl StackCommentSource for RepoForge<'_> {
     fn stack_comment(&self, number: u64) -> Result<Option<ExistingComment>, ForgeError> {
-        let comments = self
-            .client
-            .list_comments(&self.repo.owner, &self.repo.name, number)?;
-        Ok(comments
-            .into_iter()
-            .find(|(_, body)| crate::comment::is_stack_comment(body))
-            .map(|(id, body)| ExistingComment { id, body }))
+        self.client
+            .stack_comment(&self.repo.owner, &self.repo.name, number)
     }
 }
 
