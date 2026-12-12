@@ -4,14 +4,14 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Window};
 use jiji_core::snapshot::{
-    BookmarkState, GraphNode, NodeKind, RebasePreview, RebaseRequest, RepoSnapshot,
+    BookmarkState, GraphNode, NodeKind, RebaseMode, RebasePreview, RebaseRequest, RepoSnapshot,
 };
 
 use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
 use crate::logic::inspect::{
     bookmarks_at, descendants_of, divergent_siblings, find_node,
-    move_direction, rebase_changes_nothing, resolve_compare_from, sync_label, CompareMode,
+    move_direction, resolve_compare_from, sync_label, CompareMode,
     MoveDirection,
 };
 use crate::logic::text::{counted, short_id};
@@ -705,6 +705,13 @@ impl WorkbenchView {
         });
     }
 
+    // Insertion can rewrite other stacks that are invisible in this graph.
+    pub(super) fn insertion_checked(&self, op: &str, request: &RebaseRequest) -> bool {
+        self.header.rebase_check.as_ref().is_some_and(|check| {
+            check.key.0 == op && &check.key.1 == request && matches!(check.answer, Some(Ok(_)))
+        })
+    }
+
     pub(super) fn render_rebase_tray(
         &mut self,
         snapshot: &RepoSnapshot,
@@ -713,11 +720,12 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let acting = self.header.acting;
-        let alone = self.header.rebase_alone;
+        let mode = self.header.rebase_mode;
+        let alone = mode != RebaseMode::Stack;
         let chosen = self.chosen_dests(cx);
         let selected = self.header.selection().len();
         let ranged = selected > 1;
-        let unchanged = rebase_changes_nothing(snapshot, node, &chosen, !alone, &self.header.range);
+        let unchanged = self.rebase_unchanged(node, &chosen);
         let active = if unchanged { &[][..] } else { &chosen[..] };
         self.check_rebase(active, cx);
         let dests: Vec<_> = active
@@ -734,35 +742,63 @@ impl WorkbenchView {
             |r| r.includes_working_copy,
         );
         let filtered = snapshot.may_hide_descendants() && verified.is_none();
-        let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap();
-        if count > 0 || snapshot.may_hide_descendants() {
-            let this = cx.entity().downgrade();
-            controls = controls.child(segmented(
-                "rebase-mode",
-                "Rebase scope",
-                vec![
-                    Segment::text(false, if snapshot.may_hide_descendants() {
+        let mut modes = if !descendants.is_empty() || snapshot.may_hide_descendants() {
+            vec![
+                Segment::text(
+                    RebaseMode::Stack,
+                    if snapshot.may_hide_descendants() {
                         "With descendants".to_owned()
                     } else {
-                        format!("With {}", counted(count, "descendant"))
-                    }),
-                    Segment::text(true, if ranged { "Only selected" } else { "Only this change" }),
-                ],
-                &alone,
+                        format!("With {}", counted(descendants.len(), "descendant"))
+                    },
+                ),
+                Segment::text(
+                    RebaseMode::Only,
+                    if ranged {
+                        "Only selected"
+                    } else {
+                        "Only this change"
+                    },
+                ),
+            ]
+        } else {
+            vec![Segment::text(
+                if ranged {
+                    RebaseMode::Only
+                } else {
+                    RebaseMode::Stack
+                },
+                "Onto",
+            )]
+        };
+        modes.extend([
+            Segment::text(RebaseMode::Before, "Insert before"),
+            Segment::text(RebaseMode::After, "Insert after"),
+        ]);
+        let this = cx.entity().downgrade();
+        let controls = h_flex()
+            .mt(px(8.))
+            .gap(px(8.))
+            .flex_wrap()
+            .child(segmented(
+                "rebase-mode",
+                "Rebase scope",
+                modes,
+                &mode,
                 cx,
-                move |alone, _, cx| {
-                    let alone = *alone;
+                move |mode, _, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.header.rebase_alone = alone;
-                        // A destination the other mode excludes cannot stay
-                        // picked.
+                        this.header.rebase_mode = *mode;
+                        this.header.multi = !mode.inserts();
+                        if mode.inserts() {
+                            this.header.parents.clear();
+                        }
                         this.drop_gone_picks();
                         cx.notify();
                     });
                 },
-            ));
-        }
-        controls = controls.children(self.dest_filter(window, cx));
+            ))
+            .children(self.dest_filter(window, cx));
 
         let mut items: Vec<(String, bool)> = Vec::new();
         if !dests.is_empty() {
@@ -778,7 +814,19 @@ impl WorkbenchView {
                     })
                     .collect::<Vec<_>>(),
             );
-            let impact = if filtered {
+            let impact = if mode.inserts() {
+                let mut impact = match mode {
+                    RebaseMode::Before => " Rebase the destination on top.".to_owned(),
+                    _ => " Rebase all its children on top.".to_owned(),
+                };
+                if let Some(check) = verified.filter(|c| c.descendants > 0) {
+                    impact.push_str(&format!(
+                        " This affects {} outside the selection.",
+                        counted(check.descendants, "change")
+                    ));
+                }
+                impact
+            } else if filtered {
                 if alone {
                     " Any descendants stay behind.".to_owned()
                 } else {
@@ -805,8 +853,11 @@ impl WorkbenchView {
             } else {
                 "this change"
             };
-            items.push((format!("Move {what} onto {onto}.{impact}"), false));
-            if node.parents.len() > 1 && dests.len() == 1 {
+            items.push((
+                format!("Move {what} {} {onto}.{impact}", mode.preposition()),
+                false,
+            ));
+            if node.parents.len() > 1 && dests.len() == 1 && mode != RebaseMode::Before {
                 items.push((
                     format!(
                         "Its {} parents are replaced by the destination — the merge is dissolved.",
@@ -817,7 +868,7 @@ impl WorkbenchView {
             }
             if self.header.selection().contains(&snapshot.working_copy) {
                 items.push(("The working copy moves with it.".into(), false));
-            } else if wc_above && !alone {
+            } else if wc_above && (!alone || mode.inserts()) {
                 items.push(("The working copy follows the rebase.".into(), false));
             } else if wc_above {
                 items.push((
@@ -833,7 +884,9 @@ impl WorkbenchView {
                 }
             }
         }
-        let has_dest = !dests.is_empty();
+        let has_dest = !dests.is_empty()
+            && (!mode.inserts()
+                || self.insertion_checked(&self.op_id(), &self.header.rebase_request(&chosen)));
         let list = self.dest_list(
             "Rebase destination",
             "No matching destination",
@@ -847,6 +900,8 @@ impl WorkbenchView {
                 "confirm-go",
                 if acting {
                     "Rebasing…"
+                } else if mode.inserts() {
+                    "Insert here"
                 } else if alone {
                     "Move here"
                 } else {
@@ -880,7 +935,9 @@ impl WorkbenchView {
             ))
             .child(controls)
             .child(self.label(
-                if chosen.len() > 1 {
+                if mode.inserts() {
+                    "Destination"
+                } else if chosen.len() > 1 {
                     "Destinations — the new parents, in order"
                 } else {
                     "Destination — the new parent"
@@ -900,6 +957,8 @@ impl WorkbenchView {
         tray.child(self.confirm_row(
             if has_dest {
                 "↵ to confirm"
+            } else if mode.inserts() {
+                "Pick one destination and review its dependent changes."
             } else if unchanged {
                 "Already there, nothing to rebase — Space or ⌘-click adds a destination"
             } else {

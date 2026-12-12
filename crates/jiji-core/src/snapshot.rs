@@ -158,13 +158,36 @@ pub struct TakeOverRequest<'a> {
     pub head: Option<&'a str>,
 }
 
+/// Rebase a stack, move just the selection, or insert it into another stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebaseMode {
+    Stack,
+    Only,
+    Before,
+    After,
+}
+
+impl RebaseMode {
+    pub fn inserts(self) -> bool {
+        matches!(self, Self::Before | Self::After)
+    }
+
+    pub fn preposition(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+            _ => "onto",
+        }
+    }
+}
+
 /// One request supplies both the preview and its operation-pinned execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseRequest {
     /// A linear run, newest first. Only its oldest member may be a merge.
     pub sources: Vec<String>,
     pub destinations: Vec<String>,
-    pub with_descendants: bool,
+    pub mode: RebaseMode,
 }
 
 impl RebaseRequest {
@@ -172,7 +195,11 @@ impl RebaseRequest {
         Self {
             sources: vec![source.to_owned()],
             destinations: destinations.to_vec(),
-            with_descendants,
+            mode: if with_descendants {
+                RebaseMode::Stack
+            } else {
+                RebaseMode::Only
+            },
         }
     }
 }
@@ -180,7 +207,7 @@ impl RebaseRequest {
 /// Changes affected by the rebase, including those outside the visible graph.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RebasePreview {
-    /// Descendants outside the selected run.
+    /// Dependent changes outside the selection, including the insertion point.
     pub descendants: usize,
     pub includes_working_copy: bool,
 }

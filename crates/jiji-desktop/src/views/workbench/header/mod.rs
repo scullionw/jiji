@@ -20,7 +20,7 @@ use gpui::{
     UniformListScrollHandle, Window,
 };
 use jiji_core::snapshot::{
-    ChangeDiff, GraphNode, MutationOutcome, NodeKind, RebaseRequest, RepoSnapshot,
+    ChangeDiff, GraphNode, MutationOutcome, NodeKind, RebaseMode, RebaseRequest, RepoSnapshot,
 };
 
 use super::WorkbenchView;
@@ -77,7 +77,7 @@ pub(super) struct HeaderState {
     editing_from: Option<(String, String, String)>,
     bookmark_name: Entity<TextInput>,
     rename: Entity<TextInput>,
-    rebase_alone: bool,
+    rebase_mode: RebaseMode,
     rebase_check: Option<trays::RebaseCheck>,
     /// The current row of the open destination list: the picked
     /// destination of a rebase or a move-into, and where the list's keys
@@ -125,7 +125,7 @@ impl HeaderState {
         RebaseRequest {
             sources: self.selection().to_vec(),
             destinations: destinations.to_vec(),
-            with_descendants: !self.rebase_alone,
+            mode: self.rebase_mode,
         }
     }
 
@@ -159,7 +159,7 @@ impl HeaderState {
                     .label("Bookmark name")
             }),
             rename: cx.new(|cx| TextInput::new(window, cx).label("Bookmark name")),
-            rebase_alone: false,
+            rebase_mode: RebaseMode::Stack,
             rebase_check: None,
             dest: None,
             dest_hover: None,
@@ -243,7 +243,7 @@ impl WorkbenchView {
         header.body_open = false;
         header.acting = false;
         header.error = None;
-        header.rebase_alone = false;
+        header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
         header.dest = None;
         header.dest_hover = None;
@@ -424,7 +424,7 @@ impl WorkbenchView {
         header.dest_hover = None;
         header.multi = false;
         header.parents.clear();
-        header.rebase_alone = false;
+        header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
         header.split = Rc::default();
         header.select_all_files = false;
@@ -447,7 +447,9 @@ impl WorkbenchView {
                 // its parents marked, when all of them are in the list:
                 // the rebase is then whatever the user changes in them.
                 self.header.multi = true;
-                self.header.rebase_alone = !self.header.range.is_empty();
+                if !self.header.range.is_empty() {
+                    self.header.rebase_mode = RebaseMode::Only;
+                }
                 if let Some(node) = self.header_node().filter(|node| {
                     node.parents.len() > 1 && node.parent_count as usize == node.parents.len()
                 }) {
@@ -618,8 +620,10 @@ impl WorkbenchView {
         };
         match self.header.tray {
             Tray::Rebase => {
-                let mut list = rebase_destinations(&self.snapshot, id, !self.header.rebase_alone);
-                list.retain(|n| !self.header.range.contains(&n.id));
+                let mode = self.header.rebase_mode;
+                let mut list = rebase_destinations(&self.snapshot, id, mode == RebaseMode::Stack);
+                list.retain(|n| !self.header.range.contains(&n.id)
+                    && (mode != RebaseMode::Before || n.kind != NodeKind::Immutable));
                 list
             }
             Tray::Merge => match &self.header.merge.first {
@@ -813,23 +817,31 @@ impl WorkbenchView {
         });
     }
 
-    fn submit_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dests = self.chosen_dests(cx);
-        let with_descendants = !self.header.rebase_alone;
-        let unchanged = self.header_node().is_none_or(|node| {
-            rebase_changes_nothing(
+    fn rebase_unchanged(&self, node: &GraphNode, dests: &[String]) -> bool {
+        !self.header.rebase_mode.inserts()
+            && rebase_changes_nothing(
                 &self.snapshot,
                 node,
-                &dests,
-                with_descendants,
+                dests,
+                self.header.rebase_mode == RebaseMode::Stack,
                 &self.header.range,
             )
-        });
-        if dests.is_empty() || unchanged {
+    }
+
+    fn submit_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dests = self.chosen_dests(cx);
+        if dests.is_empty()
+            || self
+                .header_node()
+                .is_none_or(|n| self.rebase_unchanged(n, &dests))
+        {
             return;
         }
         let op = self.op_id();
         let request = self.header.rebase_request(&dests);
+        if request.mode.inserts() && !self.insertion_checked(&op, &request) {
+            return;
+        }
         self.mutate_node(window, cx, move |backend, path, _| {
             backend.rebase_at_operation(path, &request, Some(&op))
         });
@@ -1004,7 +1016,7 @@ impl WorkbenchView {
         let one = |dest: Option<String>| dest.into_iter().collect::<Vec<_>>();
         match &header.tray {
             Tray::Rebase => {
-                let moving = if header.rebase_alone {
+                let moving = if header.rebase_mode != RebaseMode::Stack {
                     header.selection().to_vec()
                 } else {
                     with_descendants(&node.id)

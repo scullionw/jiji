@@ -1905,11 +1905,12 @@ impl RepoBackend for JjBackend {
         let rebase::Inputs {
             root: commit,
             selected,
-            destinations,
+            parents,
+            children,
         } = rebase::inputs(&workspace, &repo, request)?;
         let change_id = &request.sources[selected.len() - 1];
         let onto = name_list(&request.destinations);
-        let with_descendants = request.with_descendants;
+        let with_descendants = request.mode == RebaseMode::Stack;
         let count = selected.len();
         let (target, op_description) = if with_descendants {
             (
@@ -1928,8 +1929,8 @@ impl RepoBackend for JjBackend {
         let stats = pollster::block_on(move_commits(
             tx.repo_mut(),
             &MoveCommitsLocation {
-                new_parent_ids: destinations.iter().map(|d| d.id().clone()).collect(),
-                new_child_ids: vec![],
+                new_parent_ids: parents,
+                new_child_ids: children,
                 target,
             },
             &RebaseOptions::default(),
@@ -1940,7 +1941,14 @@ impl RepoBackend for JjBackend {
             // Everything was already in place; like the CLI, record nothing.
             return Ok(MutationOutcome {
                 operation_id: None,
-                summary: format!("{change_id} is already on {onto}"),
+                summary: if request.mode.inserts() {
+                    format!(
+                        "{change_id} is already {} {onto}",
+                        request.mode.preposition()
+                    )
+                } else {
+                    format!("{change_id} is already on {onto}")
+                },
                 target_change: Some(change_id.to_owned()),
             });
         }
@@ -1956,33 +1964,12 @@ impl RepoBackend for JjBackend {
             None => change_id.to_owned(),
         };
 
-        // In `Roots` scope every moved commit counts as a target, so the
-        // descendant count is whatever moved beyond the change itself. In
-        // a lone move a skipped target with rebased descendants means the
-        // change already sat on the destination and only its descendants
-        // were reparented off it — say that instead of claiming a move.
-        let summary = match with_descendants {
-            true => {
-                let descendants = stats.num_rebased_targets.saturating_sub(1);
-                if descendants == 0 {
-                    format!("Rebased {change_id} onto {onto}")
-                } else {
-                    format!(
-                        "Rebased {change_id} and {descendants} descendant{} onto {onto}",
-                        if descendants == 1 { "" } else { "s" }
-                    )
-                }
-            }
-            false if stats.num_rebased_targets == 0 => {
-                let n = stats.num_rebased_descendants;
-                format!(
-                    "Moved {n} descendant{} of {change_id} onto {onto}",
-                    if n == 1 { "" } else { "s" }
-                )
-            }
-            false if count > 1 => format!("Moved {count} changes onto {onto}"),
-            false => format!("Moved {change_id} onto {onto}"),
+        let descendants = if with_descendants {
+            stats.num_rebased_targets.saturating_sub(1)
+        } else {
+            stats.num_rebased_descendants
         };
+        let summary = request.summary(descendants as usize, stats.num_rebased_targets > 0);
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary,
@@ -11965,6 +11952,104 @@ mod tests {
     }
 
     #[test]
+    fn rebase_insertion_checks_the_other_stack_and_undo_restores_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let backend = test_backend();
+        let (ours, theirs, child) = build_conflicted_repo(path, &backend);
+        backend.undo(path).unwrap();
+        backend.edit_change(path, &child).unwrap();
+        let trunk = backend.open(path).unwrap().trunk_target.unwrap();
+        for (mode, dest) in [(RebaseMode::Before, &theirs), (RebaseMode::After, &trunk)] {
+            let before = backend.open(path).unwrap();
+            let op = &before.operations[0].id;
+            let request = RebaseRequest {
+                sources: vec![ours.clone()],
+                destinations: vec![dest.clone()],
+                mode,
+            };
+            let preview = backend.preview_rebase(path, op, &request).unwrap().unwrap();
+            assert_eq!(preview.descendants, 2);
+            assert!(preview.includes_working_copy);
+            let outcome = backend
+                .rebase_at_operation(path, &request, Some(op))
+                .unwrap();
+            assert!(outcome.summary.contains(mode.preposition()));
+            let after = backend.open(path).unwrap();
+            assert_eq!(after.operations.len(), before.operations.len() + 1);
+            let node = |id: &str| after.nodes.iter().find(|n| n.id == id).unwrap();
+            assert_eq!(node(&theirs).parents, [ours.clone()]);
+            assert!(node(&theirs).has_conflict && node(&child).has_conflict);
+            assert_eq!(node(&ours).parents, [trunk.clone()]);
+            backend.undo(path).unwrap();
+            assert_eq!(backend.open(path).unwrap().nodes, before.nodes);
+        }
+        let before = backend.open(path).unwrap();
+        let request = RebaseRequest {
+            sources: vec![ours],
+            destinations: vec![trunk],
+            mode: RebaseMode::Before,
+        };
+        assert!(matches!(
+            backend.rebase_at_operation(path, &request, None),
+            Err(BackendError::ImmutableChange(_))
+        ));
+        assert_eq!(backend.open(path).unwrap().operations, before.operations);
+    }
+
+    #[test]
+    fn insert_after_includes_siblings_outside_the_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        build_test_repo(path);
+        let backend = test_backend();
+        let initial = backend.open(path).unwrap();
+        backend
+            .describe(path, &initial.working_copy, "keep this child")
+            .unwrap();
+        let trunk = initial.trunk_target.unwrap();
+        let other = backend
+            .new_change(path, &trunk)
+            .unwrap()
+            .target_change
+            .unwrap();
+        let before = backend.open(path).unwrap();
+        let side = node_by_description(&before, "wip: side experiment")
+            .id
+            .clone();
+        let feature = node_by_description(&before, "feat: first change")
+            .id
+            .clone();
+        let filtered = backend
+            .open_with(
+                path,
+                &SnapshotView::Custom {
+                    revset: format!("{side} | {trunk}"),
+                },
+            )
+            .unwrap();
+        assert!(!filtered.nodes.iter().any(|n| n.id == feature));
+        let request = RebaseRequest {
+            sources: vec![side.clone()],
+            destinations: vec![trunk],
+            mode: RebaseMode::After,
+        };
+        let op = &filtered.operations[0].id;
+        let preview = backend.preview_rebase(path, op, &request).unwrap().unwrap();
+        assert_eq!(preview.descendants, 3);
+        backend
+            .rebase_at_operation(path, &request, Some(op))
+            .unwrap();
+        let after = backend.open(path).unwrap();
+        for id in [feature, other] {
+            assert_eq!(
+                after.nodes.iter().find(|n| n.id == id).unwrap().parents,
+                [side.clone()]
+            );
+        }
+    }
+
+    #[test]
     fn rebase_range_keeps_its_order_and_leaves_unselected_children_on_the_old_base() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
@@ -11990,7 +12075,7 @@ mod tests {
         let mut plan = RebaseRequest {
             sources: vec![upper.clone(), lower.clone()],
             destinations: vec![upper.clone()],
-            with_descendants: false,
+            mode: RebaseMode::Only,
         };
         assert!(backend.rebase_at_operation(path, &plan, Some(op)).is_err());
         plan.destinations = vec![dest.clone()];

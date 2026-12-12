@@ -489,7 +489,13 @@ pub fn mutation_outcome(
             };
             Ok(recorded(format!("Moved {moved} from {id} into {destination}"), id))
         }
-        MockMutation::Rebase(RebaseRequest { sources, destinations, with_descendants }) => {
+        MockMutation::Rebase(request) => {
+            let RebaseRequest {
+                sources,
+                destinations,
+                mode,
+            } = request;
+            let with_descendants = *mode == RebaseMode::Stack;
             let Some(id) = sources.last() else {
                 return refused("No changes selected.".into());
             };
@@ -519,41 +525,35 @@ pub fn mutation_outcome(
                         "cannot rebase {id} onto itself"
                     )));
                 }
-                if *with_descendants && is_mock_ancestor(snapshot, id, destination) {
+                if with_descendants && is_mock_ancestor(snapshot, id, destination) {
                     return Err(BackendError::MutationFailed(format!(
                         "cannot rebase {id} onto its own descendant {destination}"
                     )));
                 }
             }
-            let onto = crate::jj::name_list(destinations);
-            let already_in_place = node.parents == *destinations;
+            if mode.inserts() {
+                let [anchor] = destinations.as_slice() else {
+                    return refused("Pick one change to insert next to.".into());
+                };
+                if *mode == RebaseMode::Before {
+                    require_mutable(find(anchor)?)?;
+                } else {
+                    for child in snapshot.nodes.iter().filter(|n| n.parents.contains(anchor)) {
+                        require_mutable(child)?;
+                    }
+                }
+            }
+            let already_in_place = !mode.inserts() && node.parents == *destinations;
             let descendants = mock_descendant_count(snapshot, id).saturating_sub(sources.len() - 1);
-            if already_in_place && (*with_descendants || descendants == 0) {
+            if already_in_place && (with_descendants || descendants == 0) {
+                let onto = crate::jj::name_list(destinations);
                 return Ok(MutationOutcome {
                     operation_id: None,
                     summary: format!("{id} is already on {onto}"),
                     target_change: Some(id.clone()),
                 });
             }
-            let summary = if *with_descendants {
-                if descendants == 0 {
-                    format!("Rebased {id} onto {onto}")
-                } else {
-                    format!(
-                        "Rebased {id} and {descendants} descendant{} onto {onto}",
-                        if descendants == 1 { "" } else { "s" }
-                    )
-                }
-            } else if sources.len() > 1 {
-                format!("Moved {} changes onto {onto}", sources.len())
-            } else if already_in_place {
-                format!(
-                    "Moved {descendants} descendant{} of {id} onto {onto}",
-                    if descendants == 1 { "" } else { "s" }
-                )
-            } else {
-                format!("Moved {id} onto {onto}")
-            };
+            let summary = request.summary(descendants, !already_in_place);
             Ok(recorded(summary, id))
         }
         MockMutation::CreateBookmark { name, target } => {
@@ -1426,8 +1426,9 @@ pub fn apply_mutation(
         MockMutation::Rebase(RebaseRequest {
             sources,
             destinations,
-            with_descendants,
+            mode,
         }) => {
+            let with_descendants = *mode == RebaseMode::Stack;
             let Some(id) = sources.last() else { return };
             // A rebase rewrites commits in place at change granularity:
             // bookmarks and the working copy follow the same change ids, so
@@ -1447,15 +1448,34 @@ pub fn apply_mutation(
                     }
                 }
             }
+            let mut parents = destinations.clone();
+            let head = &sources[..1];
+            if *mode == RebaseMode::Before {
+                let Some(anchor) = snapshot.nodes.iter_mut().find(|n| n.id == destinations[0]) else { return };
+                parents = std::mem::replace(&mut anchor.parents, head.to_vec());
+                anchor.parent_count = 1;
+            } else if *mode == RebaseMode::After {
+                for node in snapshot
+                    .nodes
+                    .iter_mut()
+                    .filter(|n| !sources.contains(&n.id))
+                {
+                    replace_parent(node, &destinations[0], head);
+                }
+            }
             let commit = {
                 let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else {
                     return;
                 };
-                node.parents = destinations.clone();
-                node.parent_count = destinations.len() as u32;
+                node.parent_count = parents.len() as u32;
+                node.parents = parents;
                 node.commit_id.clone()
             };
-            let suffix = if *with_descendants { " and descendants" } else { "" };
+            let suffix = if with_descendants {
+                " and descendants"
+            } else {
+                ""
+            };
             push_op(
                 snapshot,
                 index,
@@ -2183,12 +2203,16 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
         }
         MockMutation::Rebase(RebaseRequest {
             sources,
-            with_descendants,
+            mode,
             ..
         }) => format!(
             "rebase commit {}{}",
             sources.last().map_or_else(String::new, |id| commit_of(id)),
-            if *with_descendants { " and descendants" } else { "" }
+            if *mode == RebaseMode::Stack {
+                " and descendants"
+            } else {
+                ""
+            }
         ),
         MockMutation::CreateBookmark { name, target } => {
             format!("create bookmark {name} pointing to commit {}", commit_of(target))
