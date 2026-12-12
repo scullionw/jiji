@@ -2439,7 +2439,7 @@ impl RepoBackend for JjBackend {
         // CLI parity: every commit that would land on the remote — the
         // range from the remote's current positions up to the pushed
         // targets — must be presentable before anything runs.
-        check_commits_ready_to_push(repo.as_ref(), remote_ref_name, &updates)?;
+        check_commits_ready_to_push(&workspace, repo.as_ref(), remote_ref_name, &updates)?;
 
         let op_description = match &updates[..] {
             [(name, _)] => format!("push bookmark {name} to git remote {remote_name}"),
@@ -5163,8 +5163,8 @@ fn remote_fetch_expression(
 /// no conflicts, immutable commits included. Only commits the remote has
 /// already, under one of its bookmarks or tags as last fetched, are skipped.
 /// Wordings match the CLI's "Won't push commit … since it …".
-/// (`git.private-commits` defaults to `none()` and is not modeled.)
 fn check_commits_ready_to_push(
+    workspace: &Workspace,
     repo: &dyn Repo,
     remote: &RemoteName,
     updates: &[(&str, MergeDiff<Option<CommitId>>)],
@@ -5186,6 +5186,23 @@ fn check_commits_ready_to_push(
     let expr = RevsetExpression::commits(old_heads)
         .union(&RevsetExpression::root())
         .range(&RevsetExpression::commits(new_heads));
+    // A public tip can still expose a private ancestor. Check the full
+    // outgoing range before sending any of the requested bookmarks.
+    const PRIVATE: &str = "git.private-commits";
+    match workspace.settings().get_string(PRIVATE) {
+        Ok(text) => {
+            let private = resolve_revset_text(workspace, repo, &text)
+                .map_err(|err| BackendError::ConfigInvalid(format!("{PRIVATE}: {err}")))?;
+            if let Some(id) = collect_revset(expr.intersection(&private), repo, 1)?.first() {
+                return Err(BackendError::MutationFailed(format!(
+                    "Won't push commit {} since it is private ({PRIVATE})",
+                    &id.hex()[..12]
+                )));
+            }
+        }
+        Err(ConfigGetError::NotFound { .. }) => {}
+        Err(err) => return Err(BackendError::ConfigInvalid(format!("{PRIVATE}: {err}"))),
+    }
     let revset = expr.evaluate(repo).map_err(snapshot_err)?;
     for commit_id in revset.iter_blocking() {
         let commit_id = commit_id.map_err(snapshot_err)?;
@@ -14011,6 +14028,34 @@ mod tests {
         );
         assert!(bare_branch(bare.path(), "stacked").is_none());
         assert!(!snapshot.bookmarks.iter().any(|b| b.name == "stacked"));
+    }
+
+    #[test]
+    fn push_checks_private_ancestors_before_sending_any_bookmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let backend = test_backend();
+        let root = dir.path();
+        build_colocated_repo(root, &backend);
+        add_bare_origin(root, bare.path());
+        let tip = backend.open(root).unwrap().working_copy;
+        backend.describe(root, &tip, "public").unwrap();
+        backend.create_bookmark(root, "topic", &tip).unwrap();
+        let push = || backend.push_bookmarks(root, &["topic".into()], None);
+        for config in ["git.private-commits = 'unknown_function()'", "git.private-commits = true"] {
+            write_repo_config(root, config);
+            assert!(matches!(push(), Err(BackendError::ConfigInvalid(_))));
+        }
+        write_repo_config(root, "git.private-commits = 'secret()'\n[revset-aliases]\n'secret()' = 'main'");
+        let err = push().unwrap_err();
+        assert!(err.to_string().contains("it is private"), "{err}");
+        assert!(bare_branch(bare.path(), "topic").is_none());
+        // Once the ancestor is on this remote it is no longer outgoing.
+        write_repo_config(root, "");
+        backend.push_bookmarks(root, &["main".into()], None).unwrap();
+        write_repo_config(root, "git.private-commits = 'main'");
+        push().unwrap();
+        assert!(bare_branch(bare.path(), "topic").is_some());
     }
 
     #[test]
