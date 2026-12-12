@@ -66,19 +66,19 @@ impl PublishView {
         self.taking_over = true;
         self.takeover.error = None;
         cx.notify();
-        let confirmed = plan.clone();
+        let follow = (!plan.giving_back).then(|| plan.branch.clone());
         let ran = self
             .app
             .read(cx)
-            .bg(cx, move |host| host.take_over(&repo, &confirmed));
+            .bg(cx, move |host| host.take_over(&repo, &plan));
         cx.spawn(async move |this, cx| {
             let result = ran.await;
             let _ = this.update(cx, |this, cx| {
                 this.taking_over = false;
                 match result {
                     Ok(outcome) => {
-                        if !outcome.failed && !plan.giving_back {
-                            this.follow = Some(plan.branch.clone());
+                        if !outcome.failed {
+                            this.follow = follow;
                         }
                         this.takeover.outcome = Some(outcome);
                         // The stacks are read again for what GitHub has.

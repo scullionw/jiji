@@ -538,7 +538,11 @@ impl Host {
     /// Plan taking over the pull request `number`. Read-only: GitHub is
     /// asked for that pull request as it is now, so that one that has
     /// closed, merged or come from a fork is told as that.
-    pub fn take_over_plan(&self, repo_path: &str, number: u64) -> HostResult<TakeOverPlan> {
+    pub fn take_over_plan(
+        &self,
+        repo_path: &str,
+        number: u64,
+    ) -> HostResult<Preview<TakeOverPlan>> {
         let snapshot = self.workflow_snapshot(repo_path)?;
         let (repo, client) = self.forge_client(repo_path)?;
         let pr = client.pr(&repo, number)?;
@@ -548,7 +552,8 @@ impl Host {
             Some(_) => client.open_prs(&repo)?.report.prs,
             None => Vec::new(),
         };
-        Ok(plan_take_over(&snapshot, &repo, &pr, &open))
+        let plan = plan_take_over(&snapshot, &repo, &pr, &open);
+        Ok(Preview::new(&snapshot, Some(repo), plan))
     }
 
     /// Plan giving back the pull request `number`, which was taken over.
@@ -559,34 +564,37 @@ impl Host {
         repo_path: &str,
         number: u64,
         pr: Option<&PrSummary>,
-    ) -> HostResult<TakeOverPlan> {
+    ) -> HostResult<Preview<TakeOverPlan>> {
         let snapshot = self.workflow_snapshot(repo_path)?;
-        plan_give_back(
+        let plan = plan_give_back(
             &snapshot,
             pr.map(std::slice::from_ref).unwrap_or_default(),
             &TakeOverTarget::Number(number),
-        )
-        .map_err(Into::into)
+        )?;
+        Ok(Preview::new(&snapshot, self.detected_repo(repo_path), plan))
     }
 
     /// Run a take-over or a give-back the user confirmed. The plan is
     /// made again first, and refused when it is no longer the one the
     /// user saw.
-    pub fn take_over(&self, repo_path: &str, plan: &TakeOverPlan) -> HostResult<TakeOverOutcome> {
+    pub fn take_over(
+        &self,
+        repo_path: &str,
+        plan: &Preview<TakeOverPlan>,
+    ) -> HostResult<TakeOverOutcome> {
+        let verb = if plan.giving_back {
+            "give it back"
+        } else {
+            "take it over"
+        };
+        plan.refresh(self, repo_path, verb)?;
         let fresh = if plan.giving_back {
             self.give_back_plan(repo_path, plan.number, None)?
         } else {
             self.take_over_plan(repo_path, plan.number)?
         };
         if fresh.actions != plan.actions || !fresh.blockers.is_empty() {
-            return Err(plan_stale(
-                "The pull request or its branch",
-                if plan.giving_back {
-                    "give it back"
-                } else {
-                    "take it over"
-                },
-            ));
+            return Err(plan_stale("The pull request or its branch", verb));
         }
         let vcs = self.vcs(repo_path);
         execute_take_over(&fresh, &vcs).map_err(Into::into)

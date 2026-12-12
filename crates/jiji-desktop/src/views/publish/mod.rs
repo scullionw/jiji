@@ -141,7 +141,7 @@ pub struct PublishView {
     /// the plan for it once it is in. The plan is shown in the action
     /// column and runs only when confirmed there.
     takeover_for: Option<u64>,
-    takeover: Card<TakeOverPlan, TakeOverOutcome>,
+    takeover: Card<Preview<TakeOverPlan>, TakeOverOutcome>,
     taking_over: bool,
     /// The stack to show once the stacks have been read again: the one a
     /// take-over just put their pull request in.
@@ -2701,6 +2701,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
+    fn expect_stale_takeover(bench: &Bench, what: &str, cx: &mut TestAppContext) {
+        bench
+            .publish
+            .update(cx, |view, cx| view.confirm_take_over(cx));
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view, _| {
+            assert_eq!(
+                view.takeover.error,
+                Some(format!("{what} changed since this plan was made; review the updated plan and take it over again"))
+            );
+            assert!(view.takeover.outcome.is_none());
+            assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn take_over_checks_local_edits_even_when_the_actions_match(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        alice_on_top(&fixture);
+        let bench = bench("publish-take-over-edited", &fixture, true, cx);
+        bench
+            .publish
+            .update(cx, |view, cx| view.ask_take_over(52, cx));
+        cx.run_until_parked();
+        bench.model.read_with(cx, |model, _| {
+            let repo = model.snapshot().unwrap();
+            model
+                .host
+                .backend()
+                .describe(
+                    Path::new(&repo.repo_path),
+                    &repo.working_copy,
+                    "Outside edit",
+                )
+                .unwrap();
+        });
+        expect_stale_takeover(&bench, "The repository", cx);
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
     /// What is confirmed is the plan that was read. When the pull request
     /// has changed on GitHub since (here its author closed it), nothing
     /// runs, and the card says that the plan is no longer the one shown.
@@ -2721,21 +2761,7 @@ mod tests {
                 .is_some_and(|plan| plan.blockers.is_empty()));
         });
         fixture.pull(52, |pull| pull.summary.state = PrState::Closed);
-        bench
-            .publish
-            .update(cx, |view, cx| view.confirm_take_over(cx));
-        cx.run_until_parked();
-        bench.publish.read_with(cx, |view, _| {
-            assert_eq!(
-                view.takeover.error.as_deref(),
-                Some(
-                    "The pull request or its branch changed since this plan was made; review \
-                     the updated plan and take it over again"
-                )
-            );
-            assert!(view.takeover.outcome.is_none());
-            assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
-        });
+        expect_stale_takeover(&bench, "The pull request or its branch", cx);
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
@@ -2763,21 +2789,7 @@ mod tests {
             )));
         });
         fixture.pull(52, |pull| pull.summary.head_commit = "0badc0de".into());
-        bench
-            .publish
-            .update(cx, |view, cx| view.confirm_take_over(cx));
-        cx.run_until_parked();
-        bench.publish.read_with(cx, |view, _| {
-            assert_eq!(
-                view.takeover.error.as_deref(),
-                Some(
-                    "The pull request or its branch changed since this plan was made; review \
-                     the updated plan and take it over again"
-                )
-            );
-            assert!(view.takeover.outcome.is_none());
-            assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
-        });
+        expect_stale_takeover(&bench, "The pull request or its branch", cx);
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
