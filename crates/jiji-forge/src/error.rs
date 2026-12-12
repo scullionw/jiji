@@ -15,8 +15,8 @@ pub enum ForgeError {
     /// token's code, so whatever reads codes is unchanged.
     #[error("GitHub refused the request: {0}")]
     Forbidden(String),
-    #[error("GitHub rate limit exceeded: {0}")]
-    RateLimited(String),
+    #[error("GitHub rate limit exceeded: try again in {0}s")]
+    RateLimited(u64),
     #[error("Not found on GitHub: {0}")]
     NotFound(String),
     #[error("GitHub request failed: {0}")]

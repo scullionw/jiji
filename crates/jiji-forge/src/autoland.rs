@@ -100,13 +100,15 @@ impl StopSignal {
         self.state.lock().expect("stop signal lock poisoned").stopped
     }
 
-    /// Sleep up to `duration`, waking early on `stop()` or `nudge()` (the
-    /// pending nudge is consumed). Answers whether the job was stopped.
-    fn wait(&self, duration: Duration) -> bool {
+    /// A stop always wakes the job. Focus nudges can shorten a normal
+    /// poll interval but must wait out GitHub's cooldown.
+    fn wait(&self, duration: Duration, allow_nudge: bool) -> bool {
         let state = self.state.lock().expect("stop signal lock poisoned");
         let (mut state, _) = self
             .bell
-            .wait_timeout_while(state, duration, |state| !state.stopped && !state.nudged)
+            .wait_timeout_while(state, duration, |state| {
+                !(state.stopped || allow_nudge && state.nudged)
+            })
             .expect("stop signal lock poisoned");
         state.nudged = false;
         state.stopped
@@ -282,6 +284,7 @@ impl AutoLandState {
 enum Step {
     /// Publish this phase and sleep before the next poll.
     Wait(AutoLandPhase),
+    Cooldown(u64),
     /// The job is over.
     End(AutoLandPhase),
 }
@@ -348,11 +351,15 @@ pub fn run_autoland(
             Step::Wait(phase) => {
                 state.phase = phase;
                 publish(&state);
-                if stop.wait(config.poll_interval) {
-                    state.phase = AutoLandPhase::Stopped;
-                    publish(&state);
-                    return state;
-                }
+                stop.wait(config.poll_interval, true);
+            }
+            Step::Cooldown(seconds) => {
+                state.phase = AutoLandPhase::Waiting {
+                    attention: false,
+                    reasons: vec![ForgeError::RateLimited(seconds).to_string()],
+                };
+                publish(&state);
+                stop.wait(Duration::from_secs(seconds), false);
             }
         }
     }
@@ -393,11 +400,16 @@ fn poll_once(
         }
     }
 
+    let retry = |err: ForgeError, errors: &mut u32| match err {
+        ForgeError::RateLimited(seconds) => Step::Cooldown(seconds),
+        _ => transient(config, errors, err.to_string()),
+    };
+
     // Open-PR state first: it advances test scripts and is the one fact
     // every plan needs fresh (the per-PR queries ride on it).
     let pr_state = match prs.open_prs() {
         Ok(prs) => prs,
-        Err(err) => return transient(config, consecutive_errors, err.to_string()),
+        Err(err) => return retry(err, consecutive_errors),
     };
     let snapshot = match vcs.snapshot() {
         Ok(snapshot) => snapshot,
@@ -441,7 +453,7 @@ fn poll_once(
     ) {
         Ok(plan) => plan,
         Err(ForgeError::Plan(message)) => return Step::End(AutoLandPhase::Failed { message }),
-        Err(err) => return transient(config, consecutive_errors, err.to_string()),
+        Err(err) => return retry(err, consecutive_errors),
     };
     // A branch that moved on GitHub since the last fetch (a bot's commit,
     // an "update branch") stops a person's Land so they can look first.
@@ -523,7 +535,7 @@ fn poll_once(
                 (plan, snapshot)
             }
             Err(ForgeError::Plan(message)) => return Step::End(AutoLandPhase::Failed { message }),
-            Err(err) => return transient(config, consecutive_errors, err.to_string()),
+            Err(err) => return retry(err, consecutive_errors),
         }
     } else {
         (plan, snapshot)
@@ -592,7 +604,7 @@ fn poll_once(
                 Ok(land) => {
                     land.state == PrState::Merged && land.merged_into() == plan.base_branch
                 }
-                Err(err) => return transient(config, consecutive_errors, err.to_string()),
+                Err(err) => return retry(err, consecutive_errors),
             },
             None => false,
         };
@@ -646,7 +658,7 @@ fn poll_once(
     }
     let mut outcome = match execute_land(&plan, vcs, forge) {
         Ok(outcome) => outcome,
-        Err(err) => return transient(config, consecutive_errors, err.to_string()),
+        Err(err) => return retry(err, consecutive_errors),
     };
     // The fetch that came before the plan is part of what this round did,
     // and it is how commits nobody here pushed came to land: say so first.
@@ -906,6 +918,7 @@ mod tests {
         world: RefCell<World>,
         script: RefCell<Script>,
         poll: Cell<usize>,
+        cooldowns: Cell<usize>,
         calls: RefCell<Vec<String>>,
     }
 
@@ -915,6 +928,7 @@ mod tests {
                 world: RefCell::new(world),
                 script: RefCell::new(HashMap::new()),
                 poll: Cell::new(0),
+                cooldowns: Cell::new(0),
                 calls: RefCell::new(vec![]),
             }
         }
@@ -929,6 +943,9 @@ mod tests {
             // The engine asks once per poll, first — the script advances here.
             let index = self.poll.get();
             self.poll.set(index + 1);
+            if index < self.cooldowns.get() {
+                return Err(ForgeError::RateLimited(0));
+            }
             if let Some(mutation) = self.script.borrow().get(&index) {
                 mutation(&mut self.world.borrow_mut());
             }
@@ -1207,7 +1224,7 @@ mod tests {
             waker.nudge();
         });
         let started = std::time::Instant::now();
-        let stopped = signal.wait(Duration::from_secs(30));
+        let stopped = signal.wait(Duration::from_secs(30), true);
         handle.join().unwrap();
         assert!(!stopped, "a nudge must not read as a stop");
         assert!(!signal.is_stopped());
@@ -1224,11 +1241,11 @@ mod tests {
         // the round's following sleep instant instead of vanishing.
         signal.nudge();
         let started = std::time::Instant::now();
-        assert!(!signal.wait(Duration::from_secs(30)));
+        assert!(!signal.wait(Duration::from_secs(30), true));
         assert!(started.elapsed() < Duration::from_secs(10));
         // Consumed: the next wait sleeps its full duration again.
         let started = std::time::Instant::now();
-        assert!(!signal.wait(Duration::from_millis(40)));
+        assert!(!signal.wait(Duration::from_millis(40), true));
         assert!(started.elapsed() >= Duration::from_millis(40));
     }
 
@@ -1237,7 +1254,7 @@ mod tests {
         let signal = StopSignal::new();
         signal.nudge();
         signal.stop();
-        assert!(signal.wait(Duration::from_secs(30)));
+        assert!(signal.wait(Duration::from_secs(30), true));
         assert!(signal.is_stopped());
     }
 
@@ -1832,6 +1849,20 @@ mod tests {
                 .any(|r| r.contains("Jiji merges a GitHub stack itself")),
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn cooldowns_wait_out_nudges_without_spending_the_error_budget() {
+        let sim = ready_stack();
+        sim.cooldowns.set(12);
+        let signal = StopSignal::new();
+        signal.nudge();
+        let start = std::time::Instant::now();
+        let wait = Duration::from_millis(20);
+        assert!(!signal.wait(wait, false));
+        assert!(start.elapsed() >= wait);
+        let (end, _) = run(&sim, "auth", &test_config(), &signal);
+        assert_eq!(end.phase, AutoLandPhase::Done);
     }
 
     #[test]

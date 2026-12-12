@@ -831,7 +831,7 @@ impl GitHubClient {
         };
         let left = reset.load(Ordering::Relaxed).saturating_sub(now());
         if left > 0 {
-            return Err(retry_in(left));
+            return Err(ForgeError::RateLimited(left));
         }
         let network = |e: reqwest::Error| ForgeError::Network(e.to_string());
         let mut response = request.send().map_err(network)?;
@@ -862,10 +862,12 @@ impl GitHubClient {
         // The last successful response may also exhaust the primary budget.
         let number = |key: &str| headers.get(key)?.to_str().ok()?.parse::<u64>().ok();
         let exhausted = number("x-ratelimit-remaining") == Some(0);
+        // Bound malformed server hints to one primary rate-limit window.
+        let limit = now.saturating_add(3601);
         let retry = number("retry-after");
         if exhausted {
             if let Some(until) = number("x-ratelimit-reset") {
-                reset.fetch_max(until, Ordering::Relaxed);
+                reset.fetch_max(until.min(limit), Ordering::Relaxed);
             }
         }
         if matches!(answer, Err(ForgeError::RateLimited(_)))
@@ -874,11 +876,13 @@ impl GitHubClient {
             // Secondary limits can cover both APIs. Without a hint GitHub
             // asks clients to wait at least a minute.
             if retry.is_some() || reset.load(Ordering::Relaxed) <= now {
-                let until = now.saturating_add(retry.unwrap_or(60).saturating_add(1));
+                let until = now.saturating_add(retry.unwrap_or(60).min(3600) + 1);
                 self.rest_reset.fetch_max(until, Ordering::Relaxed);
                 self.graphql_reset.fetch_max(until, Ordering::Relaxed);
             }
-            return Err(retry_in(reset.load(Ordering::Relaxed) - now));
+            return Err(ForgeError::RateLimited(
+                reset.load(Ordering::Relaxed).saturating_sub(now),
+            ));
         }
         answer
     }
@@ -938,10 +942,6 @@ fn incomplete_runs() -> ForgeError {
     ForgeError::Api("The list of workflow runs is incomplete. Check the runs on GitHub.".into())
 }
 
-fn retry_in(seconds: u64) -> ForgeError {
-    ForgeError::RateLimited(format!("try again in {seconds}s"))
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Api {
     Rest,
@@ -981,10 +981,8 @@ fn classify_http_failure(status: StatusCode, body: &str) -> ForgeError {
     let message = api_message(body);
     match status.as_u16() {
         401 => ForgeError::AuthFailed(message),
-        429 => ForgeError::RateLimited(message),
-        403 if message.to_lowercase().contains("rate limit") => {
-            ForgeError::RateLimited(message)
-        }
+        429 => ForgeError::RateLimited(60),
+        403 if message.to_lowercase().contains("rate limit") => ForgeError::RateLimited(60),
         // GitHub answers 403 for a merge through the endpoint that cannot
         // merge stacked pull requests. That is not about the token.
         403 if message.contains("not supported") => ForgeError::Api(message),
@@ -1041,7 +1039,7 @@ fn graphql_failure(body: &Value) -> Option<ForgeError> {
         .any(|e| e["type"].as_str() == Some("RATE_LIMITED"))
         || joined.to_lowercase().contains("rate limit")
     {
-        Some(ForgeError::RateLimited(joined))
+        Some(ForgeError::RateLimited(60))
     } else if errors
         .iter()
         .any(|e| e["extensions"]["code"].as_str() == Some("undefinedField"))
@@ -1228,6 +1226,17 @@ mod tests {
         assert!(read(Api::Merge, StatusCode::TOO_MANY_REQUESTS, &headers, "").is_err());
         assert!(reset(Api::Graphql) >= 190);
         assert_eq!(reset(Api::Rest), reset(Api::Graphql));
+        let huge = HeaderValue::from_static("18446744073709551615");
+        headers.insert("retry-after", huge.clone());
+        assert!(matches!(
+            read(Api::Rest, StatusCode::TOO_MANY_REQUESTS, &headers, ""),
+            Err(ForgeError::RateLimited(3601))
+        ));
+        headers.clear();
+        headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        headers.insert("x-ratelimit-reset", huge);
+        read(Api::Rest, StatusCode::NO_CONTENT, &headers, "").unwrap();
+        assert_eq!(reset(Api::Rest), 3701);
         // A cooled-down client rejects writes locally, before even building the URL.
         client.rest_reset.store(u64::MAX, Ordering::Relaxed);
         assert!(matches!(
