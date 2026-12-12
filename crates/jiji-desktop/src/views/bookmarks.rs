@@ -367,7 +367,6 @@ impl BookmarksView {
         let t = theme(cx);
         let key = bookmark_key(bookmark);
         let group = SharedString::from(format!("bm-{key}"));
-        let can_jump = snapshot.nodes.iter().any(|node| node.id == bookmark.target);
         let has_remotes = !snapshot.git_remotes.is_empty();
         let (glyph, tone, sync_text) = sync_glyph(bookmark.sync);
 
@@ -397,9 +396,7 @@ impl BookmarksView {
                     .font_family(t.mono.clone())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(t.text1)
-                    .when(can_jump, |el| {
-                        el.group_hover(group.clone(), |style| style.text_color(t.accent_strong))
-                    })
+                    .group_hover(group.clone(), |style| style.text_color(t.accent_strong))
                     .child(truncated(bookmark.name.clone())),
             );
         if bookmark.is_trunk {
@@ -421,7 +418,7 @@ impl BookmarksView {
                     .tooltip(tooltip("Already ancestry of trunk — deleting is cleanup")),
             );
         }
-        let mut ident = h_flex()
+        let ident = h_flex()
             .id(SharedString::from(format!("ident-{key}")))
             .flex_1()
             .min_w_0()
@@ -484,24 +481,16 @@ impl BookmarksView {
                 bookmark.target_description.as_str()
             }
         );
-        if can_jump {
-            let app = self.app.clone();
-            let id = bookmark.target.clone();
-            ident = ident
-                .role(Role::Button)
-                .aria_label(spoken)
-                .aria_description("Show in the workbench")
-                .tabbable(cx)
-                .cursor_pointer()
-                .tooltip(tooltip("Show in the workbench"))
-                .on_click(move |_, _, cx| {
-                    app.update(cx, |model, cx| model.jump_to_change(&id, cx))
-                });
-        } else {
-            ident = ident.role(Role::Label).aria_value(spoken).tooltip(tooltip(
-                "Not drawn in the current view — switch the workbench view to see it",
-            ));
-        }
+        let app = self.app.clone();
+        let id = bookmark.target.clone();
+        let ident = ident
+            .role(Role::Button)
+            .aria_label(spoken)
+            .aria_description("Show in the workbench")
+            .tabbable(cx)
+            .cursor_pointer()
+            .tooltip(tooltip("Show in the workbench"))
+            .on_click(move |_, _, cx| app.update(cx, |model, cx| model.reveal_change(id.clone(), cx)));
 
         let focus_row = FocusRow::new(SharedString::from(format!("bm-row-{key}")), window, cx);
         let mut row = h_flex()
@@ -819,8 +808,7 @@ impl Render for BookmarksView {
             column = column.child(self.render_group(
                 remote,
                 Some(format!(
-                    "Branches on {remote} with no local bookmark — fetched, not tracked. Track \
-                     one to work with it; jump via the Team view."
+                    "Branches on {remote} with no local bookmark. Click one to see its changes."
                 )),
                 bookmarks,
                 &snapshot,

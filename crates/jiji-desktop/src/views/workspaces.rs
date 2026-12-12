@@ -325,23 +325,25 @@ impl WorkspacesView {
     ) -> AnyElement {
         let t = theme(cx);
         let cell = div().flex_1().min_w_0();
-        let id = workspace.working_copy_node.as_deref();
-        let Some(node) = id.and_then(|id| find_node(snapshot, id)) else {
+        let Some(id) = workspace.working_copy_node.as_deref() else {
             return cell
                 .text_color(t.text3)
                 .child("Not in this view")
                 .into_any_element();
         };
-        let short = short_id(&node.id, 8);
+        let short = short_id(id, 8);
         let (head, rest) = short.split_at(2.min(short.len()));
-        let ink = line_of(snapshot, &node.id, &t).unwrap_or(t.text2);
+        let ink = line_of(snapshot, id, &t).unwrap_or(t.text2);
         let head = div()
             .font_weight(FontWeight::BOLD)
             .text_color(ink)
             .child(head.to_owned());
         let ids = h_flex().font_family(t.mono.clone()).text_size(px(TEXT_XS));
-        let title = summary_of(&node.description).to_owned();
-        let (app, target) = (self.app.clone(), node.id.clone());
+        let title = find_node(snapshot, id)
+            .map(|node| summary_of(&node.description))
+            .unwrap_or("Show in workbench")
+            .to_owned();
+        let (app, target) = (self.app.clone(), id.to_owned());
         h_flex()
             .id(SharedString::from(format!(
                 "workspace-change-{}",
@@ -360,8 +362,8 @@ impl WorkspacesView {
             .tabbable(cx)
             .cursor_pointer()
             .tooltip(tooltip("Show in the workbench"))
-            .on_click(move |_, _, cx| app.update(cx, |model, cx| model.jump_to_change(&target, cx)))
-            .children(mark_for(snapshot, &node.id, &t).map(|(kind, hue)| node_mark(kind, hue, 9.)))
+            .on_click(move |_, _, cx| app.update(cx, |model, cx| model.reveal_change(target.clone(), cx)))
+            .children(mark_for(snapshot, id, &t).map(|(kind, hue)| node_mark(kind, hue, 9.)))
             .child(ids.text_color(t.text3).child(head).child(rest.to_owned()))
             .child(match title.is_empty() {
                 true => cell

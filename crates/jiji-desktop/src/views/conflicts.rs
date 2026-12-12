@@ -127,19 +127,13 @@ impl ConflictsView {
         cx.notify();
     }
 
-    /// The head line: what happened, and — when the change is drawn — the
-    /// jump into the workbench.
+    /// A conflict can belong to a change outside the current view.
     fn render_head(
         &self,
         item: &ConflictItem,
-        snapshot: &RepoSnapshot,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
-        let node = item
-            .node_id
-            .as_deref()
-            .and_then(|id| find_node(snapshot, id));
         let group = SharedString::from(format!("conflict-head-{}", item.id));
         let (glyph, color) = match item.kind {
             ConflictKind::File => ("×", t.danger),
@@ -177,17 +171,17 @@ impl ConflictsView {
                         .child(glyph)
                 }
             });
-        if let (Some(node), false) = (node, item.kind == ConflictKind::Bookmark) {
+        if let Some(id) = &item.node_id {
             summary = summary.group_hover(group.clone(), |style| style.text_color(t.accent_strong));
-            let (app, id) = (self.app.clone(), node.id.clone());
+            let (app, target) = (self.app.clone(), id.clone());
             head = head
                 .role(Role::Button)
-                .aria_label(format!("{}, {}", item.summary, node.id))
+                .aria_label(format!("{}, {id}", item.summary))
                 .aria_description("Open in the workbench")
                 .tabbable(cx)
                 .cursor_pointer()
-                .tooltip(tooltip(format!("Open {} in the workbench", node.id)))
-                .on_click(move |_, _, cx| app.update(cx, |model, cx| model.jump_to_change(&id, cx)))
+                .tooltip(tooltip(format!("Open {id} in the workbench")))
+                .on_click(move |_, _, cx| app.update(cx, |model, cx| model.reveal_change(target.clone(), cx)))
                 .child(summary)
                 .child(
                     h_flex()
@@ -197,7 +191,7 @@ impl ConflictsView {
                         .text_size(px(TEXT_XS))
                         .text_color(t.text3)
                         .group_hover(group, |style| style.text_color(t.accent_strong))
-                        .child(node.id.clone())
+                        .child(id.clone())
                         .child(icon(IconName::ChevronRight, 11., t.text3)),
                 );
         } else {
@@ -223,7 +217,7 @@ impl ConflictsView {
             .px(px(PAGE_PAD))
             .border_b_1()
             .border_color(t.border2)
-            .child(self.render_head(item, snapshot, cx));
+            .child(self.render_head(item, cx));
         match item.kind {
             ConflictKind::File => {
                 let tool = snapshot.resolve_tool.as_deref().map(merge_tool_label);
@@ -380,9 +374,6 @@ impl ConflictsView {
                 row = row.child(paths);
             }
             ConflictKind::Bookmark => {
-                // Candidates render with their change's title so picking
-                // the right target is a read, not a lookup. Undrawn
-                // candidates stay inert.
                 let mut targets = h_flex().gap(px(8.)).pl(px(INSET)).overflow_hidden().child(
                     div()
                         .flex_shrink_0()
@@ -412,36 +403,19 @@ impl ConflictsView {
                                 .font_family(t.mono.clone())
                                 .child(id.clone()),
                         );
-                    match target {
-                        Some(target) => {
-                            let title = summary_of(&target.description);
-                            if !title.is_empty() {
-                                chip = chip.child(
-                                    div()
-                                        .min_w(px(20.))
-                                        .flex_shrink_1()
-                                        .child(truncated(title.to_owned())),
-                                );
-                            }
-                            let (app, id) = (self.app.clone(), id.clone());
-                            chip = chip
-                                .role(Role::Button)
-                                .aria_label(format!("Go to {id} {title}"))
-                                .tabbable(cx)
-                                .cursor_pointer()
-                                .hover(|style| {
-                                    style
-                                        .bg(t.bg_hover)
-                                        .border_color(Theme::fade(t.accent, 0.5))
-                                        .text_color(t.accent_strong)
-                                })
-                                .tooltip(tooltip(format!("Go to {id}")))
-                                .on_click(move |_, _, cx| {
-                                    app.update(cx, |model, cx| model.jump_to_change(&id, cx))
-                                });
-                        }
-                        None => chip = chip.opacity(0.7),
+                    let title = target.map(|n| summary_of(&n.description)).unwrap_or_default();
+                    if !title.is_empty() {
+                        chip = chip.child(div().min_w(px(20.)).flex_shrink_1().child(truncated(title.to_owned())));
                     }
+                    let (app, id) = (self.app.clone(), id.clone());
+                    chip = chip
+                        .role(Role::Button)
+                        .aria_label(format!("Go to {id} {title}"))
+                        .tabbable(cx)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.bg_hover).border_color(Theme::fade(t.accent, 0.5)).text_color(t.accent_strong))
+                        .tooltip(tooltip(format!("Go to {id}")))
+                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.reveal_change(id.clone(), cx)));
                     targets = targets.child(chip);
                 }
                 row = row.child(targets);

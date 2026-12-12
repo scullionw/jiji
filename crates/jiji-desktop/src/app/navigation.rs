@@ -143,9 +143,14 @@ impl AppModel {
         let path = self.repo_path();
         let applied =
             self.set_snapshot_view(SnapshotView::Custom { revset: id.clone() }, false, cx);
+        let origin = path.clone();
         let task = cx.spawn(async move |this, cx| {
             applied.await?;
-            let _ = this.update(cx, |this, cx| this.jump_to_change(&id, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.repo_path() == origin {
+                    this.jump_to_change(&id, cx);
+                }
+            });
             Ok(())
         });
         self.report(path, task, cx);

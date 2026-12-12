@@ -4064,7 +4064,7 @@ fn build_snapshot(
             // Sibling workspaces' staleness is undetectable from here (see
             // `current_workspace_staleness`); theirs stays `false`.
             is_stale: name.as_str() == current_name && staleness != Staleness::Fresh,
-            working_copy_node: change_ids.get(commit_id).cloned(),
+            working_copy_node: node_id_for(repo_ref, commit_id, &mut change_ids).ok(),
             // As `jj workspace list` reads it: a store it cannot read
             // leaves the folder unknown rather than failing the list.
             path: workspace_store
