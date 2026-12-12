@@ -63,6 +63,7 @@
 //! fire-and-report), and stack-comment fossilization during land (the
 //! next submit heals comments).
 
+use crate::pr::number_list;
 use jiji_core::snapshot::{
     GraphNode, LandedCheck, RepoSnapshot, SyncState, TipCheck,
 };
@@ -1374,7 +1375,7 @@ fn landed_head_plan(
             merged.number,
             match based_on_it.as_slice() {
                 [one] => format!("#{one} is"),
-                many => format!("{} are", number_list(many.iter().copied())),
+                many => format!("{} are", number_list(many)),
             }
         )));
     } else if prs.report.truncated {
@@ -1603,11 +1604,7 @@ pub fn plan_land(
             "{} {} taken over, and {} with this stack like a pull request of your own: Land \
              rebases and pushes {branches} with the stack, merges {}, and removes {branches} \
              once {} landed",
-            match taken.as_slice() {
-                [one] => one.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => unreachable!("checked non-empty"),
-            },
+            jiji_core::name_list(&taken),
             if one { "was" } else { "were" },
             if one { "lands" } else { "land" },
             if one { "it" } else { "them" },
@@ -2299,16 +2296,6 @@ pub fn plan_land(
     })
 }
 
-/// "#12, #13 and #14".
-pub(crate) fn number_list(numbers: impl Iterator<Item = u64>) -> String {
-    let numbers: Vec<String> = numbers.map(|n| format!("#{n}")).collect();
-    match numbers.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// The reconcile tail shared by both plan flavors: fetch, check that
 /// trunk really holds each landed segment, retarget the next PR, rebase
 /// whatever still sits on the landed segments onto the new trunk, push
@@ -2491,11 +2478,7 @@ fn reconcile_actions(
              {} cannot be pointed at \u{201c}{trunk}\u{201d}, and \u{201c}{base}\u{201d} could \
              not be deleted after landing without GitHub closing a pull request \u{2014} ask \
              {} to move that stack off \u{201c}{base}\u{201d}, or to dissolve it, and land then",
-            match members.as_slice() {
-                [one] => one.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => unreachable!("a stack listed here has a member"),
-            },
+            jiji_core::name_list(&members),
             if one { "is" } else { "are" },
             if one { "its" } else { "their" },
             if one { "it" } else { "they" },
@@ -2591,11 +2574,7 @@ fn reconcile_actions(
     if !others.is_empty() {
         let names = |prs: &[&PrSummary]| -> String {
             let listed: Vec<String> = prs.iter().map(|pr| pr.by_author()).collect();
-            match listed.as_slice() {
-                [] => String::new(),
-                [one] => one.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-            }
+            jiji_core::name_list(&listed)
         };
         let pushed: Vec<&str> = actions
             .iter()
@@ -3938,11 +3917,7 @@ fn run_land_step(
                          still based on it, and GitHub closes a pull request when its base \
                          branch is deleted. {way_out}",
                         plan.remote,
-                        match listed.as_slice() {
-                            [one] => one.clone(),
-                            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                            [] => unreachable!("checked non-empty"),
-                        }
+                        jiji_core::name_list(&listed)
                     ));
                 }
             }
@@ -4074,11 +4049,7 @@ fn run_land_step(
                     return Ok(format!(
                         "\u{201c}{bookmark}\u{201d}'s landed changes stay in place: {} still \
                          {} on them",
-                        match resting.as_slice() {
-                            [one] => one.clone(),
-                            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                            [] => unreachable!("checked non-empty"),
-                        },
+                        jiji_core::name_list(&resting),
                         if resting.len() == 1 { "builds" } else { "build" },
                     ));
                 }

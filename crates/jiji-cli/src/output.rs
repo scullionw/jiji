@@ -1,3 +1,4 @@
+use jiji_forge::pr::number_list as numbers;
 use crate::Result;
 use jiji_forge::*;
 use serde::Serialize;
@@ -631,15 +632,6 @@ fn ship_action(action: &ShipAction) -> String {
     }
 }
 
-/// "#12, #13 and #14".
-fn numbers(numbers: &[u64]) -> String {
-    let listed: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
-    match listed.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
 fn step(status: SubmitStepStatus, action: String, detail: Option<&str>) -> String {
     format!(
         "  {} {}{}\n",

@@ -1034,7 +1034,7 @@ pub fn execute_submit(
                     "GitHub kept {} in stack {stack} and took the rest out — a pull \
                      request queued to merge cannot leave its stack; publish again once \
                      it has merged or left the queue",
-                    crate::land::number_list(kept.into_iter())
+                    crate::pr::number_list(kept)
                 )))
             }),
             SubmitAction::LinkStack {
@@ -1131,7 +1131,7 @@ fn unfinished(steps: &[SubmitStep]) -> Vec<String> {
         notes.push(format!(
             "{} {} left pointing at \u{201c}{trunk}\u{201d}, where {} everything below \
              as well: publish again to finish, and do not merge {} until then",
-            crate::land::number_list(parked.iter().map(|(n, _)| *n)),
+            crate::pr::number_list(parked.iter().map(|(n, _)| *n)),
             if parked.len() == 1 { "is" } else { "are" },
             if parked.len() == 1 { "it shows" } else { "they show" },
             if parked.len() == 1 { "it" } else { "them" },
@@ -1156,7 +1156,7 @@ fn unfinished(steps: &[SubmitStep]) -> Vec<String> {
             "GitHub stack {} was dissolved for this publish and is not linked again: \
              its pull requests are a plain chain until a publish that asks for the \
              GitHub stack (--stack) goes through",
-            crate::land::number_list(dissolved.into_iter()).replace('#', "")
+            crate::pr::number_list(dissolved).replace('#', "")
         ));
     }
     notes
@@ -1190,7 +1190,7 @@ fn link_stack(
         })
         .collect::<Result<_, _>>()?;
     numbers.extend_from_slice(above);
-    let list = crate::land::number_list(numbers.iter().copied());
+    let list = crate::pr::number_list(&numbers);
     match onto {
         Some(stack) => {
             forge.add_to_stack(stack, &numbers)?;

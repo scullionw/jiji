@@ -330,10 +330,10 @@ pub fn mutation_outcome(
             let merge_id = mock_new_change_id(index);
             let mut summary = format!(
                 "Started merge {merge_id} on {}",
-                crate::jj::name_list(parents)
+                crate::name_list(parents)
             );
             if !moved.is_empty() {
-                summary.push_str(&format!(", moved {}", crate::jj::name_list(&moved)));
+                summary.push_str(&format!(", moved {}", crate::name_list(&moved)));
             }
             Ok(recorded(summary, &merge_id))
         }
@@ -555,7 +555,7 @@ pub fn mutation_outcome(
             let already_in_place = !mode.inserts() && node.parents == *destinations;
             let descendants = mock_descendant_count(snapshot, id).saturating_sub(sources.len() - 1);
             if already_in_place && (with_descendants || descendants == 0) {
-                let onto = crate::jj::name_list(destinations);
+                let onto = crate::name_list(destinations);
                 return Ok(MutationOutcome {
                     operation_id: None,
                     summary: format!("{id} is already on {onto}"),

@@ -12,6 +12,15 @@ use serde_json::Value;
 
 use crate::error::ForgeError;
 
+/// "#12, #13 and #14".
+pub fn number_list<T: std::borrow::Borrow<u64>>(numbers: impl IntoIterator<Item = T>) -> String {
+    let numbers: Vec<_> = numbers
+        .into_iter()
+        .map(|n| format!("#{}", n.borrow()))
+        .collect();
+    jiji_core::name_list(&numbers)
+}
+
 /// One pull request's review-relevant state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

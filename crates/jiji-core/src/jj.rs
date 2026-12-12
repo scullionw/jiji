@@ -69,6 +69,7 @@ use jj_lib::workspace::{
 };
 use pollster::FutureExt as _;
 
+use crate::name_list;
 use crate::backend::{validate_repo_path, BackendError, RepoBackend};
 use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset_aliases, UserConfigSource};
 use crate::snapshot::*;
@@ -4594,16 +4595,6 @@ fn check_merge_parents(
         }
     }
     Ok(())
-}
-
-/// "a", "a and b", "a, b and c". The fabricated backend words its
-/// summaries with it too.
-pub(crate) fn name_list(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// The tail every mutation shares: rebase descendants, keep the backing git

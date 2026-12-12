@@ -5,6 +5,7 @@
 //! which has the whole repository, has the last word on every rule here.
 //! No UI types.
 
+pub use jiji_core::name_list as list;
 use jiji_core::snapshot::{BookmarkState, GraphNode, RepoSnapshot};
 
 use super::inspect::{find_node, is_ancestor};
@@ -121,15 +122,6 @@ pub fn branch_name(snapshot: &RepoSnapshot, node: &GraphNode) -> Option<String> 
                 .first()
                 .map(|qualified| bare_name(qualified).to_owned())
         })
-}
-
-/// "a", "a and b", "a, b and c".
-pub fn list(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 /// The description the tray fills in. For the usual merge it is what git

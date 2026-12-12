@@ -2,6 +2,7 @@
 //! auto-land job's standing, and the review list's rows. The plans
 //! themselves are jiji-forge's; this only phrases them.
 
+use jiji_forge::pr::number_list as pr_numbers;
 use jiji_forge::{
     AutoLandPhase, AutoLandStatus, CiRerunReport, LandAction, LandOptions, LandPlan,
     MergeMethod, PrSummary, ShipAction, StackLink, StackStatus, SubmitAction,
@@ -52,16 +53,6 @@ pub fn stack_link_after_click(linked: bool, wanted: bool) -> StackLink {
         (true, true) | (false, true) => StackLink::Unlink,
         (false, false) => StackLink::Link,
         (true, false) => StackLink::Follow,
-    }
-}
-
-/// "#12, #13 and #14".
-fn pr_numbers(numbers: &[u64]) -> String {
-    let listed: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
-    match listed.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 

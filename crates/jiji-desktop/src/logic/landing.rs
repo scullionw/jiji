@@ -3,6 +3,7 @@
 //! screen does to it this round, and the verdict that heads the page. The
 //! plans are jiji-forge's; this only reads them, with no UI types.
 
+pub use jiji_forge::pr::number_list as numbers;
 use std::collections::HashMap;
 
 use jiji_core::snapshot::{BookmarkState, SyncState};
@@ -569,16 +570,6 @@ pub fn sentence(text: &str) -> String {
     out
 }
 
-/// "#12, #13 and #14".
-pub fn numbers(numbers: &[u64]) -> String {
-    let listed: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
-    match listed.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// How a merge method starts a sentence.
 fn method_verb(method: MergeMethod) -> &'static str {
     match method {
@@ -861,12 +852,10 @@ pub fn publish_lede(plan: &SubmitPlan) -> String {
             counted(comments, "pull request")
         ));
     }
-    let joined = match parts.as_slice() {
-        [] => "bring GitHub up to date".to_owned(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
-    let mut sentence = joined;
+    if parts.is_empty() {
+        return "Bring GitHub up to date.".to_owned();
+    }
+    let mut sentence = jiji_core::name_list(&parts);
     if let Some(first) = sentence.get_mut(..1) {
         first.make_ascii_uppercase();
     }

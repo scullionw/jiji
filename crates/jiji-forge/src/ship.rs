@@ -454,11 +454,7 @@ pub fn plan_ship(
             let one = listed.len() == 1;
             warnings.push(format!(
                 "{} {} taken over, and {} with this work like a pull request of your own",
-                match listed.as_slice() {
-                    [one] => one.clone(),
-                    [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                    [] => unreachable!("checked non-empty"),
-                },
+                jiji_core::name_list(&listed),
                 if one { "was" } else { "were" },
                 if one { "ships" } else { "ship" },
             ));
@@ -537,11 +533,7 @@ pub fn plan_ship(
                      instead (GitHub lands a stack in one request), or dissolve it first \
                      with publish --no-stack",
                     trunk.name,
-                    match listed.as_slice() {
-                        [one] => one.clone(),
-                        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                        [] => unreachable!("checked non-empty"),
-                    },
+                    jiji_core::name_list(&listed),
                     if listed.len() == 1 { "is" } else { "are" },
                 ));
             } else if shipped.iter().any(|pr| {
@@ -812,11 +804,7 @@ pub fn plan_ship(
                      nothing here pushes to {}. Ship goes ahead only when {} only {} own \
                      changes \u{2014} ask {} to rebase onto the new commits and ship then, or \
                      land the stack, which says what {} afterwards",
-                    match listed.as_slice() {
-                        [one] => one.clone(),
-                        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                        [] => unreachable!("checked non-empty"),
-                    },
+                    jiji_core::name_list(&listed),
                     if one { "rests" } else { "rest" },
                     trunk.name,
                     if one { "it" } else { "they" },
@@ -1093,7 +1081,7 @@ fn put_back(
         }
     }
     if let ShipAction::Unstack { stack, members } = failed {
-        let listed = crate::land::number_list(members.iter().copied());
+        let listed = crate::pr::number_list(members);
         match forge.create_stack(members) {
             Ok(new) => back.push(format!(
                 "{listed} are linked again, as GitHub stack {new} (it was {stack})"
@@ -1106,7 +1094,7 @@ fn put_back(
     }
     for step in done.iter().rev().filter(ran) {
         if let ShipAction::Unstack { stack, members } = &step.action {
-            let listed = crate::land::number_list(members.iter().copied());
+            let listed = crate::pr::number_list(members);
             match forge.create_stack(members) {
                 Ok(new) => back.push(format!(
                     "{listed} are linked again, as GitHub stack {new} (it was {stack})"
@@ -1186,7 +1174,7 @@ fn run_ship_step(
                 Err(format!(
                     "GitHub kept {} in stack {stack} and took the rest out: a pull request \
                      queued to merge cannot leave its stack",
-                    crate::land::number_list(kept.into_iter())
+                    crate::pr::number_list(kept)
                 ))
             }
         }
@@ -1225,7 +1213,7 @@ fn run_ship_step(
                 Err(err) => {
                     return Ok(format!(
                         "could not ask GitHub whether {} {} merged ({err}); look there",
-                        crate::land::number_list(numbers.iter().copied()),
+                        crate::pr::number_list(numbers),
                         if numbers.len() == 1 { "is" } else { "are" },
                     ))
                 }
@@ -1243,14 +1231,14 @@ fn run_ship_step(
             if !merged.is_empty() {
                 story.push(format!(
                     "GitHub marked {} merged",
-                    crate::land::number_list(merged.into_iter())
+                    crate::pr::number_list(merged)
                 ));
             }
             if !open.is_empty() {
                 story.push(format!(
                     "{} {} still open: GitHub has not marked {} merged yet; look again in a \
                      moment",
-                    crate::land::number_list(open.iter().copied()),
+                    crate::pr::number_list(&open),
                     if open.len() == 1 { "is" } else { "are" },
                     if open.len() == 1 { "it" } else { "them" },
                 ));
@@ -1258,7 +1246,7 @@ fn run_ship_step(
             if !closed.is_empty() {
                 story.push(format!(
                     "{} {} closed without being merged",
-                    crate::land::number_list(closed.iter().copied()),
+                    crate::pr::number_list(&closed),
                     if closed.len() == 1 { "is" } else { "are" },
                 ));
             }

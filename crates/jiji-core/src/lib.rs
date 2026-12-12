@@ -23,3 +23,12 @@ pub use jj::JjBackend;
 pub use settings::UserConfigSource;
 pub use snapshot::RepoSnapshot;
 pub use watch::RepoWatcher;
+
+/// "a", "a and b", "a, b and c" in plans, warnings and operation summaries.
+pub fn name_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}

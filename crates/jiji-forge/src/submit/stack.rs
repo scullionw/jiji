@@ -485,11 +485,7 @@ fn plan_stack_link(
             "{} {} on top of this chain and {} someone else's: {} into the GitHub stack with \
              it. In a stack GitHub rebases {} itself after each merge below, so {} on \
              showing only {} own changes; and {} cannot be changed while {} in the stack",
-            match listed.as_slice() {
-                [one] => one.clone(),
-                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-                [] => unreachable!("only called with some to take in"),
-            },
+            jiji_core::name_list(&listed),
             if one { "sits" } else { "sit" },
             if one { "is" } else { "are" },
             if one { "it goes" } else { "they go" },
@@ -550,13 +546,9 @@ fn plan_stack_link(
     // someone else's pull request, added to the stack above this one.
     let named = |prs: &[&PrSummary]| -> String {
         let listed: Vec<String> = prs.iter().map(|pr| pr.by_author()).collect();
-        match listed.as_slice() {
-            [] => String::new(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-        }
+        jiji_core::name_list(&listed)
     };
-    let stack_names = || crate::land::number_list(stacks.iter().copied()).replace('#', "");
+    let stack_names = || crate::pr::number_list(&stacks).replace('#', "");
     let leaving = |left: &[&PrSummary], warnings: &mut Vec<String>| {
         if left.is_empty() {
             return;

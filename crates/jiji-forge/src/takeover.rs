@@ -231,14 +231,6 @@ fn stacked_with<'a>(pr: &PrSummary, open: &'a [PrSummary]) -> Vec<&'a PrSummary>
     others
 }
 
-fn listed(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// Plan taking `pr` over. Read-only.
 ///
 /// `pr` is the pull request as GitHub has it now: asked for by number, so
@@ -380,7 +372,7 @@ pub fn plan_take_over(
                  before anything runs. Publishing with --no-stack dissolves it and leaves \
                  every pull request plain",
                 stack = seat.number,
-                others = listed(&with),
+                others = jiji_core::name_list(&with),
                 number = pr.number,
             )
         });
@@ -534,7 +526,7 @@ pub fn plan_give_back(
                 "{} of yours {} on \u{201c}{branch}\u{201d}: given back, that work would rest on \
                  someone else's branch, and jj would call the stack under it theirs. Move \
                  {} off first, or keep \u{201c}{branch}\u{201d}",
-                listed(&resting),
+                jiji_core::name_list(&resting),
                 if one { "sits" } else { "sit" },
                 if one { "it" } else { "them" },
             ));
@@ -723,13 +715,14 @@ pub(crate) fn came_back_with(snapshot: &RepoSnapshot) -> Option<String> {
     Some(format!(
         "The other copy may be an earlier one that came back when {} was pushed to again: \
          once that branch is brought together, abandon what is left of it",
-        listed(&named)
+        jiji_core::name_list(&named)
     ))
 }
 
 /// The note for a plan that pushes taken-over branches: whose they are,
 /// and that the push cannot overwrite what was pushed to them since.
 pub(crate) fn pushes_their_branch(taken: &[&TakenOver]) -> Option<String> {
+    taken.first()?;
     let listed: Vec<String> = taken
         .iter()
         .map(|entry| {
@@ -740,11 +733,7 @@ pub(crate) fn pushes_their_branch(taken: &[&TakenOver]) -> Option<String> {
             )
         })
         .collect();
-    let named = match listed.as_slice() {
-        [] => return None,
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    };
+    let named = jiji_core::name_list(&listed);
     let one = taken.len() == 1;
     Some(format!(
         "This pushes {named}: {} someone else made. {} goes through only if the branch is \
