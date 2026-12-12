@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use jj_lib::backend::{CopyId, TreeValue};
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
 use jj_lib::merged_tree::MergedTree;
@@ -1483,6 +1484,7 @@ fn search_history_reports_introductions_not_moves() {
 
 #[test]
 fn count_occurrences_folds_ascii_case_without_overlap() {
+    use history::count_occurrences_ci;
     assert_eq!(count_occurrences_ci(b"aaaa", b"aa"), 2, "non-overlapping");
     assert_eq!(count_occurrences_ci(b"FooBar foobar FOOBAR", b"foobar"), 3);
     assert_eq!(count_occurrences_ci(b"", b"x"), 0);
