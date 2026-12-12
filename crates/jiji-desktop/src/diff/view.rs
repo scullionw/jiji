@@ -34,6 +34,7 @@ use crate::diff::model::{
     NOTE_H, REGION_H, SIDE_H,
 };
 use crate::diff::picture::{frame_at, PictureLoader};
+use crate::logic::split::{self, Part};
 use crate::logic::text::{diffstat_blocks, file_title, Block};
 use crate::theme::{theme, Theme};
 use crate::ui::input::{Copy, SelectAll};
@@ -121,6 +122,8 @@ impl DiffTarget {
 pub enum DiffEvent {
     /// The file under the reading line (the surface's top edge) changed.
     ActiveFile(usize),
+    Pick(usize, Part),
+    ConfirmSplit,
     Context {
         position: Point<Pixels>,
         target: DiffTarget,
@@ -316,6 +319,7 @@ pub struct DiffSurface {
     doc: Arc<DiffDoc>,
     source: Option<Arc<ChangeDiff>>,
     expansion: Expansion,
+    picks: Option<Rc<split::Selection>>,
     query: String,
     /// Per-surface layout for folded files or soft wraps.
     folded: Option<Layout>,
@@ -374,6 +378,7 @@ impl DiffSurface {
             doc: Arc::new(DiffDoc::empty()),
             source: None,
             expansion: Expansion::new(),
+            picks: None,
             query: String::new(),
             folded: None,
             wrap: false,
@@ -510,13 +515,31 @@ impl DiffSurface {
         }
     }
 
+    fn display_layout(&self) -> Layout {
+        self.base_layout().displayed(
+            &self.collapsed,
+            self.picks.as_ref().map(|_| self.doc.files.as_slice()),
+        )
+    }
+
     fn refold(&mut self) {
         self.wrap_widths = None;
-        self.folded = self
-            .collapsed
-            .iter()
-            .any(|&c| c)
-            .then(|| self.base_layout().collapsing(&self.collapsed));
+        self.folded = (self.picks.is_some() || self.collapsed.iter().any(|&c| c))
+            .then(|| self.display_layout());
+    }
+
+    pub fn set_picks(&mut self, picks: Option<Rc<split::Selection>>, cx: &mut Context<Self>) {
+        if self.picks == picks {
+            return;
+        }
+        let mode_changed = picks.is_some() != self.picks.is_some();
+        self.picks = picks;
+        if mode_changed {
+            self.selection = None;
+            self.refold();
+            self.clamp_scroll();
+        }
+        cx.notify();
     }
 
     pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
@@ -550,7 +573,7 @@ impl DiffSurface {
         let mut wrapper = window
             .text_system()
             .line_wrapper(metrics.code.clone(), px(CODE_SIZE));
-        let mut layout = self.base_layout().collapsing(&self.collapsed);
+        let mut layout = self.display_layout();
         layout.wrap(|id, split| {
             let width = if split { widths.1 } else { widths.0 };
             let line = &self.doc.lines[id as usize];
@@ -1352,6 +1375,7 @@ impl DiffSurface {
         let numw = ((self.doc.digits + 1) as f32 * ch_xs).ceil();
         let signw = (2. * ch_xs).ceil();
         let mid = (left + (right - left) / 2.).floor();
+        let inset = EDGE + if self.picks.is_some() { 20. } else { 0. };
         Geo {
             left,
             right,
@@ -1359,10 +1383,10 @@ impl DiffSurface {
             bottom: f32::from(bounds.bottom()),
             numw,
             signw,
-            full_code: left + EDGE + 2. * numw + signw,
+            full_code: left + inset + 2. * numw + signw,
             mid,
-            left_code: left + EDGE + numw + signw,
-            right_code: mid + 1. + EDGE + numw + signw,
+            left_code: left + inset + numw + signw,
+            right_code: mid + 1. + inset + numw + signw,
         }
     }
 
@@ -1481,6 +1505,12 @@ impl DiffSurface {
                 let height = layout.tops[row + 1] - layout.tops[row];
                 match &layout.rows[row] {
                     Row::Pad => {}
+                    Row::PickHunk(_) => {
+                        window.paint_quad(fill(
+                            rect(geo.left, y, geo.right, y + height),
+                            theme.bg_well,
+                        ));
+                    }
                     Row::FileHeader { file } => {
                         let file = *file as usize;
                         if header(file, y).paint(&geo, metrics, theme, window, cx) {
@@ -1781,7 +1811,8 @@ impl DiffSurface {
                         rail.fill(*kind, theme, window);
                         for (slot, no) in [old_no, new_no].into_iter().enumerate() {
                             if let Some(no) = no {
-                                let right_edge = geo.left + EDGE + (slot + 1) as f32 * geo.numw;
+                                let right_edge =
+                                    geo.full_code - geo.signw - (1 - slot) as f32 * geo.numw;
                                 paint_number(
                                     numbers, *no, *kind, right_edge, y, metrics, theme, window, cx,
                                 );
@@ -1789,7 +1820,7 @@ impl DiffSurface {
                         }
                         paint_sign(
                             *kind,
-                            geo.left + EDGE + 2. * geo.numw,
+                            geo.full_code - geo.signw,
                             y,
                             &geo,
                             metrics,
@@ -1825,7 +1856,7 @@ impl DiffSurface {
                                 numbers,
                                 cell.no,
                                 cell.kind,
-                                x + EDGE + geo.numw,
+                                code - geo.signw,
                                 y,
                                 metrics,
                                 theme,
@@ -1834,7 +1865,7 @@ impl DiffSurface {
                             );
                             paint_sign(
                                 cell.kind,
-                                x + EDGE + geo.numw,
+                                code - geo.signw,
                                 y,
                                 &geo,
                                 metrics,
@@ -2928,7 +2959,12 @@ impl Render for DiffSurface {
                 "Diff, {}",
                 crate::logic::text::counted(self.doc.files.len(), "file")
             ))
-            .key_context("DiffSurface")
+            // Space on a focused checkbox presses it instead of paging.
+            .key_context(if self.focus.is_focused(window) {
+                "DiffSurface"
+            } else {
+                "DiffControls"
+            })
             .track_focus(&self.focus)
             .relative()
             .size_full()
@@ -3111,6 +3147,63 @@ mod tests {
         surface.update(cx, |s, cx| s.set_doc(&prepare("changed"), true, cx));
         cx.simulate_keystrokes("cmd-enter");
         assert!(events.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn picking_in_split_view_uses_original_hunk_offsets(cx: &mut gpui::TestAppContext) {
+        use DiffLineKind::*;
+        let dir = crate::testing::scratch("diff-picks");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let mut diff = diff_of(&[]);
+        let mut file = text(
+            "notes",
+            vec![
+                at(1, vec![kinded(Added, "first")]),
+                at(
+                    6,
+                    vec![
+                        kinded(Context, "context"),
+                        kinded(Removed, "old"),
+                        kinded(Added, "new"),
+                    ],
+                ),
+            ],
+        );
+        if let FileDiffContent::Text { gaps, .. } = &mut file.content {
+            *gaps = vec![String::new(), "a\nb\nc\nd\n".into()];
+        }
+        diff.files.push(file);
+        let doc = Prepared::expanded(Arc::new(diff), &Expansion::from([((0, 1), 4)]));
+        surface.update(cx, |s, cx| {
+            s.set_doc(&doc, false, cx);
+            s.set_picks(Some(Rc::default()), cx);
+        });
+        cx.run_until_parked();
+        let mut events = cx.events(&surface);
+        let (geo, hunk, line) = surface.read_with(cx, |s, _| {
+            let geo = s.geo.unwrap();
+            let layout = s.layout();
+            let h = layout
+                .rows
+                .iter()
+                .position(|r| matches!(r, Row::PickHunk(1)))
+                .unwrap();
+            (
+                geo,
+                geo.top + layout.tops[h] + GAP_H / 2.,
+                geo.top + layout.tops[h + 2] + LINE_H / 2.,
+            )
+        });
+        for (x, y, pick) in [
+            (geo.left, hunk, Part::Hunk(1)),
+            (geo.left, line, Part::Line(1, 1)),
+            (geo.mid, line, Part::Line(1, 2)),
+        ] {
+            cx.simulate_click(point(px(x + 12.), px(y)), gpui::Modifiers::none());
+            assert_eq!(events.try_recv().unwrap(), DiffEvent::Pick(0, pick));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

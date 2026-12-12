@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use jiji_core::snapshot::{
-    ChangeDiff, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent, SplitHunk,
+    ChangeDiff, DiffHunk, DiffLineKind, FileDiff, FileDiffContent, SplitHunk,
     SplitSelection,
 };
 
@@ -92,24 +92,43 @@ pub fn hunk_stats(hunk: &DiffHunk) -> (u32, u32) {
     (count(DiffLineKind::Added), count(DiffLineKind::Removed))
 }
 
-pub fn line_text(line: &DiffLine) -> String {
-    line.segments.iter().map(|s| s.text.as_str()).collect()
+/// A checkbox in the diff. The indices always refer to the original hunk,
+/// independent of folding, expanded context, wrapping or side-by-side pairing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    File,
+    Hunk(usize),
+    Line(usize, u32),
 }
 
-/// The hunk's first changed line, as a one-line teaser.
-pub fn hunk_preview(hunk: &DiffHunk) -> String {
-    hunk.lines
-        .iter()
-        .find(|line| line.kind != DiffLineKind::Context)
-        .map(|line| {
-            let sign = if line.kind == DiffLineKind::Added {
-                '+'
-            } else {
-                '-'
-            };
-            format!("{sign} {}", line_text(line).trim_start())
-        })
-        .unwrap_or_default()
+impl Part {
+    pub fn checked(self, pick: Option<&SplitPick>) -> Option<bool> {
+        let hunks = match pick {
+            None => return Some(false),
+            Some(SplitPick::All) => return Some(true),
+            Some(SplitPick::Hunks(hunks)) => hunks,
+        };
+        let index = match self {
+            Self::File => return None,
+            Self::Hunk(i) | Self::Line(i, _) => i,
+        };
+        match hunks.get(&index) {
+            None => Some(false),
+            Some(HunkPick::All) => Some(true),
+            Some(HunkPick::Lines(lines)) => match self {
+                Self::Line(_, line) => Some(lines.contains(&line)),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn toggle(self, selection: &mut Selection, file: &FileDiff) {
+        match self {
+            Self::File => toggle_file(selection, &file.path),
+            Self::Hunk(i) => toggle_hunk(selection, &file.path, i, file_hunks(file).len()),
+            Self::Line(i, line) => toggle_line(selection, file, i, line),
+        }
+    }
 }
 
 pub fn toggle_file(selection: &mut Selection, path: &str) {
@@ -268,6 +287,8 @@ mod tests {
     use super::*;
     use jiji_core::snapshot::{DiffSegment, FileStatus};
 
+    use jiji_core::snapshot::DiffLine;
+
     fn line(kind: DiffLineKind, text: &str) -> DiffLine {
         DiffLine {
             kind,
@@ -313,7 +334,6 @@ mod tests {
         let h = hunk(10);
         assert_eq!(hunk_label(&h), "@@ -10,2 +10,3");
         assert_eq!(hunk_stats(&h), (2, 1));
-        assert_eq!(hunk_preview(&h), "- b");
         assert_eq!(changed_line_indices(&h), [1, 2, 3]);
     }
 
@@ -508,8 +528,6 @@ mod tests {
         assert_eq!(hunk_coords(&first), coords(1, 3, 3, None));
         assert_eq!(hunk_coords(&second), coords(10, 1, 2, None));
         assert_eq!(hunk_label(&second), "@@ -10,1 +10,2");
-        assert_eq!(hunk_preview(&first), "- old");
-        assert_eq!(hunk_preview(&second), "+ tail");
     }
 
     #[test]

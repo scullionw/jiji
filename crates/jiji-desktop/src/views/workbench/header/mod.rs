@@ -12,6 +12,7 @@ pub(in crate::views::workbench) mod testing;
 mod trays;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -85,9 +86,7 @@ pub(super) struct HeaderState {
     pub(super) parents: Vec<String>,
     /// Filters whichever destination list is open.
     filter: Entity<TextInput>,
-    pub(super) split: Selection,
-    split_hunks_open: HashSet<String>,
-    split_lines_open: HashSet<String>,
+    pub(super) split: Rc<Selection>,
     split_desc: Entity<TextInput>,
     pub(super) split_into: bool,
     pub(super) merge: merge_tray::MergeState,
@@ -104,7 +103,6 @@ pub(super) struct HeaderState {
     /// Where focus goes back to when the open tray closes.
     back: Return,
     dest_scroll: UniformListScrollHandle,
-    split_scroll: ScrollHandle,
     files_scroll: ScrollHandle,
 }
 
@@ -141,9 +139,7 @@ impl HeaderState {
                     .placeholder("filter by id, title, or bookmark")
                     .label("Filter changes")
             }),
-            split: Selection::new(),
-            split_hunks_open: HashSet::new(),
-            split_lines_open: HashSet::new(),
+            split: Rc::default(),
             split_desc: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .multiline(2, 6)
@@ -161,7 +157,6 @@ impl HeaderState {
             list_focus: cx.focus_handle().tab_stop(true),
             back: Return::default(),
             dest_scroll: UniformListScrollHandle::new(),
-            split_scroll: ScrollHandle::new(),
             files_scroll: ScrollHandle::new(),
         }
     }
@@ -219,9 +214,7 @@ impl WorkbenchView {
         header.dest_hover = None;
         header.multi = false;
         header.parents.clear();
-        header.split.clear();
-        header.split_hunks_open.clear();
-        header.split_lines_open.clear();
+        header.split = Rc::default();
         header.split_into = false;
         header.diverge_confirm = None;
         header.diverge_error = None;
@@ -244,6 +237,25 @@ impl WorkbenchView {
             .then_some(diff)
     }
 
+    pub(super) fn split_picks(&self) -> Option<Rc<Selection>> {
+        (self.header.tray == Tray::Split && !self.header.acting && self.split_diff().is_some())
+            .then(|| self.header.split.clone())
+    }
+
+    pub(super) fn pick_part(&mut self, file: usize, part: split::Part, cx: &mut Context<Self>) {
+        if self.split_picks().is_none() {
+            return;
+        }
+        let Some(diff) = self.split_diff().cloned() else {
+            return;
+        };
+        if let Some(file) = diff.files.get(file) {
+            part.toggle(Rc::make_mut(&mut self.header.split), file);
+            self.header.error = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn refresh_split_selection(&mut self, next: &RepoSnapshot) {
         if self.header.tray != Tray::Split || self.header.split.is_empty() {
             return;
@@ -256,9 +268,7 @@ impl WorkbenchView {
         {
             return;
         }
-        self.header.split.clear();
-        self.header.split_hunks_open.clear();
-        self.header.split_lines_open.clear();
+        self.header.split = Rc::default();
         if !self.header.acting {
             self.header.error = Some("This change was edited. Select the files or lines again.".into());
         }
@@ -334,9 +344,7 @@ impl WorkbenchView {
         header.multi = false;
         header.parents.clear();
         header.rebase_alone = false;
-        header.split.clear();
-        header.split_hunks_open.clear();
-        header.split_lines_open.clear();
+        header.split = Rc::default();
         header.filter.update(cx, |input, cx| input.set_text("", cx));
         self.header.dest_scroll = UniformListScrollHandle::new();
         match &tray {
@@ -709,7 +717,7 @@ impl WorkbenchView {
         selection_ready(summary, self.header.split_into.then_some(dest.as_deref()))
     }
 
-    fn submit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(diff), Some(node)) = (self.split_diff(), self.header_node()) else {
             return;
         };
@@ -805,7 +813,7 @@ impl WorkbenchView {
                 self.toggle_tray(Tray::Split, window, cx);
                 self.header.split_into = into;
                 if let Some(path) = path {
-                    split::toggle_file(&mut self.header.split, &path);
+                    split::toggle_file(Rc::make_mut(&mut self.header.split), &path);
                 }
                 if into {
                     self.focus_filter_or_list(window, cx);
@@ -1048,7 +1056,11 @@ impl WorkbenchView {
             .split_once('\n')
             .map(|(_, rest)| rest.trim())
             .filter(|rest| !rest.is_empty());
-        if let (true, Some(body), false) = (self.header.body_open, body, editing) {
+        if let (true, Some(body), false) = (
+            self.header.body_open,
+            body,
+            editing || self.header.tray == Tray::Split,
+        ) {
             header = header.child(
                 div()
                     .id("description-body")

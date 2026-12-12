@@ -176,6 +176,7 @@ pub enum Row {
         file: u32,
     },
     Pad,
+    PickHunk(usize),
     /// The seam between hunks: how many unchanged lines were skipped, and
     /// the declaration enclosing the hunk below.
     Gap {
@@ -221,7 +222,7 @@ impl Row {
         match self {
             Row::FileHeader { .. } => HEADER_H,
             Row::Pad => PAD_H,
-            Row::Gap { .. } => GAP_H,
+            Row::Gap { .. } | Row::PickHunk(_) => GAP_H,
             Row::Line { .. } | Row::Split { .. } => LINE_H,
             Row::Note { .. } => NOTE_H,
             Row::Image { .. } => IMAGE_H,
@@ -293,7 +294,7 @@ impl Layout {
 
     /// This layout with the bodies of collapsed files left out: their
     /// headers stay, so the file list still reads top to bottom.
-    pub fn collapsing(&self, collapsed: &[bool]) -> Layout {
+    pub fn displayed(&self, collapsed: &[bool], picking: Option<&[FileModel]>) -> Layout {
         let mut out = Layout::new();
         for (file, &start) in self.file_rows.iter().enumerate() {
             let end = self
@@ -307,7 +308,25 @@ impl Layout {
             } else {
                 end
             };
+            let mut hunks = picking
+                .map(|files| &files[file])
+                .filter(|f| f.pickable && f.hunks.len() > 1)
+                .map_or(&[][..], |f| &f.hunks)
+                .iter()
+                .enumerate()
+                .peekable();
             for row in &self.rows[start..end] {
+                if let Some(&(index, lines)) = hunks.peek() {
+                    let first = match row {
+                        Row::Line { line, .. } => Some(*line),
+                        Row::Split { left, right } => left.or(*right).map(|cell| cell.line),
+                        _ => None,
+                    };
+                    if first.is_some_and(|id| lines.contains(&id)) {
+                        out.push(Row::PickHunk(index));
+                        hunks.next();
+                    }
+                }
                 out.push(row.clone());
             }
         }
@@ -376,6 +395,9 @@ pub struct FileModel {
     pub path: SharedString,
     /// The file's lines in `DiffDoc::lines`.
     pub lines: Range<LineId>,
+    /// Original hunks only. Expanded context never belongs to a hunk.
+    pub hunks: Vec<Range<LineId>>,
+    pub pickable: bool,
     /// How many conflict regions the file holds (conflicted files only).
     pub regions: u32,
     pub revision: Option<SharedString>,
@@ -493,6 +515,7 @@ impl DiffDoc {
         let mut max_no = 1u32;
         for (index, file) in diff.files.iter().enumerate() {
             let first_line = doc.lines.len();
+            let mut ranges = Vec::new();
             doc.push_both(|| Row::FileHeader { file: index as u32 }, true);
             let mut job = lang_for_path(&file.path).map(|lang| HighlightJob {
                 lang,
@@ -519,7 +542,9 @@ impl DiffDoc {
                                 let context = hunk.context.clone().map(SharedString::from);
                                 doc.push_gap(gap, context, Some(next), false, &mut job);
                             }
+                            let start = doc.lines.len() as LineId;
                             let numbered = doc.number_hunk(hunk, true, &mut job);
+                            ranges.push(start..doc.lines.len() as LineId);
                             let (mut old, mut new) = (hunk.old_start, hunk.new_start);
                             for line in &numbered {
                                 added += u32::from(line.kind == Kind::Added);
@@ -581,6 +606,7 @@ impl DiffDoc {
             if let FileDiffContent::Image { old, new } = &file.content {
                 model.images = Some([old.as_ref().map(image_side), new.as_ref().map(image_side)]);
             }
+            model.hunks = ranges;
             model.lines = first_line as LineId..doc.lines.len() as LineId;
             if let FileDiffContent::Conflict {
                 sections, revision, ..
@@ -902,6 +928,8 @@ fn file_model(file: &FileDiff, added: u32, removed: u32, max_cols: u32) -> FileM
     FileModel {
         path: file.path.clone().into(),
         lines: 0..0,
+        hunks: Vec::new(),
+        pickable: crate::logic::split::can_select_hunks(file),
         regions: 0,
         revision: None,
         dir: dir.to_owned().into(),

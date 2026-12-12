@@ -194,6 +194,12 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         match event {
+            DiffEvent::Pick(file, part) => self.pick_part(*file, *part, cx),
+            DiffEvent::ConfirmSplit => {
+                if self.split_picks().is_some() {
+                    self.submit_split(window, cx);
+                }
+            }
             DiffEvent::ActiveFile(file) => {
                 self.diff.active_file = *file;
                 cx.notify();
@@ -1307,6 +1313,9 @@ impl WorkbenchView {
         let Some(node_id) = node else {
             return self.render_inspector(window, cx).into_any_element();
         };
+        let picks = self.split_picks();
+        self.surface
+            .update(cx, |surface, cx| surface.set_picks(picks, cx));
         let header = match &range {
             Some(range) => self.render_range_header(range, cx),
             None => self.render_change_header(&node_id, window, cx),

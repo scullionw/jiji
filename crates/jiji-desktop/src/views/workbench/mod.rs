@@ -2058,14 +2058,23 @@ mod tests {
             assert_eq!(view.header.tray, super::header::Tray::Split);
             assert!(!view.header.more.is_open());
         });
-        // Into the tray: past its two modes to the first file, checked.
-        crate::testing::press(keys, "tab tab tab space", cx);
+        // Tab past the tray and optional file tree to the diff. Its first
+        // tab stop is the first visible file's checkbox.
+        use gpui::Focusable as _;
+        let diff = view.read_with(cx, |v, cx| v.surface.focus_handle(cx));
+        for _ in 0..15 {
+            if focused(cx).as_ref() == Some(&diff) {
+                break;
+            }
+            crate::testing::press(keys, "tab", cx);
+        }
+        assert_eq!(focused(cx), Some(diff));
+        crate::testing::press(keys, "tab space", cx);
         view.read_with(cx, |view, _| {
             assert!(view.header.split.contains_key(VIEWPORT), "nothing checked");
         });
-        // Past the file's hunks, the other file, the description, its
-        // grip and Cancel to Split, now on offer; Return makes the split.
-        crate::testing::press(keys, "tab tab tab tab tab tab enter", cx);
+        // Confirm with focus still on the file.
+        crate::testing::press(keys, "cmd-enter", cx);
         let done = model.read_with(cx, |model, _| model.ui().last_mutation.clone());
         assert!(done.is_some(), "the split did not run");
         // The tray closes, and the keys are back on More.

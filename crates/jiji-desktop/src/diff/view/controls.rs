@@ -2,7 +2,7 @@
 //! headers reserve their measured widths, including while scrolling.
 
 use super::*;
-use crate::ui::{btn, h_flex};
+use crate::ui::{btn, checkbox, h_flex, tooltip};
 use gpui::{size, AnyElement, AvailableSpace, KeyDownEvent};
 use RegionChoice::*;
 
@@ -99,6 +99,20 @@ impl DiffSurface {
     ) {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if self.picks.is_some() {
+            if !self.stale
+                && !event.is_held
+                && key == "enter"
+                && mods.platform
+                && !mods.alt
+                && !mods.shift
+                && !mods.control
+            {
+                cx.emit(DiffEvent::ConfirmSplit);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.stale
             || event.is_held
             || !self.resolve.as_ref().is_some_and(|o| !o.disabled)
@@ -197,7 +211,8 @@ impl DiffSurface {
         let pinned = layout.file_of(first);
         let top = geo.top - self.scroll_y;
         let edge = (geo.top + HEADER_H).min(top + layout.file_bottom(pinned));
-        let rows = std::iter::once(layout.file_rows[pinned]).chain(first..layout.rows.len());
+        let pin = layout.file_rows[pinned];
+        let rows = std::iter::once(pin).chain(first.max(pin + 1)..layout.rows.len());
         for row in rows {
             let y = top + layout.tops[row];
             if y >= geo.bottom {
@@ -205,15 +220,79 @@ impl DiffSurface {
             }
             let file = layout.file_of(row);
             let model = &self.doc.files[file];
-            let offer = self.resolve.as_ref().filter(|_| model.has_conflict);
+            let offer = self
+                .resolve
+                .as_ref()
+                .filter(|_| self.picks.is_none() && model.has_conflict);
             let is_pinned = row == layout.file_rows[pinned];
-            if is_pinned && out.left.contains_key(&row) {
-                continue;
-            }
             if !is_pinned && y + 2. < edge {
                 continue;
             }
             let picks = self.choices.get(&model.path);
+            let check = |cx: &Context<Self>, part: Part, label: String| {
+                let state =
+                    part.checked(self.picks.as_ref().and_then(|p| p.get(model.path.as_ref())));
+                let id = SharedString::from(format!("split-{file}-{part:?}"));
+                checkbox(
+                    id,
+                    label.clone(),
+                    state,
+                    cx,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.emit(DiffEvent::Pick(file, part));
+                    }),
+                )
+                .tooltip(tooltip(label))
+                .block_mouse_except_scroll()
+            };
+            if self.picks.is_some() && model.pickable {
+                let mut line = |id: LineId, kind: Kind, x: f32| {
+                    if kind == Kind::Context {
+                        return;
+                    }
+                    let i = model.hunks.partition_point(|r| r.end <= id);
+                    let Some(hunk) = model.hunks.get(i).filter(|r| r.contains(&id)) else {
+                        return;
+                    };
+                    let part = Part::Line(i, id - hunk.start);
+                    let sign = if kind == Kind::Added {
+                        "Added"
+                    } else {
+                        "Removed"
+                    };
+                    let label = format!(
+                        "{sign} · {}",
+                        self.doc.lines[id as usize]
+                            .text
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                    );
+                    let mut element = check(cx, part, label).into_any_element();
+                    let space = AvailableSpace::MaxContent;
+                    element.layout_as_root(size(space, space), window, cx);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        element.prepaint_at(
+                            point(px(x + 5.), px(y + (LINE_H - 14.) / 2.)),
+                            window,
+                            cx,
+                        );
+                    });
+                    out.elements.push(element);
+                };
+                match &layout.rows[row] {
+                    Row::Line { line: id, kind, .. } => line(*id, *kind, geo.left),
+                    Row::Split { left, right } => {
+                        if let Some(c) = left {
+                            line(c.line, c.kind, geo.left);
+                        }
+                        if let Some(c) = right {
+                            line(c.line, c.kind, geo.mid + 1.);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if !matches!(
                 layout.rows[row],
                 Row::Gap {
@@ -221,10 +300,11 @@ impl DiffSurface {
                     ..
                 } | Row::Region { .. }
                     | Row::FileHeader { .. }
+                    | Row::PickHunk(_)
             ) {
                 continue;
             }
-            let mut group = h_flex().gap(px(4.)).block_mouse_except_scroll();
+            let mut group = h_flex().gap(px(6.)).block_mouse_except_scroll();
             let (y, height) = match (&layout.rows[row], offer) {
                 (
                     Row::Gap {
@@ -261,6 +341,38 @@ impl DiffSurface {
                         );
                     }
                     (y, GAP_H)
+                }
+                (Row::PickHunk(i), _) => {
+                    let Some(hunk) = self
+                        .source
+                        .as_ref()
+                        .and_then(|diff| diff.files.get(file))
+                        .and_then(|file| split::file_hunks(file).get(*i))
+                    else {
+                        continue;
+                    };
+                    let (adds, removes) = split::hunk_stats(hunk);
+                    let label = format!(
+                        "Hunk {}    {}    +{adds} −{removes}",
+                        i + 1,
+                        split::hunk_label(hunk)
+                    );
+                    let t = theme(cx);
+                    group = group
+                        .text_size(px(XS))
+                        .font_family(t.mono.clone())
+                        .text_color(t.text2)
+                        .child(check(cx, Part::Hunk(*i), label.clone()))
+                        .child(label);
+                    (y, GAP_H)
+                }
+                (Row::FileHeader { .. }, _) if self.picks.is_some() => {
+                    group = group
+                        .text_size(px(SMALL))
+                        .text_color(theme(cx).text2)
+                        .child("File")
+                        .child(check(cx, Part::File, format!("Select {}", model.path)));
+                    (if is_pinned { edge - HEADER_H } else { y }, HEADER_H)
                 }
                 (Row::FileHeader { .. }, Some(offer)) => {
                     let n = picks.into_iter().flatten().flatten().count();
@@ -345,7 +457,11 @@ impl DiffSurface {
             let mut element = group.into_any_element();
             let space = AvailableSpace::MaxContent;
             let size = element.layout_as_root(size(space, space), window, cx);
-            let left = geo.right - THUMB_ZONE - 4. - f32::from(size.width);
+            let left = if matches!(layout.rows[row], Row::PickHunk(_)) {
+                geo.left + 5.
+            } else {
+                geo.right - THUMB_ZONE - 4. - f32::from(size.width)
+            };
             let origin = point(px(left), px(y + (height - f32::from(size.height)) / 2.));
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 element.prepaint_at(origin, window, cx);
