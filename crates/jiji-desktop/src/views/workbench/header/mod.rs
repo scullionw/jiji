@@ -1059,14 +1059,15 @@ impl WorkbenchView {
                 parents.extend(header.dest_hover.clone().filter(|id| !parents.contains(id)));
                 Some((HashSet::new(), parents))
             }
-            Tray::Confirm(Confirm::Squash) => {
+            // For a range, node is already its oldest change and target.
+            Tray::Confirm(Confirm::Squash) if header.range.is_empty() => {
                 let parent = match node.parents.as_slice() {
                     [only] => find_node(&self.snapshot, only)?,
                     _ => return None,
                 };
                 Some((with_descendants(&parent.id).into_iter().collect(), Vec::new()))
             }
-            Tray::Confirm(Confirm::Abandon) | Tray::Absorb => {
+            Tray::Confirm(_) | Tray::Absorb => {
                 let targets = self
                     .absorb_preview()
                     .map(|plan| plan.targets.iter().map(|t| t.id.clone()).collect())

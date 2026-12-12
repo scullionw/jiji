@@ -1230,6 +1230,8 @@ mod tests {
                 view.read_with(cx, |v, _| v.header.tray.clone()),
                 Tray::Confirm(confirm)
             );
+            let moving = view.read_with(cx, |v, _| v.rewrite_preview().unwrap().0);
+            assert_eq!(moving, range.iter().cloned().collect());
             assert!(model.read_with(cx, |m, _| m.ui().last_mutation.is_none()));
             crate::testing::press(keys, "cmd-enter", cx);
             let count = |cx: &TestAppContext| {
