@@ -7,6 +7,7 @@
 //! running instance or launches one — either way the path arrives as a
 //! macOS open-documents event.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -242,11 +243,26 @@ pub fn install_cli() -> HostResult<CliStatus> {
             .collect(),
     };
     for target in &targets {
-        if write_executable(target, &script).is_ok() {
-            return Ok(with_other(scan_install_dirs()));
+        match write_executable(target, &script) {
+            Ok(()) => return Ok(with_other(scan_install_dirs())),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                ) => {}
+            Err(err) => return Err(CommandError::new("install_failed", err.to_string())),
         }
     }
-    escalated_install(&script)?;
+    // The first target is the existing launcher for an upgrade.
+    let mut staged = tempfile::NamedTempFile::new()
+        .map_err(|err| CommandError::new("install_failed", err.to_string()))?;
+    staged
+        .write_all(script.as_bytes())
+        .map_err(|err| CommandError::new("install_failed", err.to_string()))?;
+    run_privileged(
+        &install_command(staged.path(), &targets[0]),
+        "install the jiji command",
+    )?;
     Ok(with_other(scan_install_dirs()))
 }
 
@@ -298,37 +314,30 @@ fn mock_status(_installed: bool) -> Option<CliStatus> {
 }
 
 fn write_executable(target: &Path, script: &str) -> std::io::Result<()> {
-    std::fs::write(target, script)?;
-    // Only macOS installs a launcher, but the refusal elsewhere is a
-    // runtime check, so this still has to build where there are no Unix
-    // permissions.
+    let mut staged = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(Path::new(".")))?;
+    staged.write_all(script.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))?;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
+    if launcher_version(target).is_some() {
+        staged.persist(target)?;
+    } else {
+        staged.persist_noclobber(target)?;
     }
     Ok(())
 }
 
-/// Neither install dir was writable: stage the script somewhere we can
-/// write and let `install` move it as root behind the native admin prompt.
-fn escalated_install(script: &str) -> HostResult<()> {
-    let staged = std::env::temp_dir().join("jiji-cli-launcher.sh");
-    std::fs::write(&staged, script).map_err(|err| {
-        CommandError::new(
-            "install_failed",
-            format!("Could not stage the launcher: {err}"),
-        )
-    })?;
-    let result = run_privileged(
-        &format!(
-            "mkdir -p /usr/local/bin && install -m 0755 {} /usr/local/bin/jiji",
-            shell_quote(&staged.to_string_lossy()),
-        ),
-        "install the jiji command",
-    );
-    let _ = std::fs::remove_file(&staged);
-    result
+fn install_command(staged: &Path, target: &Path) -> String {
+    format!(
+        "/bin/mkdir -p {} && /usr/bin/install -m 0755 {} {}",
+        shell_quote(&target.parent().unwrap_or(Path::new(".")).to_string_lossy()),
+        shell_quote(&staged.to_string_lossy()),
+        shell_quote(&target.to_string_lossy()),
+    )
 }
 
 /// One shell command behind the native administrator prompt. Declining the
@@ -375,6 +384,26 @@ mod tests {
         assert!(script.contains(LAUNCHER_MARKER));
         assert!(script.contains(CURRENT_LAUNCHER_MARKER));
         assert!(script.contains("exec '/Applications/Jiji.app/Contents/MacOS/jiji-desktop' \"$@\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_upgrade_stays_in_its_original_directory() {
+        let dir = scratch("upgrade");
+        let target = dir.join("homebrew's bin/jiji");
+        let staged = dir.join("staged launcher");
+        let script = launcher_script(Path::new("/Applications/Jiji.app"));
+        std::fs::write(&staged, &script).unwrap();
+        // Exercise the same command without an admin prompt, in scratch.
+        assert!(std::process::Command::new("sh")
+            .args(["-c", &install_command(&staged, &target)])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), script);
+        write_executable(&target, "foreign").unwrap();
+        assert!(write_executable(&target, &script).is_err());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "foreign");
     }
 
     #[cfg(unix)]
