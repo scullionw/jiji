@@ -75,7 +75,12 @@ impl From<BackendError> for CommandError {
 
 impl From<jiji_forge::ForgeError> for CommandError {
     fn from(err: jiji_forge::ForgeError) -> Self {
-        Self::new(err.code(), err.to_string())
+        // A scope or policy refusal must not sign the user out.
+        let code = match err {
+            jiji_forge::ForgeError::Forbidden(_) => "forbidden",
+            _ => err.code(),
+        };
+        Self::new(code, err.to_string())
     }
 }
 

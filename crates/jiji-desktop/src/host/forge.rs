@@ -5,6 +5,7 @@
 //! has one that reaches nothing, and tests put GitHub as they captured it
 //! there (`testing::forge`).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use jiji_core::snapshot::{LandedCheck, RepoSnapshot, TakeOverRequest, TipCheck};
@@ -69,9 +70,12 @@ pub struct GitHub;
 
 /// Token storage keys off the forge host, so a GitHub Enterprise remote
 /// keeps its token separate from github.com's.
+fn hostname(repo: Option<&ForgeRepo>) -> &str {
+    repo.map_or("github.com", |r| r.host.as_str())
+}
+
 fn token_store(repo: Option<&ForgeRepo>) -> KeychainTokenStore {
-    let host = repo.map_or("github.com", |r| r.host.as_str());
-    KeychainTokenStore::new(host)
+    KeychainTokenStore::new(hostname(repo))
 }
 
 impl Forge for GitHub {
@@ -179,37 +183,71 @@ impl AutoLandPrs for OpenPrs<'_> {
     }
 }
 
-/// The forge this session talks to, and the login the active token last
-/// verified as, so status answers without a network round trip. Keyed by
-/// token source — switching sources re-verifies.
+/// A client carries authentication, its connection pool and the host's
+/// GraphQL capabilities. Changing credentials replaces the whole session.
+struct Account {
+    credential: ResolvedToken,
+    client: Arc<dyn ForgeClient>,
+    login: Mutex<Option<String>>,
+}
+
+impl Account {
+    fn auth(&self, verify: bool) -> Result<ForgeAuth, ForgeError> {
+        let mut login = self.login.lock().expect("forge login lock poisoned");
+        if verify && login.is_none() {
+            *login = Some(self.client.viewer()?);
+        }
+        Ok(ForgeAuth {
+            source: Some(self.credential.source),
+            login: login.clone(),
+        })
+    }
+}
+
 pub struct ForgeState {
     pub(crate) api: Box<dyn Forge>,
-    verified: Mutex<Option<(TokenSource, String)>>,
+    accounts: Mutex<HashMap<String, Arc<Account>>>,
 }
 
 impl ForgeState {
     pub fn new(api: Box<dyn Forge>) -> Self {
         Self {
             api,
-            verified: Mutex::new(None),
+            accounts: Mutex::default(),
         }
     }
 
-    fn remember(&self, source: TokenSource, login: String) {
-        *self.verified.lock().expect("forge state lock poisoned") = Some((source, login));
+    fn account(&self, repo: Option<&ForgeRepo>) -> Result<Option<Arc<Account>>, ForgeError> {
+        let resolved = self.api.token(repo)?;
+        self.for_token(repo, resolved)
     }
 
-    fn forget(&self) {
-        *self.verified.lock().expect("forge state lock poisoned") = None;
-    }
-
-    fn login_for(&self, source: TokenSource) -> Option<String> {
-        self.verified
-            .lock()
-            .expect("forge state lock poisoned")
-            .as_ref()
-            .filter(|(verified_source, _)| *verified_source == source)
-            .map(|(_, login)| login.clone())
+    fn for_token(
+        &self,
+        repo: Option<&ForgeRepo>,
+        resolved: Option<ResolvedToken>,
+    ) -> Result<Option<Arc<Account>>, ForgeError> {
+        let host = hostname(repo);
+        let mut accounts = self.accounts.lock().expect("forge state lock poisoned");
+        let Some(credential) = resolved else {
+            accounts.remove(host);
+            return Ok(None);
+        };
+        if let Some(known) = accounts.get(host) {
+            if known.credential.source == credential.source
+                && known.credential.token == credential.token
+            {
+                return Ok(Some(known.clone()));
+            }
+        }
+        let client = self.api.client(repo, &credential.token)?;
+        let account = Arc::new(Account {
+            credential,
+            client: Arc::from(client),
+            login: Mutex::default(),
+        });
+        accounts.insert(host.to_owned(), account.clone());
+        Ok(Some(account))
     }
 }
 
@@ -229,101 +267,98 @@ impl Host {
         detect_github_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())))
     }
 
-    fn assemble_status(&self, repo_path: &str) -> HostResult<ForgeStatus> {
+    fn connection_status(&self, repo_path: &str, verify: bool) -> HostResult<ForgeStatus> {
         let repo = self.detected_repo(repo_path);
-        let source = self.forge.api.token(repo.as_ref())?.map(|t| t.source);
-        let login = source.and_then(|s| self.forge.login_for(s));
-        Ok(ForgeStatus {
-            repo,
-            auth: ForgeAuth { source, login },
-        })
-    }
-
-    /// Connection state without touching the network: the detected repo,
-    /// where a token would come from, and the login when this session
-    /// verified one.
-    pub fn forge_status(&self, repo_path: &str) -> HostResult<ForgeStatus> {
-        self.assemble_status(repo_path)
-    }
-
-    /// Verify the resolved token against the API and remember the login.
-    /// With no token anywhere this is not an error — it answers the plain
-    /// unauthenticated status so the UI can render the connect state.
-    pub fn forge_verify(&self, repo_path: &str) -> HostResult<ForgeStatus> {
-        let repo = self.detected_repo(repo_path);
-        let Some(resolved) = self.forge.api.token(repo.as_ref())? else {
-            self.forge.forget();
-            return self.assemble_status(repo_path);
+        let auth = match self.forge.account(repo.as_ref())? {
+            Some(account) => account.auth(verify)?,
+            None => ForgeAuth {
+                source: None,
+                login: None,
+            },
         };
-        let verified = self
-            .forge
-            .api
-            .client(repo.as_ref(), &resolved.token)
-            .and_then(|client| client.viewer());
-        match verified {
-            Ok(login) => self.forge.remember(resolved.source, login),
-            Err(err) => {
-                self.forge.forget();
-                return Err(err.into());
-            }
-        }
-        self.assemble_status(repo_path)
+        Ok(ForgeStatus { repo, auth })
+    }
+
+    pub fn forge_status(&self, repo_path: &str) -> HostResult<ForgeStatus> {
+        self.connection_status(repo_path, false)
+    }
+
+    pub fn forge_verify(&self, repo_path: &str) -> HostResult<ForgeStatus> {
+        self.connection_status(repo_path, true)
     }
 
     /// The in-app login: validate the pasted token against the API, then
     /// store it in the system keychain. An invalid token is refused and
     /// nothing is stored.
-    pub fn forge_login(&self, repo_path: &str, token: &str) -> HostResult<ForgeStatus> {
+    pub fn forge_login(&self, repo_path: &str, token: &str) -> HostResult<()> {
         let token = token.trim();
         if token.is_empty() {
             return Err(ForgeError::AuthFailed("no token was entered".into()).into());
         }
         let repo = self.detected_repo(repo_path);
-        let login = self.forge.api.client(repo.as_ref(), token)?.viewer()?;
+        let client = self.forge.api.client(repo.as_ref(), token)?;
+        let login = client.viewer()?;
         self.forge.api.store_token(repo.as_ref(), token)?;
-        self.forge.remember(TokenSource::Keychain, login);
-        self.assemble_status(repo_path)
+        let account = Account {
+            credential: ResolvedToken {
+                token: token.to_owned(),
+                source: TokenSource::Keychain,
+            },
+            client: Arc::from(client),
+            login: Mutex::new(Some(login)),
+        };
+        self.forge
+            .accounts
+            .lock()
+            .expect("forge state lock poisoned")
+            .insert(hostname(repo.as_ref()).to_owned(), Arc::new(account));
+        Ok(())
     }
 
     /// Remove Jiji's stored token. Tokens managed outside Jiji
-    /// (environment, gh CLI) are untouched, so the answered status may
-    /// still be authenticated.
-    pub fn forge_logout(&self, repo_path: &str) -> HostResult<ForgeStatus> {
+    /// (environment, gh CLI) are untouched.
+    pub fn forge_logout(&self, repo_path: &str) -> HostResult<()> {
         let repo = self.detected_repo(repo_path);
         self.forge.api.delete_token(repo.as_ref())?;
-        self.forge.forget();
-        self.assemble_status(repo_path)
+        self.forge.for_token(repo.as_ref(), None)?;
+        Ok(())
     }
 
     /// The connected repo and a client acting with the resolved token.
     pub(crate) fn forge_client(
         &self,
         repo_path: &str,
-    ) -> HostResult<(ForgeRepo, Box<dyn ForgeClient>, TokenSource)> {
-        let repo = self.detected_repo(repo_path).ok_or_else(no_github_remote)?;
-        let resolved = self
-            .forge
-            .api
-            .token(Some(&repo))?
-            .ok_or(ForgeError::NoToken)?;
-        let client = self.forge.api.client(Some(&repo), &resolved.token)?;
-        Ok((repo, client, resolved.source))
+    ) -> HostResult<(ForgeRepo, Arc<dyn ForgeClient>)> {
+        let (repo, account) = self.forge_account(repo_path)?;
+        Ok((repo, account.client.clone()))
     }
 
-    /// The detected repo's open-PR state: the one batched query workbench
-    /// badges and publish flows hang on, answered with the
-    /// bookmark-attachment map already built.
-    pub fn forge_prs(&self, repo_path: &str) -> HostResult<RepoPrState> {
-        let (repo, client, source) = self.forge_client(repo_path)?;
-        let prs = client.open_prs(&repo)?;
-        // A successful authenticated call is as good as a verification;
-        // keep the session login fresh for status renders.
-        if self.forge.login_for(source).is_none() {
-            if let Ok(login) = client.viewer() {
-                self.forge.remember(source, login);
+    fn forge_account(&self, repo_path: &str) -> HostResult<(ForgeRepo, Arc<Account>)> {
+        let repo = self.detected_repo(repo_path).ok_or_else(no_github_remote)?;
+        let account = self
+            .forge
+            .account(Some(&repo))?
+            .ok_or(ForgeError::NoToken)?;
+        Ok((repo, account))
+    }
+
+    /// Re-resolve on every refresh. A rotated token can belong to another
+    /// user even when it came from the same credential store.
+    pub fn forge_prs(&self, repo_path: &str) -> HostResult<(ForgeStatus, RepoPrState)> {
+        let (repo, account) = self.forge_account(repo_path)?;
+        let auth = account.auth(true)?;
+        let prs = account.client.open_prs(&repo).inspect_err(|err| {
+            if matches!(err, ForgeError::AuthFailed(_)) {
+                *account.login.lock().expect("forge login lock poisoned") = None;
             }
-        }
-        Ok(prs)
+        })?;
+        Ok((
+            ForgeStatus {
+                repo: Some(repo),
+                auth,
+            },
+            prs,
+        ))
     }
 
     /// The connected repo, its client, and fresh open-PR state — what the
@@ -331,8 +366,8 @@ impl Host {
     fn submit_context(
         &self,
         repo_path: &str,
-    ) -> HostResult<(ForgeRepo, Box<dyn ForgeClient>, RepoPrState)> {
-        let (repo, client, _) = self.forge_client(repo_path)?;
+    ) -> HostResult<(ForgeRepo, Arc<dyn ForgeClient>, RepoPrState)> {
+        let (repo, client) = self.forge_client(repo_path)?;
         let prs = client.open_prs(&repo)?;
         Ok((repo, client, prs))
     }
@@ -400,10 +435,9 @@ impl Host {
         execute_submit(&fresh, &vcs, &*forge).map_err(Into::into)
     }
 
-    /// One PR by number — the review flow's lookup for PRs the batched
-    /// open-PR state cannot see (past the 100 cap, or closed).
+    /// Look up a PR directly, including closed pull requests.
     pub fn forge_pr(&self, repo_path: &str, number: u64) -> HostResult<PrSummary> {
-        let (repo, client, _) = self.forge_client(repo_path)?;
+        let (repo, client) = self.forge_client(repo_path)?;
         client.pr(&repo, number).map_err(Into::into)
     }
 
@@ -412,7 +446,7 @@ impl Host {
     /// closed, merged or come from a fork is told as that.
     pub fn take_over_plan(&self, repo_path: &str, number: u64) -> HostResult<TakeOverPlan> {
         let snapshot = self.workflow_snapshot(repo_path)?;
-        let (repo, client, _) = self.forge_client(repo_path)?;
+        let (repo, client) = self.forge_client(repo_path)?;
         let pr = client.pr(&repo, number)?;
         // The other open pull requests say who is in a GitHub stack with
         // it; they are asked for only when it is in one.
@@ -471,7 +505,7 @@ impl Host {
     /// re-fetched first so the re-run targets the head GitHub currently
     /// has.
     pub fn rerun_failed_ci(&self, repo_path: &str, number: u64) -> HostResult<CiRerunReport> {
-        let (repo, client, _) = self.forge_client(repo_path)?;
+        let (repo, client) = self.forge_client(repo_path)?;
         let pr = client.pr(&repo, number)?;
         client
             .rerun_failed_ci(&repo, &pr.head_commit)
@@ -578,9 +612,9 @@ impl Host {
         &self,
         repo_path: &str,
         repo: &ForgeRepo,
-    ) -> HostResult<Option<(Box<dyn ForgeClient>, RepoPrState)>> {
+    ) -> HostResult<Option<(Arc<dyn ForgeClient>, RepoPrState)>> {
         let client = match self.forge_client(repo_path) {
-            Ok((_, client, _)) => client,
+            Ok((_, client)) => client,
             Err(err) if err.code == "no_token" => return Ok(None),
             Err(err) => return Err(err),
         };
@@ -790,4 +824,28 @@ impl ShipVcs for HostVcs<'_> {
     fn new_change(&self, parent_change: &str) -> Result<String, BackendError> {
         self.run(|backend, path| backend.new_change(path, parent_change))
     }
+}
+
+#[test]
+fn a_verified_client_is_shared_only_for_the_same_host_and_credential() {
+    let state = ForgeState::new(crate::testing::forge::Fixture::mock_stack().boxed());
+    let mut repo = detect_github_repo([("origin", "git@github.com:owner/a.git")]).unwrap();
+    let token = |value: &str| {
+        Some(ResolvedToken {
+            source: TokenSource::Environment,
+            token: value.into(),
+        })
+    };
+    let first = state.for_token(None, token("one")).unwrap().unwrap();
+    assert!(first.auth(true).unwrap().login.is_some());
+    let same = state.for_token(Some(&repo), token("one")).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&first, &same));
+    repo.host = "other.example".into();
+    let other = state.for_token(Some(&repo), token("one")).unwrap().unwrap();
+    assert_eq!(other.auth(false).unwrap().login, None);
+    let rotated = state.for_token(None, token("two")).unwrap().unwrap();
+    assert_eq!(rotated.auth(false).unwrap().login, None);
+    state.for_token(None, None).unwrap();
+    let fresh = state.for_token(None, token("two")).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&fresh, &rotated));
 }

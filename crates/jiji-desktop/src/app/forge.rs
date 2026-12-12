@@ -194,6 +194,7 @@ impl AppModel {
         let Some(path) = self.repo_path() else {
             return;
         };
+        self.forge.status = None;
         self.forge.phase = ForgePhase::Loading;
         let status = self.bg(cx, {
             let path = path.clone();
@@ -270,7 +271,8 @@ impl AppModel {
                     return;
                 }
                 match result {
-                    Ok(prs) => {
+                    Ok((status, prs)) => {
+                        this.forge.status = Some(status);
                         // An unchanged answer keeps its allocation, so
                         // views can tell by pointer.
                         let same = this.forge.prs.as_deref() == Some(&prs);
@@ -278,6 +280,18 @@ impl AppModel {
                             this.forge.prs = Some(Arc::new(prs));
                         }
                         this.forge.prs_error = None;
+                    }
+                    Err(error) if matches!(error.code.as_str(), "no_token" | "auth_failed") => {
+                        this.forge.cache.clear();
+                        this.forge.prs = None;
+                        this.forge.prs_error = None;
+                        this.forge.error = Some(error.message);
+                        if let Some(status) = &mut this.forge.status {
+                            status.auth.login = None;
+                            if error.code == "no_token" {
+                                status.auth.source = None;
+                            }
+                        }
                     }
                     Err(error) => this.forge.prs_error = Some(error.message),
                 }
@@ -288,59 +302,29 @@ impl AppModel {
         .detach();
     }
 
-    /// Validate and store a pasted token (Publish's connect flow), then
-    /// light the PR state up. Refusals come back so the form renders them
-    /// inline.
-    pub fn connect_forge(&mut self, token: String, cx: &mut Context<Self>) -> Task<HostResult<()>> {
+    /// After a credential change, discover the connection for the tab
+    /// that's on screen now. An env or gh token may take over on logout.
+    pub fn set_forge_token(
+        &mut self,
+        token: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<HostResult<()>> {
         let Some(path) = self.repo_path() else {
             return Task::ready(Err(super::no_repo_open()));
         };
-        let login = self.bg(cx, move |host| host.forge_login(&path, &token));
+        let changed = self.bg(cx, move |host| match token {
+            Some(token) => host.forge_login(&path, &token),
+            None => host.forge_logout(&path),
+        });
         cx.spawn(async move |this, cx| {
-            let status = login.await?;
+            changed.await?;
             let _ = this.update(cx, |this, cx| {
-                this.forge.status = Some(status);
-                this.forge.error = None;
-                this.forge.phase = ForgePhase::Ready;
-                this.refresh_forge_prs(cx);
-                cx.notify();
+                this.forge.cache.clear();
+                if let Some(remotes) = this.forge.remotes_key.take() {
+                    this.sync_forge_connection(remotes, cx);
+                }
             });
             Ok(())
-        })
-    }
-
-    /// Remove Jiji's stored token. A fallback token (env/gh) may take over
-    /// — it gets verified so the connection stays earned — and the PR
-    /// state follows the answer.
-    pub fn disconnect_forge(&mut self, cx: &mut Context<Self>) -> Task<HostResult<()>> {
-        let Some(path) = self.repo_path() else {
-            return Task::ready(Err(super::no_repo_open()));
-        };
-        let logout = self.bg(cx, move |host| {
-            let status = host.forge_logout(&path)?;
-            if status.auth.source.is_some() && status.auth.login.is_none() {
-                return host.forge_verify(&path);
-            }
-            Ok(status)
-        });
-        self.forge.phase = ForgePhase::Verifying;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = logout.await;
-            let _ = this.update(cx, |this, cx| {
-                this.forge.phase = ForgePhase::Ready;
-                if let Ok(status) = &result {
-                    this.forge.status = Some(status.clone());
-                    if this.forge.connection_ready() {
-                        this.refresh_forge_prs(cx);
-                    } else {
-                        this.forge.prs = None;
-                        this.forge.prs_error = None;
-                    }
-                }
-                cx.notify();
-            });
-            result.map(|_| ())
         })
     }
 
@@ -619,7 +603,9 @@ mod tests {
             assert_eq!(model.upstream.last_checked, None);
         });
         // A pasted token goes nowhere either.
-        let connect = model.update(cx, |model, cx| model.connect_forge("ghp_pasted".into(), cx));
+        let connect = model.update(cx, |model, cx| {
+            model.set_forge_token(Some("ghp_pasted".into()), cx)
+        });
         cx.run_until_parked();
         let refused = cx.foreground_executor().block_test(connect).unwrap_err();
         assert_eq!(
@@ -629,6 +615,39 @@ mod tests {
         // The run's checks are off; the saved choice is not touched.
         let saved = Store::at(dir.join("data")).pref::<u32>("upstream.interval");
         assert_eq!(saved, Some(5));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn changing_credentials_during_a_tab_switch_refreshes_the_active_tab(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("auth-switch");
+        let fixture = crate::testing::forge::Fixture::mock_stack();
+        let (model, repo) = crate::testing::install_mock_over(&dir, fixture.boxed(), cx);
+        model.update(cx, |model, cx| model.open_repo_at(repo.clone(), cx));
+        cx.run_until_parked();
+        let change = model.update(cx, |model, cx| {
+            let change = model.set_forge_token(Some("fixture".into()), cx);
+            model.new_tab(cx);
+            change
+        });
+        cx.run_until_parked();
+        cx.foreground_executor().block_test(change).unwrap();
+        model.update(cx, |model, cx| {
+            assert!(model.forge.status.is_none());
+            assert!(model.forge.cache.is_empty());
+            model.open_repo_at(repo, cx);
+        });
+        cx.run_until_parked();
+        let logout = model.update(cx, |model, cx| {
+            assert!(model.forge.connection_ready());
+            model.set_forge_token(None, cx)
+        });
+        cx.run_until_parked();
+        cx.foreground_executor().block_test(logout).unwrap();
+        model.read_with(cx, |model, _| {
+            assert!(!model.forge.connection_ready());
+            assert!(model.forge.prs.is_none());
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

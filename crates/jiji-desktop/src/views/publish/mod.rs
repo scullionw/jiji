@@ -563,7 +563,17 @@ impl PublishView {
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         let token = self.token.read(cx).text().trim().to_owned();
-        if token.is_empty() || self.connecting {
+        if !token.is_empty() {
+            self.update_token(Some(token), cx);
+        }
+    }
+
+    fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.update_token(None, cx);
+    }
+
+    fn update_token(&mut self, token: Option<String>, cx: &mut Context<Self>) {
+        if self.connecting {
             return;
         }
         self.connecting = true;
@@ -571,7 +581,7 @@ impl PublishView {
         cx.notify();
         let task = self
             .app
-            .update(cx, |model, cx| model.connect_forge(token, cx));
+            .update(cx, |model, cx| model.set_forge_token(token, cx));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -579,27 +589,6 @@ impl PublishView {
                 match result {
                     Ok(()) => this.token.update(cx, |input, cx| input.set_text("", cx)),
                     Err(error) => this.action_error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn disconnect(&mut self, cx: &mut Context<Self>) {
-        if self.connecting {
-            return;
-        }
-        self.connecting = true;
-        self.action_error = None;
-        cx.notify();
-        let task = self.app.update(cx, |model, cx| model.disconnect_forge(cx));
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.connecting = false;
-                if let Err(error) = result {
-                    this.action_error = Some(error.message);
                 }
                 cx.notify();
             });

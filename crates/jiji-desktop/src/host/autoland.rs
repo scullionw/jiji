@@ -163,7 +163,7 @@ impl Host {
         // Build the forge context up front so connection problems refuse
         // the queueing instead of parking a just-started job.
         self.require_open(repo_path)?;
-        let (repo, client, _) = self.forge_client(repo_path)?;
+        let (repo, client) = self.forge_client(repo_path)?;
 
         let prior = auto
             .records
