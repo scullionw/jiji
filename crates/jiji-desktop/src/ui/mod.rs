@@ -8,6 +8,7 @@ mod files;
 pub mod focus;
 pub mod icon;
 pub mod input;
+mod label;
 mod marks;
 pub mod motion;
 mod page;
@@ -21,8 +22,6 @@ mod text;
 mod textlayout;
 mod time;
 pub mod tooltip;
-pub mod truncate;
-mod wrap;
 
 use std::sync::Arc;
 
@@ -51,8 +50,7 @@ pub use self::text::{
 };
 pub use self::time::{absolute_time, from_now, short_age};
 pub use self::tooltip::{tooltip, tooltip_guard};
-pub use self::truncate::truncated;
-pub use self::wrap::wrapped;
+pub use self::label::{truncated, wrapped};
 use crate::theme::theme;
 
 /// Figures that line up: every digit one width, so ages, counts and times

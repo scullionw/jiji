@@ -13,8 +13,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    fill, point, px, App, ClipboardItem, CursorStyle, DispatchPhase, Element, ElementId,
-    FocusHandle, Font, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla,
+    fill, point, App, ClipboardItem, CursorStyle, DispatchPhase, Element, ElementId,
+    FocusHandle, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, KeyBinding, KeyContext, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
     Window,
@@ -22,8 +22,7 @@ use gpui::{
 
 use super::input::{Copy, SelectAll};
 use super::textlayout::{lay_out, line_range, word_range, Layout};
-use super::truncate::{self, Face};
-use super::wrap;
+use super::label::{self, Face};
 use crate::theme::theme;
 
 /// ⌘C and ⌘A while selectable text has the keys: the text fields' own
@@ -126,15 +125,9 @@ type Shared = Rc<RefCell<State>>;
 pub struct Painted {
     state: Shared,
     hitbox: Hitbox,
-    lines: Lines,
+    clipped: Option<Box<ShapedLine>>,
     boxes: Vec<gpui::Bounds<Pixels>>,
     selection_color: Hsla,
-}
-
-/// What paint draws: the laid-out text, or the one line cut to fit.
-enum Lines {
-    Laid,
-    Cut(ShapedLine),
 }
 
 /// The runs of `text` in `face` and `color`, with `highlights` over them.
@@ -144,18 +137,13 @@ fn runs(
     color: Hsla,
     highlights: &[(Range<usize>, HighlightStyle)],
 ) -> Vec<TextRun> {
-    let run = |len: usize, highlight: Option<&HighlightStyle>| TextRun {
-        len,
-        font: Font {
-            weight: highlight
-                .and_then(|h| h.font_weight)
-                .unwrap_or(face.font.weight),
-            ..face.font.clone()
-        },
-        color: highlight.and_then(|h| h.color).unwrap_or(color),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let run = |len, highlight: Option<&HighlightStyle>| {
+        let mut run = face.run(len, color);
+        if let Some(style) = highlight {
+            run.font.weight = style.font_weight.unwrap_or(run.font.weight);
+            run.color = style.color.unwrap_or(color);
+        }
+        run
     };
     let mut runs = Vec::new();
     let mut at = 0;
@@ -173,23 +161,6 @@ fn runs(
         runs.push(run(len - at, None));
     }
     runs
-}
-
-/// The first `cut` bytes of `runs`.
-fn cut_runs(runs: &[TextRun], cut: usize) -> Vec<TextRun> {
-    let mut kept = Vec::new();
-    let mut at = 0;
-    for run in runs {
-        if at >= cut {
-            break;
-        }
-        kept.push(TextRun {
-            len: run.len.min(cut - at),
-            ..run.clone()
-        });
-        at += run.len;
-    }
-    kept
 }
 
 impl Element for Selectable {
@@ -211,11 +182,7 @@ impl Element for Selectable {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        if self.wrap {
-            wrap::measure(&self.text, window)
-        } else {
-            truncate::measure(&self.text, window)
-        }
+        label::measure(&self.text, self.wrap, window)
     }
 
     fn prepaint(
@@ -274,45 +241,20 @@ impl Element for Selectable {
         };
         // One line that overruns gives way at an ellipsis, as `truncated`
         // does; the selection reads through to the end beneath it.
-        let mut lines = Lines::Laid;
-        let mut cut = None;
-        if let (false, Some(line)) = (self.wrap, layout.lines.first()) {
-            if line.line.width() > bounds.size.width + px(0.5) {
-                let plain = TextRun {
-                    len: "…".len(),
-                    font: face.font.clone(),
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let ellipsis = window.text_system().shape_line(
-                    "…".into(),
-                    face.font_size,
-                    std::slice::from_ref(&plain),
-                    None,
-                );
-                let room = bounds.size.width - ellipsis.width;
-                let mut at = line
-                    .line
-                    .unwrapped_layout
-                    .index_for_x(room.max(px(0.)))
-                    .unwrap_or(self.text.len());
-                while at > 0 && !self.text.is_char_boundary(at) {
-                    at -= 1;
-                }
-                let kept = self.text[..at].trim_end();
-                let mut kept_runs = cut_runs(&runs, kept.len());
-                kept_runs.push(plain);
-                lines = Lines::Cut(window.text_system().shape_line(
-                    format!("{kept}…").into(),
-                    face.font_size,
-                    &kept_runs,
-                    None,
-                ));
-                cut = Some(kept.len());
-            }
-        }
+        let clipped = layout
+            .lines
+            .first()
+            .filter(|_| !self.wrap)
+            .and_then(|line| {
+                face.clipped(
+                    &self.text,
+                    &line.line.unwrapped_layout,
+                    bounds.size.width,
+                    &runs,
+                    window,
+                )
+            })
+            .map(Box::new);
         let mut s = state.borrow_mut();
         let boxes = if focused {
             layout.boxes(s.selection.clone(), bounds.origin)
@@ -320,12 +262,12 @@ impl Element for Selectable {
             Vec::new()
         };
         s.layout = Some(layout);
-        s.cut = cut;
+        s.cut = clipped.as_ref().map(|line| line.text.len() - "…".len());
         drop(s);
         Painted {
             state,
             hitbox,
-            lines,
+            clipped,
             boxes,
             selection_color: theme(cx).selection,
         }
@@ -455,8 +397,8 @@ impl Element for Selectable {
             for selected in &painted.boxes {
                 window.paint_quad(fill(*selected, painted.selection_color));
             }
-            match &painted.lines {
-                Lines::Cut(line) => {
+            match &painted.clipped {
+                Some(line) => {
                     let _ = line.paint(
                         bounds.origin,
                         face.line_height,
@@ -466,7 +408,7 @@ impl Element for Selectable {
                         cx,
                     );
                 }
-                Lines::Laid => {
+                None => {
                     let s = painted.state.borrow();
                     if let Some(layout) = &s.layout {
                         for line in &layout.lines {
@@ -489,6 +431,8 @@ impl Element for Selectable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::label::cut_runs;
+    use gpui::px;
 
     #[test]
     fn emphasis_runs_cover_the_text_once_in_order() {
