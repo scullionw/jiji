@@ -219,6 +219,30 @@ pub enum Row {
 }
 
 impl Row {
+    /// Each source line once. Split context uses the new line number,
+    /// like unified context. Conflict lines have no number (zero).
+    pub fn cells(&self) -> impl Iterator<Item = Cell> {
+        match self {
+            Self::Line {
+                line,
+                kind,
+                old_no,
+                new_no,
+            } => [
+                Some(Cell {
+                    line: *line,
+                    kind: *kind,
+                    no: new_no.or(*old_no).unwrap_or(0),
+                }),
+                None,
+            ],
+            Self::Split { left, right } => [left.filter(|c| c.kind != Kind::Context), *right],
+            _ => [None, None],
+        }
+        .into_iter()
+        .flatten()
+    }
+
     fn height(&self, line_h: f32) -> f32 {
         match self {
             Row::FileHeader { .. } => HEADER_H,
@@ -379,21 +403,12 @@ impl Layout {
     pub fn wrap(&mut self, mut measure: impl FnMut(LineId, bool) -> Vec<usize>) {
         for (i, row) in self.rows.iter().enumerate() {
             let mut parts = 0;
-            let mut add = |id, split| {
-                let breaks = measure(id, split);
+            for cell in row.cells() {
+                let breaks = measure(cell.line, matches!(row, Row::Split { .. }));
                 if !breaks.is_empty() {
                     parts = parts.max(breaks.len());
-                    self.wraps.insert(id, breaks);
+                    self.wraps.insert(cell.line, breaks);
                 }
-            };
-            match row {
-                Row::Line { line, .. } => add(*line, false),
-                Row::Split { left, right } => {
-                    for cell in left.iter().chain(right) {
-                        add(cell.line, true);
-                    }
-                }
-                _ => {}
             }
             self.tops[i + 1] = self.tops[i] + row.height(self.line_h) + parts as f32 * self.line_h;
         }
@@ -407,14 +422,7 @@ impl Layout {
             .get(file + 1)
             .copied()
             .unwrap_or(self.rows.len());
-        (start..end).find(|&row| match &self.rows[row] {
-            Row::Line { line: id, .. } => *id == line,
-            Row::Split { left, right } => {
-                left.is_some_and(|cell| cell.line == line)
-                    || right.is_some_and(|cell| cell.line == line)
-            }
-            _ => false,
-        })
+        (start..end).find(|&row| self.rows[row].cells().any(|c| c.line == line))
     }
 }
 
@@ -1107,6 +1115,15 @@ mod tests {
                 (Some(12), Some(14)),
             ]
         );
+        for view in [&doc.unified, &doc.split] {
+            let read: Vec<_> = view
+                .rows
+                .iter()
+                .flat_map(Row::cells)
+                .map(|c| c.no)
+                .collect();
+            assert_eq!(read, [12, 11, 13, 14]);
+        }
         assert_eq!((doc.added, doc.removed), (1, 1));
         assert_eq!(
             doc.unified.height(),

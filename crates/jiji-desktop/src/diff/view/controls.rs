@@ -31,21 +31,26 @@ impl Controls {
 }
 
 impl DiffSurface {
+    fn line_label(&self, cell: crate::diff::model::Cell, limit: usize) -> String {
+        let change = match cell.kind {
+            Kind::Added => "Added",
+            Kind::Removed => "Removed",
+            Kind::Context => "Context",
+        };
+        let text = &self.doc.lines[cell.line as usize].text;
+        let text = &text[..text.floor_char_boundary(limit)];
+        match cell.no {
+            0 => format!("{change}, {text}"),
+            n => format!("{change} {n}, {text}"),
+        }
+    }
+
     /// One spoken row per source line, including when it wraps. Paired
     /// context appears on both sides of a split but only needs reading once.
     fn spoken(&self, index: usize, file: usize) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::Role;
         let row = &self.layout().rows[index];
         let node = gpui::div().id(("diff-row", index));
-        let line = |id: LineId, kind, number: Option<u32>| {
-            let change = match kind {
-                Kind::Added => "Added",
-                Kind::Removed => "Removed",
-                Kind::Context => "Context",
-            };
-            let at = number.map_or(String::new(), |n| format!(" {n}"));
-            format!("{change}{at}, {}", self.doc.lines[id as usize].text)
-        };
         let text = match row {
             Row::FileHeader { .. } => {
                 let model = &self.doc.files[file];
@@ -62,17 +67,9 @@ impl DiffSurface {
                 ..
             } => format!("{text}, {caption}"),
             Row::Region { text, .. } | Row::Note { text, .. } => text.to_string(),
-            Row::Line {
-                line: id,
-                kind,
-                old_no,
-                new_no,
-            } => line(*id, *kind, new_no.or(*old_no)),
-            Row::Split { left, right } => left
-                .iter()
-                .filter(|cell| cell.kind != Kind::Context)
-                .chain(right)
-                .map(|c| line(c.line, c.kind, Some(c.no)))
+            Row::Line { .. } | Row::Split { .. } => row
+                .cells()
+                .map(|cell| self.line_label(cell, usize::MAX))
                 .collect::<Vec<_>>()
                 .join("\n"),
             Row::Gap {
@@ -335,46 +332,23 @@ impl DiffSurface {
                 .block_mouse_except_scroll()
             };
             if self.picks.is_some() && model.pickable {
-                let mut line = |id: LineId, kind: Kind, x: f32| {
-                    if kind == Kind::Context {
-                        return;
-                    }
+                for cell in layout.rows[row].cells().filter(|c| c.kind != Kind::Context) {
+                    let id = cell.line;
                     let i = model.hunks.partition_point(|r| r.end <= id);
                     let Some(hunk) = model.hunks.get(i).filter(|r| r.contains(&id)) else {
-                        return;
+                        continue;
                     };
                     let part = Part::Line(i, id - hunk.start);
-                    let sign = if kind == Kind::Added {
-                        "Added"
-                    } else {
-                        "Removed"
-                    };
-                    let label = format!(
-                        "{sign} · {}",
-                        self.doc.lines[id as usize]
-                            .text
-                            .chars()
-                            .take(160)
-                            .collect::<String>()
-                    );
+                    let right =
+                        cell.kind == Kind::Added && matches!(layout.rows[row], Row::Split { .. });
+                    let x = if right { geo.mid + 1. } else { geo.left };
+                    let label = self.line_label(cell, 160);
                     out.place(
                         check(cx, part, label),
                         point(px(x + 5.), px(y + (layout.line_h - 14.) / 2.)),
                         window,
                         cx,
                     );
-                };
-                match &layout.rows[row] {
-                    Row::Line { line: id, kind, .. } => line(*id, *kind, geo.left),
-                    Row::Split { left, right } => {
-                        if let Some(c) = left {
-                            line(c.line, c.kind, geo.left);
-                        }
-                        if let Some(c) = right {
-                            line(c.line, c.kind, geo.mid + 1.);
-                        }
-                    }
-                    _ => {}
                 }
             }
             if !matches!(
