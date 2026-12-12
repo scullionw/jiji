@@ -231,6 +231,17 @@ impl JjBackend {
         Ok((guard, workspace, repo))
     }
 
+    /// Import Git refs and snapshot edits under the same lock as the write.
+    /// Refresh and stale-workspace recovery need the unsynced head instead.
+    fn begin_mutation(
+        &self,
+        path: &Path,
+    ) -> Result<(RepoWriteGuard, Workspace, Arc<ReadonlyRepo>), BackendError> {
+        let (guard, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        Ok((guard, workspace, repo))
+    }
+
     /// Shared body of `delete_bookmark` and `delete_bookmark_at`. With
     /// `expected`, the bookmark is deleted only while it points at exactly
     /// that commit; the test runs under the write lock, after the working
@@ -241,8 +252,7 @@ impl JjBackend {
         name: &str,
         expected: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let name = name.trim();
         let target = repo.view().get_local_bookmark(RefName::new(name)).clone();
         if target.is_absent() {
@@ -303,8 +313,7 @@ impl JjBackend {
                 "there are no changes to abandon".to_owned(),
             ));
         }
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         check_operation(&repo, operation_id, "selection")?;
         let mut commits: Vec<Commit> = Vec::new();
         let mut display_ids: Vec<String> = Vec::new();
@@ -493,8 +502,7 @@ impl JjBackend {
         remotes: Option<&[String]>,
         also: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let settings = workspace.settings().clone();
 
         let all_remotes = git::get_all_remote_names(repo.store()).map_err(|err| {
@@ -881,8 +889,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         edit: MetadataEdit<'_>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         if let MetadataEdit::SeparateCopy { operation } = edit {
             check_operation(&repo, Some(operation), "divergent copies")?;
         }
@@ -938,8 +945,7 @@ impl RepoBackend for JjBackend {
         path: &Path,
         parent_change_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let parent = resolve_change_commit_for_mutation(&repo, parent_change_id)?;
         // Deliberately no immutability gate: a new child rewrites nothing,
         // and starting work on top of trunk is the canonical jj workflow.
@@ -961,8 +967,7 @@ impl RepoBackend for JjBackend {
         path: &Path,
         request: &NewMergeRequest<'_>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let ws_name = workspace.workspace_name().to_owned();
 
         // Deliberately no immutability gate, as in `new_change`: a merge
@@ -1048,8 +1053,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         let ws_name = workspace.workspace_name().to_owned();
         if repo.view().get_wc_commit_id(&ws_name) == Some(commit.id()) {
@@ -1100,8 +1104,7 @@ impl RepoBackend for JjBackend {
         sources: &[String],
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         check_operation(&repo, operation_id, "squash")?;
         let commits = rebase::chain(&repo, sources)?;
         let [parent_id] = commits[commits.len() - 1].parent_ids() else {
@@ -1156,8 +1159,7 @@ impl RepoBackend for JjBackend {
         file_path: &str,
         hunks: Option<&[SplitHunk]>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
 
@@ -1285,8 +1287,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         commit_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
 
@@ -1374,8 +1375,7 @@ impl RepoBackend for JjBackend {
         path: &Path,
         change_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         // Deliberately no immutability gate: the copy is a new mutable
         // change beside the original; nothing is rewritten.
@@ -1410,8 +1410,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn revert_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         // Deliberately no immutability gate: the back-out is a new change
         // on `@`; nothing is rewritten, and reverting landed work is the
@@ -1541,8 +1540,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         preview: Option<&AbsorbPreview>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         check_operation(&repo, preview.map(|p| p.operation.as_str()), "absorb plan")?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         let (source, selected) = plan_absorb(&workspace, &repo, commit, change_id)?;
@@ -1601,8 +1599,7 @@ impl RepoBackend for JjBackend {
         selection: &[SplitSelection],
         description: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         let change_id = display_id(repo.as_ref(), &commit);
         check_mutable(&workspace, repo.as_ref(), &commit, &change_id)?;
@@ -1673,8 +1670,7 @@ impl RepoBackend for JjBackend {
         selection: &[SplitSelection],
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         let change_id = display_id(repo.as_ref(), &commit);
         check_mutable(&workspace, repo.as_ref(), &commit, &change_id)?;
@@ -1789,8 +1785,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         landed: &[String],
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         // What is left of a stack moves onto trunk although someone
         // else's branch holds it: the part below it has landed, and its
@@ -1989,8 +1984,7 @@ impl RepoBackend for JjBackend {
         request: &RebaseRequest,
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         check_operation(&repo, operation_id, "rebase")?;
         let rebase::Inputs {
             root: commit,
@@ -2073,8 +2067,7 @@ impl RepoBackend for JjBackend {
         name: &str,
         change_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let name = name.trim();
         validate_bookmark_name(name)?;
         if repo.view().get_local_bookmark(RefName::new(name)).is_present() {
@@ -2110,8 +2103,7 @@ impl RepoBackend for JjBackend {
         change_id: &str,
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         check_operation(&repo, operation_id, "bookmark")?;
         let name = name.trim();
         let target = repo.view().get_local_bookmark(RefName::new(name)).clone();
@@ -2166,8 +2158,7 @@ impl RepoBackend for JjBackend {
         old_name: &str,
         new_name: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let old_name = old_name.trim();
         let new_name = new_name.trim();
         validate_bookmark_name(new_name)?;
@@ -2236,8 +2227,7 @@ impl RepoBackend for JjBackend {
         name: &str,
         remote: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let (name, remote) = (name.trim(), remote.trim());
         let symbol = validated_remote_symbol(repo.as_ref(), name, remote)?;
         let remote_ref = repo.view().get_remote_bookmark(symbol);
@@ -2274,8 +2264,7 @@ impl RepoBackend for JjBackend {
         name: &str,
         remote: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let (name, remote) = (name.trim(), remote.trim());
         let symbol = validated_remote_symbol(repo.as_ref(), name, remote)?;
         if repo.view().get_remote_bookmark(symbol).state != RemoteRefState::Tracked {
@@ -2322,8 +2311,7 @@ impl RepoBackend for JjBackend {
         name: &str,
         remote: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (write, mut workspace, repo) = self.begin_mutation(path)?;
         let (name, remote) = (name.trim(), remote.trim());
         let symbol = validated_remote_symbol(repo.as_ref(), name, remote)?;
         let tracked =
@@ -2364,8 +2352,7 @@ impl RepoBackend for JjBackend {
         names: &[String],
         remote: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         if names.is_empty() {
             return Err(BackendError::MutationFailed(
                 "there are no bookmarks to push".to_owned(),
@@ -2589,8 +2576,7 @@ impl RepoBackend for JjBackend {
         number: u64,
         bookmark: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let settings = workspace.settings().clone();
 
         let name = bookmark.trim();
@@ -2929,8 +2915,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn revert_operation(&self, path: &Path, op_id: &str) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let bad_op = resolve_operation(&repo, op_id)?;
         let mut parents = pollster::block_on(bad_op.parents())
             .map_err(mutation_err)?
@@ -2995,8 +2980,7 @@ impl RepoBackend for JjBackend {
         path: &Path,
         op_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let target_op = resolve_operation(&repo, op_id)?;
         let label = op_label(&target_op);
 
@@ -3031,8 +3015,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn undo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         // The CLI's `jj undo`. After an undo, the operation it went back
         // to is the one undone, so each undo steps further back; and an
         // undo never goes back to an undo, only to where that one went.
@@ -3062,8 +3045,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn redo(&self, path: &Path) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         // The CLI's `jj redo`, its stack kept like the undo stack: only an
         // undo can be redone, by going back to the state it was made in.
         let current = repo.operation().clone();
@@ -3094,8 +3076,7 @@ impl RepoBackend for JjBackend {
         // Phase 1 — materialize the conflict, exactly like `jj resolve`
         // starting up: sync, resolve the change, refuse immutable targets,
         // and extract the conflict's sides.
-        let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (write, workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
         let tool = crate::merge_tool::resolve_merge_tool(workspace.settings())?;
@@ -3161,8 +3142,7 @@ impl RepoBackend for JjBackend {
         // merge window was open (the CLI blindly rewrites; Jiji re-reads):
         // reload at the current head, follow the change id to its current
         // commit, and refuse if the file itself changed underneath the tool.
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id).map_err(|err| match err {
             BackendError::ChangeMissing(id) => BackendError::MutationFailed(format!(
                 "{id} disappeared while the merge tool was open; nothing was recorded"
@@ -3359,8 +3339,7 @@ impl RepoBackend for JjBackend {
         destination: &Path,
         revision: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, workspace, repo) = self.begin_mutation(path)?;
         if name.is_empty() {
             return Err(mutation_err("the new workspace needs a name"));
         }
@@ -3475,8 +3454,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn forget_workspace(&self, path: &Path, name: &str) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
         let ws_name = WorkspaceName::new(name);
         if repo.view().get_wc_commit_id(ws_name).is_none() {
             // The CLI only warns, and changes nothing.
