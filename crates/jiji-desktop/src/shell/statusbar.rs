@@ -254,7 +254,11 @@ impl Shell {
                         .cursor_pointer()
                         .hover(|style| style.bg(t.accent_dim))
                         .tooltip(tooltip("Open the log, where the error was recorded"))
-                        .on_click(|_, _, cx| cx.open_with_system(&crate::diagnostics::log_path()))
+                        .on_click(|_, _, cx| {
+                            if crate::headless::allow_launch().is_ok() {
+                                cx.open_with_system(&crate::diagnostics::log_path());
+                            }
+                        })
                         .child("Show Log"),
                 )
                 .child(
