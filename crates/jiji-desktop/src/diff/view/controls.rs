@@ -38,16 +38,23 @@ impl DiffSurface {
             Kind::Context => "Context",
         };
         let text = &self.doc.lines[cell.line as usize].text;
-        let text = &text[..text.floor_char_boundary(limit)];
+        let end = text.floor_char_boundary(limit);
+        let more = if end < text.len() { "…" } else { "" };
+        let text = &text[..end];
         match cell.no {
-            0 => format!("{change}, {text}"),
-            n => format!("{change} {n}, {text}"),
+            0 => format!("{change}, {text}{more}"),
+            n => format!("{change} {n}, {text}{more}"),
         }
     }
 
     /// One spoken row per source line, including when it wraps. Paired
     /// context appears on both sides of a split but only needs reading once.
-    fn spoken(&self, index: usize, file: usize) -> Option<gpui::Stateful<gpui::Div>> {
+    fn spoken(
+        &self,
+        index: usize,
+        file: usize,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         use gpui::Role;
         let row = &self.layout().rows[index];
         let node = gpui::div().id(("diff-row", index));
@@ -55,10 +62,14 @@ impl DiffSurface {
             Row::FileHeader { .. } => {
                 let model = &self.doc.files[file];
                 let title = file_title(&model.path, model.renamed_from.as_deref());
+                let surface = cx.weak_entity();
                 return Some(
                     node.role(Role::Heading)
                         .aria_label(title)
-                        .aria_expanded(!self.collapsed[file]),
+                        .aria_expanded(!self.collapsed[file])
+                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                            let _ = surface.update(cx, |s, cx| s.toggle_file(file, cx));
+                        }),
                 );
             }
             Row::Region {
@@ -69,7 +80,7 @@ impl DiffSurface {
             Row::Region { text, .. } | Row::Note { text, .. } => text.to_string(),
             Row::Line { .. } | Row::Split { .. } => row
                 .cells()
-                .map(|cell| self.line_label(cell, usize::MAX))
+                .map(|cell| self.line_label(cell, 1024))
                 .collect::<Vec<_>>()
                 .join("\n"),
             Row::Gap {
@@ -301,7 +312,7 @@ impl DiffSurface {
                 let start = y.max(if row == pin { geo.top } else { edge });
                 let end = (y + layout.tops[row + 1] - layout.tops[row]).min(geo.bottom);
                 if end > start {
-                    if let Some(label) = self.spoken(row, file) {
+                    if let Some(label) = self.spoken(row, file, cx) {
                         out.place(
                             label.w(px(geo.right - geo.left)).h(px(end - start)),
                             point(px(geo.left), px(start)),

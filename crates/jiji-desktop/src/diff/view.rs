@@ -3129,6 +3129,8 @@ mod tests {
         let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
         let mut lines = vec!["later"; 180];
         lines[0] = "hello";
+        let minified = format!("{}very end", "界".repeat(2500));
+        lines[1] = &minified;
         let doc = Prepared::new(Arc::new(diff_of(&[("new.rs", None, &lines)])));
         cx.simulate_accessibility_activation();
         surface.update(cx, |s, cx| s.set_doc(&doc, false, cx));
@@ -3138,7 +3140,10 @@ mod tests {
             assert!(tree.contains("new.rs"));
             tree
         };
-        assert!(read(cx).contains("Added 1, hello"));
+        let tree = read(cx);
+        assert!(tree.contains("Added 1, hello"));
+        assert!(tree.contains("Click"));
+        assert!(tree.contains("界…") && !tree.contains("very end"));
         surface.update(cx, |s, cx| s.scroll_to(f32::MAX, cx));
         let tree = read(cx);
         assert!(!tree.contains("hello") && tree.contains("Added 180, later"));
