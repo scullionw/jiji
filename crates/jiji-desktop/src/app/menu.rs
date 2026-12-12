@@ -130,16 +130,10 @@ impl AppModel {
     }
 
     /// The stacks that can ship straight to trunk, as (head change, head
-    /// title, change count). Shipping needs only a detected GitHub remote:
-    /// the push authenticates like any git push.
+    /// title, change count). The push authenticates like any Git push.
     pub fn shippable_stacks(&self) -> Vec<(String, String, usize)> {
-        let has_repo = self
-            .forge
-            .status
-            .as_ref()
-            .is_some_and(|status| status.repo.is_some());
         match self.snapshot() {
-            Some(snapshot) if has_repo => shippable_stacks(snapshot)
+            Some(snapshot) if !snapshot.git_remotes.is_empty() => shippable_stacks(snapshot)
                 .into_iter()
                 .map(|stack| (stack.head_change, stack.head_title, stack.change_count))
                 .collect(),

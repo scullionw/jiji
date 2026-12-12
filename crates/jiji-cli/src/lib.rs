@@ -751,30 +751,31 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
         args.head.as_deref(),
     )?;
     let change = head_change(&snapshot, &head)?;
-    let remote = forge
-        .as_ref()
-        .map(|f| f.repo.remote.clone())
-        .or_else(|| {
-            snapshot
-                .git_remotes
-                .iter()
-                .find(|r| r.name == "origin")
-                .or_else(|| snapshot.git_remotes.first())
-                .map(|r| r.name.clone())
-        })
+    let (target, github) = jiji_forge::ship_target(&snapshot.git_remotes)
         .ok_or_else(|| Error::usage("This repository has no git remote to ship to"))?;
+    let target = target.clone();
     if !args.dry_run {
-        LandVcs::git_fetch(vcs, &remote)?;
+        LandVcs::git_fetch(vcs, &target.name)?;
         snapshot = vcs.snapshot()?;
+        if !snapshot.git_remotes.contains(&target) {
+            return Err(Error::usage(
+                "The ship destination changed while fetching, try again",
+            ));
+        }
     }
-    let mut plan = plan_ship(&snapshot, forge.as_ref().map(|f| &f.prs), &remote, &change)?;
+    let mut plan = plan_ship(
+        &snapshot,
+        forge.as_ref().map(|f| &f.prs),
+        &target.name,
+        &change,
+    )?;
     if args.dry_run {
         plan.warnings.push(
             "Dry run uses the last fetched trunk. Execution fetches and replans before shipping."
                 .into(),
         );
     }
-    if forge.is_none() {
+    if github.is_some() && forge.is_none() {
         plan.warnings.push(jiji_forge::SHIPPED_WITHOUT_GITHUB.into());
     }
     out.preflight(&output::ship_plan(&plan))?;

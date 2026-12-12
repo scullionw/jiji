@@ -230,8 +230,8 @@ impl PublishView {
     ) -> AnyElement {
         let verdict = if self.takeover_for.is_some() {
             self.take_over_verdict(cx)
-        } else if !self.connected(cx) {
-            self.connect_verdict(cx)
+        } else if self.needs_connection(cx) {
+            self.connect_verdict(stack, snapshot, cx)
         } else if stack.submit_head.is_none() {
             self.remote_verdict(stack, cx)
         } else {
@@ -244,8 +244,35 @@ impl PublishView {
         self.draw_verdict(verdict, cx)
     }
 
-    fn connect_verdict(&self, cx: &mut Context<Self>) -> Verdict {
+    fn connect_verdict(
+        &self,
+        stack: &PublishStack,
+        snapshot: &RepoSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Verdict {
         let t = theme(cx);
+        if let (Some((remote, None)), Some(head)) = (
+            jiji_forge::ship_target(&snapshot.git_remotes),
+            stack.head_change.clone(),
+        ) {
+            return Verdict::new(
+                t.text2,
+                Glyph::Icon(IconName::ArrowUp),
+                format!("Ship directly to {}", snapshot.trunk_bookmark),
+            )
+            .lede(format!(
+                "Fetch from {} and preview the changes before pushing.",
+                remote.name
+            ))
+            .action(
+                btn("preview-ship", "Preview ship")
+                    .primary()
+                    .large()
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.load_ship_plan(head.clone(), cx)),
+                    ),
+            );
+        }
         Verdict::new(t.text2, Glyph::Icon(IconName::Lock), "Connect to GitHub")
             .lede("Sign in to see checks, reviews and how this stack can land.")
             .action(
@@ -665,7 +692,7 @@ impl PublishView {
                 .lede("What finished is kept. Look at the steps below.")
             } else {
                 Verdict::new(t.ok, Glyph::Icon(IconName::Check), "Shipped to trunk")
-                    .lede("The stack is on trunk, here and on GitHub.")
+                    .lede("The stack is on trunk locally and on the remote.")
             }
             .action(btn("ship-done", "Done").large().on_click(back))
         } else if let Some(plan) = &self.ship {
@@ -708,13 +735,25 @@ impl PublishView {
                     .primary()
                     .large()
                     .disabled(executing || !plan.blockers.is_empty() || job_active)
-                    .on_click(cx.listener(|this, _, _, cx| this.ship_stack(cx))),
+                    .on_click(cx.listener(
+                        |this, event: &gpui::ClickEvent, _, cx| {
+                            // A double-click on Preview cannot also confirm it.
+                            if event.click_count() < 2 {
+                                this.ship_stack(cx);
+                            }
+                        },
+                    )),
                 );
             }
             verdict
         } else {
             Verdict::new(t.text2, Glyph::Icon(IconName::ArrowUp), "Ship to trunk")
                 .action(btn("ship-cancel", "Cancel").large().on_click(back))
+                .action(
+                    btn("ship-retry", "Refresh preview")
+                        .large()
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
+                )
         };
         if let Some(error) = &self.ship_error {
             verdict.error = Some((error.clone(), None));

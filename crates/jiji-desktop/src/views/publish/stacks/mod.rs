@@ -59,6 +59,7 @@ impl PublishView {
 
     pub(super) fn plan_selected(&mut self, stack: PublishStack, cx: &mut Context<Self>) {
         self.page = Page::Stacks;
+        self.mode = Mode::Publish;
         self.plan_seq += 1;
         self.land_seq += 1;
         self.ship_seq += 1;
@@ -263,7 +264,6 @@ impl PublishView {
         self.more.reset();
         self.ship_seq += 1;
         let seq = self.ship_seq;
-        self.ship_for = Some(head_change.clone());
         self.ship = None;
         self.ship_outcome = None;
         self.ship_error = None;
@@ -291,9 +291,7 @@ impl PublishView {
     }
 
     pub(super) fn ship_stack(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(head), Some(repo)) =
-            (self.ship.clone(), self.ship_for.clone(), self.repo_path(cx))
-        else {
+        let (Some(plan), Some(repo)) = (self.ship.clone(), self.repo_path(cx)) else {
             return;
         };
         if self.shipping || !plan.blockers.is_empty() || plan.actions.is_empty() {
@@ -304,7 +302,7 @@ impl PublishView {
         cx.notify();
         let ran = self.app.read(cx).bg(cx, {
             let repo = repo.clone();
-            move |host| host.ship_stack(&repo, &head, &plan)
+            move |host| host.ship_stack(&repo, &plan)
         });
         cx.spawn(async move |this, cx| {
             let result = ran.await;
@@ -315,7 +313,10 @@ impl PublishView {
                         this.ship_outcome = Some(outcome);
                         this.after_run(&repo, cx);
                     }
-                    Err(error) => this.ship_error = Some(error.message),
+                    Err(error) => {
+                        this.ship = None;
+                        this.ship_error = Some(error.message);
+                    }
                 }
                 cx.notify();
             });
@@ -578,7 +579,13 @@ impl PublishView {
             );
         }
         if let (true, Some(head_change)) = (
-            connected && stack.submit_head.is_some(),
+            self.app
+                .read(cx)
+                .forge
+                .status
+                .as_ref()
+                .is_some_and(|s| s.repo.is_some())
+                && stack.submit_head.is_some(),
             stack.head_change.clone(),
         ) {
             let mut more = div().relative().child(
@@ -610,7 +617,7 @@ impl PublishView {
                     }))
                 };
                 let mut menu = popover(cx).min_w(px(220.)).p(px(4.)).child(ship);
-                if !executing && !self.job_active(cx) {
+                if connected && !executing && !self.job_active(cx) {
                     for (id, target, label) in [
                         (
                             "stack-ready",
@@ -680,7 +687,7 @@ impl PublishView {
             .and_then(|(snapshot, head)| crate::ui::line_of(snapshot, head, &t))
             .unwrap_or(t.accent);
         let settled = || Some(HashMap::new());
-        let (notes, round) = if !self.connected(cx) || stack.submit_head.is_none() {
+        let (notes, round) = if self.needs_connection(cx) || stack.submit_head.is_none() {
             (settled(), None)
         } else {
             match self.mode {

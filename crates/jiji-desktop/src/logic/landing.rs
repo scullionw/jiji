@@ -58,8 +58,8 @@ pub fn sync_gate(bookmark: Option<&str>, bookmarks: &[BookmarkState], has_pr: bo
         return if has_pr || bookmarks.iter().any(|b| b.name == name) {
             gate(
                 Light::Off,
-                "On GitHub",
-                format!("{name} is on GitHub and is not a bookmark here"),
+                "Remote",
+                format!("{name} is on the remote and is not a bookmark here"),
             )
         } else {
             gate(
@@ -73,36 +73,40 @@ pub fn sync_gate(bookmark: Option<&str>, bookmarks: &[BookmarkState], has_pr: bo
         SyncState::Synced => gate(
             Light::Pass,
             "In sync",
-            format!("{name} is where its branch on GitHub is"),
+            format!("{name} is where its branch on the remote is"),
         ),
         SyncState::Ahead => gate(
             Light::Fail,
             "Ahead",
             format!(
-                "{name} changed here since it was last pushed: publish to bring GitHub up to date"
+                "{name} changed here since it was last pushed: push to update the remote"
             ),
         ),
         SyncState::Behind => gate(
             Light::Wait,
             "Behind",
-            format!("{name}'s branch on GitHub has commits this repository has not fetched"),
+            format!("{name}'s branch on the remote has commits this repository has not fetched"),
         ),
         SyncState::Diverged => gate(
             Light::Fail,
             "Diverged",
-            format!("{name} and its branch on GitHub each moved since they last matched"),
+            format!("{name} and its branch on the remote each moved since they last matched"),
         ),
         SyncState::LocalOnly if has_pr => gate(
             Light::Fail,
             "Not pushed",
-            format!("{name} does not track its branch on GitHub"),
+            format!("{name} does not track its branch on the remote"),
         ),
         SyncState::LocalOnly => gate(
             Light::Off,
             "Not pushed",
             format!("{name} is only here: publishing pushes it"),
         ),
-        SyncState::RemoteOnly => gate(Light::Off, "On GitHub", format!("{name} is only on GitHub")),
+        SyncState::RemoteOnly => gate(
+            Light::Off,
+            "Remote",
+            format!("{name} is only on the remote"),
+        ),
     }
 }
 
@@ -882,8 +886,9 @@ pub fn ship_lede(plan: &ShipPlan) -> String {
         .iter()
         .any(|action| matches!(action, ShipAction::RebaseOntoTrunk { .. }));
     format!(
-        "Move {} to this stack's head and push it{}, skipping pull request review.",
+        "Move {} to this stack's head and push it to {}{}, skipping pull request review.",
         plan.trunk_bookmark,
+        plan.remote,
         if rebase {
             ", after rebasing onto the fetched trunk"
         } else {

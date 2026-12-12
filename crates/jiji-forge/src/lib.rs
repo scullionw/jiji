@@ -72,7 +72,7 @@ pub use readiness::{
 };
 pub use remote::{detect_github_repo, no_github_remote, parse_github_url, ForgeProvider, ForgeRepo};
 pub use ship::{
-    execute_ship, plan_ship, ShipAction, ShipForge, ShipOutcome, ShipPlan, ShipStep, ShipVcs,
+    execute_ship, plan_ship, ship_target, ShipAction, ShipForge, ShipOutcome, ShipPlan, ShipStep, ShipVcs,
     SHIPPED_WITHOUT_GITHUB,
 };
 pub use stacks::{discover_stacks, GithubStack, PublishStack, StackSegment, StackStatus};

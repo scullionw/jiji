@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use jiji_core::snapshot::{GraphNode, RepoSnapshot, SyncState};
+use jiji_core::snapshot::{GitRemote, GraphNode, RepoSnapshot, SyncState};
 use jiji_core::BackendError;
 
 use crate::error::ForgeError;
@@ -226,6 +226,18 @@ impl ShipForge for crate::submit::RepoForge<'_> {
         self.client
             .branch_head(&self.repo.owner, &self.repo.name, branch)
     }
+}
+
+/// GitHub when detected (including when signed out), then origin or
+/// the first configured remote. Both hosts show the chosen remote before pushing.
+pub fn ship_target(remotes: &[GitRemote]) -> Option<(&GitRemote, Option<crate::ForgeRepo>)> {
+    let repo = crate::detect_github_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())));
+    let name = repo.as_ref().map_or("origin", |repo| repo.remote.as_str());
+    let remote = remotes
+        .iter()
+        .find(|r| r.name == name)
+        .or_else(|| remotes.first())?;
+    Some((remote, repo))
 }
 
 /// The note a host adds to a ship plan made without GitHub (no token, or
@@ -1419,6 +1431,23 @@ mod tests {
             stack: None,
             author: None,
         }
+    }
+
+    #[test]
+    fn ship_uses_the_same_remote_with_or_without_a_github_token() {
+        let git = |name: &str, url: &str| GitRemote {
+            name: name.into(),
+            url: url.into(),
+        };
+        let mut remotes = vec![git("mirror", "/tmp/mirror.git")];
+        assert!(ship_target(&[]).is_none());
+        assert_eq!(ship_target(&remotes), Some((&remotes[0], None)));
+        remotes.push(git("origin", "ssh://git@code.example.com/team/repo"));
+        assert_eq!(ship_target(&remotes), Some((&remotes[1], None)));
+        remotes.push(git("upstream", "git@github.com:team/repo.git"));
+        let (remote, repo) = ship_target(&remotes).unwrap();
+        assert_eq!(remote, &remotes[2]);
+        assert_eq!(repo.unwrap().remote, remote.name);
     }
 
     #[test]

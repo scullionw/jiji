@@ -585,7 +585,7 @@ impl PublishView {
         let t = theme(cx);
         let sections = if self.takeover_for.is_some() {
             self.take_over_sections(cx)
-        } else if !self.connected(cx) || stack.submit_head.is_none() {
+        } else if self.needs_connection(cx) || stack.submit_head.is_none() {
             Sections::default()
         } else {
             match self.mode {

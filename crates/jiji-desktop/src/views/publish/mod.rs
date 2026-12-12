@@ -18,7 +18,7 @@ use gpui::{
 use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
     AutoLandStatus, LandOptions, LandOutcome, LandPlan, MergeMethod, PrSummary, PublishStack,
-    RepoPrState, ShipOutcome, ShipPlan, SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan,
+    RepoPrState, ShipOutcome, SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan,
     SubmitStepStatus, TakeOverOutcome, TakeOverPlan, TokenSource,
 };
 
@@ -103,8 +103,7 @@ pub struct PublishView {
     /// re-plans too.
     submit_options: SubmitOptions,
 
-    ship_for: Option<String>,
-    ship: Option<ShipPlan>,
+    ship: Option<crate::host::forge::ShipPreview>,
     ship_loading: bool,
     ship_error: Option<String>,
     shipping: bool,
@@ -288,7 +287,6 @@ impl PublishView {
             land_method: None,
             land_bypass: false,
             submit_options: SubmitOptions::default(),
-            ship_for: None,
             ship: None,
             ship_loading: false,
             ship_error: None,
@@ -334,12 +332,11 @@ impl PublishView {
 
     /// A detected repo and a token verified this session.
     fn connected(&self, cx: &gpui::App) -> bool {
-        self.app
-            .read(cx)
-            .forge
-            .status
-            .as_ref()
-            .is_some_and(|status| status.auth.source.is_some() && status.auth.login.is_some())
+        self.app.read(cx).forge.connection_ready()
+    }
+
+    fn needs_connection(&self, cx: &gpui::App) -> bool {
+        self.mode != Mode::Ship && !self.connected(cx)
     }
 
     fn executing(&self) -> bool {
@@ -1007,7 +1004,9 @@ impl PublishView {
                 .text_color(t.text3)
                 .child(crate::ui::truncated(repo_label)),
         )
-        .child(div().flex_shrink_0().ml(px(8.)).child(tabs))
+        .when(repo.is_some(), |bar| {
+            bar.child(div().flex_shrink_0().ml(px(8.)).child(tabs))
+        })
         .child(div().flex_1())
         .children(repo.as_ref().map(|repo| {
             div()
@@ -1020,15 +1019,15 @@ impl PublishView {
         .child(
             icon_btn("publish-refresh", IconName::Refresh)
                 .disabled(prs_loading || self.executing())
-                .tooltip("Refresh pull requests and selected plan")
+                .tooltip("Refresh stack and pull requests")
                 .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
         )
-        .child(
+        .when(repo.is_some(), |bar| bar.child(
             h_flex()
                 .gap(px(6.))
                 .child(dot(if connected { t.ok } else { t.text3 }, 6.))
                 .child(connection),
-        )
+        ))
     }
 
     fn render_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1337,11 +1336,11 @@ impl Render for PublishView {
                 ),
             };
         };
-        if !has_repo && !loading {
+        if !has_repo && !loading && snapshot.git_remotes.is_empty() {
             return root.child(empty_state(
                 IconName::Publish,
-                "Add a GitHub remote",
-                "Connect this repository to GitHub to publish and land your stacks.",
+                "Add a Git remote",
+                "Ship directly to a Git remote or connect to GitHub for pull requests.",
                 Some("jj git remote add origin <url>".into()),
                 cx,
             ));
@@ -1401,9 +1400,10 @@ impl Render for PublishView {
         for job in jobs.iter().filter(|job| !shown_in_verdict(job)) {
             root = root.child(self.render_job(job, &snapshot, cx));
         }
-        root.child(match self.page {
-            Page::Stacks => self.render_stacks_page(&snapshot, &jobs, window, cx),
-            Page::Review => self.render_review_page(&snapshot, window, cx),
+        root.child(if has_repo && self.page == Page::Review {
+            self.render_review_page(&snapshot, window, cx)
+        } else {
+            self.render_stacks_page(&snapshot, &jobs, window, cx)
         })
     }
 }
@@ -2331,9 +2331,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
-    /// A pull request someone else opened on the stack shows with it and
-    /// is no part of it: the stack keeps its two pull requests, and a
-    /// landing points theirs at trunk before the branch under it goes.
     /// Ship needs no GitHub to push. With no token its plan knows of no
     /// pull requests and says what GitHub will do all the same. With a
     /// token and a read that fails, there is no plan: a ship that could

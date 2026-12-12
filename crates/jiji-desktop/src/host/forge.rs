@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use jiji_core::snapshot::{LandedCheck, RepoSnapshot, TakeOverRequest, TipCheck};
+use jiji_core::snapshot::{GitRemote, LandedCheck, RepoSnapshot, TakeOverRequest, TipCheck};
 use jiji_core::BackendError;
 use jiji_forge::{
     detect_github_repo, execute_land, execute_ship, execute_submit, execute_take_over,
@@ -249,6 +249,21 @@ impl ForgeState {
     }
 }
 
+/// Keep the exact destination off the wire. Its URL can contain credentials.
+#[derive(Clone)]
+pub struct ShipPreview {
+    target: GitRemote,
+    operation: Option<String>,
+    plan: ShipPlan,
+}
+
+impl std::ops::Deref for ShipPreview {
+    type Target = ShipPlan;
+    fn deref(&self) -> &ShipPlan {
+        &self.plan
+    }
+}
+
 fn plan_stale(what: &str, verb: &str) -> CommandError {
     CommandError::new(
         "plan_stale",
@@ -267,7 +282,12 @@ impl Host {
 
     fn connection_status(&self, repo_path: &str, verify: bool) -> HostResult<ForgeStatus> {
         let repo = self.detected_repo(repo_path);
-        let auth = match self.forge.account(repo.as_ref())? {
+        let account = if repo.is_some() {
+            self.forge.account(repo.as_ref())?
+        } else {
+            None
+        };
+        let auth = match account {
             Some(account) => account.auth(verify)?,
             None => ForgeAuth {
                 source: None,
@@ -611,71 +631,78 @@ impl Host {
     }
 
     /// Plan shipping the stack under a change directly to trunk.
-    /// Fetch-first: `jj git fetch` from the detected repo's remote runs
-    /// before planning, so the plan previews against current remote trunk
-    /// and the push's force-with-lease expectation is pinned freshly.
-    pub fn ship_plan(&self, repo_path: &str, head_change: &str) -> HostResult<ShipPlan> {
-        let repo = self.detected_repo(repo_path).ok_or_else(no_github_remote)?;
-        let remotes = vec![repo.remote.clone()];
-        self.mutate(repo_path, |backend, path| {
-            backend.git_fetch(path, Some(&remotes))
+    fn ship_target(&self, path: &str) -> HostResult<(GitRemote, Option<ForgeRepo>)> {
+        jiji_forge::ship_target(&self.current_git_remotes(path))
+            .map(|(target, repo)| (target.clone(), repo))
+            .ok_or_else(|| {
+                CommandError::new("no_remote", "This repository has no Git remote to ship to")
+            })
+    }
+
+    /// Fetch first, then pin the destination as well as the planned actions.
+    pub fn ship_plan(&self, path: &str, head: &str) -> HostResult<ShipPreview> {
+        let (target, repo) = self.ship_target(path)?;
+        self.mutate(path, |backend, path| {
+            backend.git_fetch(path, Some(std::slice::from_ref(&target.name)))
         })?;
-        let snapshot = self.workflow_snapshot(repo_path)?;
-        let prs = self.ship_side(repo_path, &repo)?.map(|(_, prs)| prs);
-        let mut plan = plan_ship(&snapshot, prs.as_ref(), &repo.remote, head_change)?;
-        if prs.is_none() {
+        let snapshot = self.workflow_snapshot(path)?;
+        if !snapshot.git_remotes.contains(&target) {
+            return Err(plan_stale("The remote", "ship"));
+        }
+        let side = self.ship_side(repo.as_ref())?;
+        let prs = side.as_ref().map(|(_, prs)| prs);
+        let mut plan = plan_ship(&snapshot, prs, &target.name, head)?;
+        if repo.is_some() && prs.is_none() {
             plan.warnings
                 .push(jiji_forge::SHIPPED_WITHOUT_GITHUB.into());
         }
-        Ok(plan)
+        let operation = snapshot.operations.first().map(|op| op.id.clone());
+        Ok(ShipPreview {
+            target,
+            operation,
+            plan,
+        })
     }
 
-    /// GitHub for a ship: the client and the open pull requests, or
-    /// nothing when no token is connected. Shipping itself needs no
-    /// GitHub API, so without a token the plan is made without pull
-    /// requests and says so. A token that is there and a read that fails
-    /// is another matter: a ship that could not see the pull requests
-    /// would leave them open without a word, so the failure is told.
+    /// Only a plain remote or an absent token can skip the PR read.
     fn ship_side(
         &self,
-        repo_path: &str,
-        repo: &ForgeRepo,
+        repo: Option<&ForgeRepo>,
     ) -> HostResult<Option<(Arc<dyn ForgeClient>, RepoPrState)>> {
-        let client = match self.forge_client(repo_path) {
-            Ok((_, client)) => client,
-            Err(err) if err.code == "no_token" => return Ok(None),
-            Err(err) => return Err(err),
+        let Some(repo) = repo else { return Ok(None) };
+        let Some(account) = self.forge.account(Some(repo))? else {
+            return Ok(None);
         };
-        let prs = client.open_prs(repo)?;
-        Ok(Some((client, prs)))
+        let prs = account.client.open_prs(repo)?;
+        Ok(Some((account.client.clone(), prs)))
     }
 
-    /// Execute a confirmed ship plan. Deliberately no second fetch: the
-    /// plan's fetch set the lease, and a remote moved since is the push
-    /// step's honest refusal. The plan is derived again, with the pull
-    /// requests as GitHub has them now (the plan finishes them), and
-    /// refused when it is no longer what the user confirmed.
-    pub fn ship_stack(
-        &self,
-        repo_path: &str,
-        head_change: &str,
-        plan: &ShipPlan,
-    ) -> HostResult<ShipOutcome> {
+    /// No second fetch. Keep the push lease from the confirmed preview.
+    pub fn ship_stack(&self, repo_path: &str, preview: &ShipPreview) -> HostResult<ShipOutcome> {
+        // An edit can leave every action and even the jj change ID unchanged.
+        let snapshot = self.refresh_snapshot(repo_path)?;
+        if snapshot.operations.first().map(|op| &op.id) != preview.operation.as_ref() {
+            return Err(plan_stale("The repository", "ship"));
+        }
         let snapshot = self.workflow_snapshot(repo_path)?;
-        let repo = self.detected_repo(repo_path).ok_or_else(no_github_remote)?;
-        // As in `ship_plan`: no token plans without pull requests, and
-        // such a plan asks GitHub nothing; a read that fails is told.
-        let side = self.ship_side(repo_path, &repo)?;
+        let (target, repo) = self.ship_target(repo_path)?;
+        if target != preview.target {
+            return Err(plan_stale("The remote", "ship"));
+        }
+        let side = self.ship_side(repo.as_ref())?;
         let prs = side.as_ref().map(|(_, prs)| prs);
-        let fresh = plan_ship(&snapshot, prs, &repo.remote, head_change)?;
-        if fresh.actions != plan.actions {
+        let fresh = plan_ship(&snapshot, prs, &target.name, &preview.head_change)?;
+        if fresh.actions != preview.actions {
             return Err(plan_stale("The stack or its pull requests", "ship"));
         }
         let vcs = HostVcs {
             host: self,
             repo_path: repo_path.to_owned(),
         };
-        let forge = side.as_ref().map(|(client, _)| client.publishing(&repo));
+        let forge = side
+            .as_ref()
+            .zip(repo.as_ref())
+            .map(|((client, _), repo)| client.publishing(repo));
         execute_ship(
             &fresh,
             &vcs,
