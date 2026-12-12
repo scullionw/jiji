@@ -56,6 +56,7 @@ struct Card<P, O> {
     outcome: Option<O>,
     error: Option<String>,
     loading: bool,
+    running: bool,
     seq: u64,
 }
 
@@ -66,6 +67,7 @@ impl<P, O> Card<P, O> {
             outcome: None,
             error: None,
             loading: false,
+            running: false,
             seq: 0,
         }
     }
@@ -115,12 +117,10 @@ pub struct PublishView {
 
     plan_head: Option<SubmitHead>,
     submit: Card<Preview<SubmitPlan>, SubmitOutcome>,
-    publishing: bool,
     changing_readiness: bool,
 
     land_for: Option<String>,
     land: Card<Preview<LandPlan>, LandOutcome>,
-    landing: bool,
     /// The run's user-steerable rules. Changing either re-plans: the
     /// options shape the plan itself.
     land_method: Option<MergeMethod>,
@@ -130,7 +130,6 @@ pub struct PublishView {
     submit_options: SubmitOptions,
 
     ship: Card<Preview<jiji_forge::ShipPlan>, ShipOutcome>,
-    shipping: bool,
 
     queueing: bool,
     queue_error: Option<String>,
@@ -142,7 +141,6 @@ pub struct PublishView {
     /// column and runs only when confirmed there.
     takeover_for: Option<u64>,
     takeover: Card<Preview<TakeOverPlan>, TakeOverOutcome>,
-    taking_over: bool,
     /// The stack to show once the stacks have been read again: the one a
     /// take-over just put their pull request in.
     follow: Option<String>,
@@ -289,23 +287,19 @@ impl PublishView {
             open: HashSet::new(),
             plan_head: None,
             submit: Card::new(),
-            publishing: false,
             changing_readiness: false,
             land_for: None,
             land: Card::new(),
-            landing: false,
             land_method: None,
             land_bypass: false,
             submit_options: SubmitOptions::default(),
             ship: Card::new(),
-            shipping: false,
             queueing: false,
             queue_error: None,
             resuming: false,
             resume_error: None,
             takeover_for: None,
             takeover: Card::new(),
-            taking_over: false,
             follow: None,
             review_for: None,
             review_name,
@@ -342,12 +336,12 @@ impl PublishView {
     }
 
     fn executing(&self) -> bool {
-        self.publishing
+        self.submit.running
             || self.changing_readiness
-            || self.landing
-            || self.shipping
+            || self.land.running
+            || self.ship.running
             || self.queueing
-            || self.taking_over
+            || self.takeover.running
     }
 
     fn selected_stack(&self) -> Option<Cow<'_, PublishStack>> {
@@ -494,7 +488,7 @@ impl PublishView {
     /// The palette's "Land <bookmark>…" and "Ship … to trunk…" rows land
     /// here: open the stack's plan card, the same as clicking its row.
     fn take_intents(&mut self, cx: &mut Context<Self>) {
-        if self.stacks_loading {
+        if self.stacks_loading || self.executing() {
             return;
         }
         let intent = self.app.update(cx, |model, _| {
@@ -610,7 +604,7 @@ impl PublishView {
         let Some(plan) = &self.land.plan else {
             return;
         };
-        if self.queueing || self.landing || !crate::logic::autoland::can_queue(plan) {
+        if self.queueing || self.land.running || !crate::logic::autoland::can_queue(plan) {
             return;
         }
         self.queueing = true;
@@ -806,7 +800,7 @@ impl PublishView {
     }
 
     fn refresh_selected(&mut self, cx: &mut Context<Self>) {
-        self.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
+        self.refresh_prs(cx);
         let Some(stack) = self.selected_stack().map(Cow::into_owned) else {
             return;
         };
@@ -2723,6 +2717,7 @@ mod tests {
                 view.takeover.error,
                 Some(format!("{what} changed since this plan was made; review the updated plan and take it over again"))
             );
+            assert!(view.takeover.plan.is_none(), "a refused preview cannot run again");
             assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });

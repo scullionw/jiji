@@ -63,38 +63,27 @@ impl PublishView {
         if self.executing() || !plan.blockers.is_empty() {
             return;
         }
-        self.taking_over = true;
-        self.takeover.error = None;
-        cx.notify();
         let follow = (!plan.giving_back).then(|| plan.branch.clone());
         let ran = self
             .app
             .read(cx)
             .bg(cx, move |host| host.take_over(&repo, &plan));
-        cx.spawn(async move |this, cx| {
-            let result = ran.await;
-            let _ = this.update(cx, |this, cx| {
-                this.taking_over = false;
-                match result {
-                    Ok(outcome) => {
-                        if !outcome.failed {
-                            this.follow = follow;
-                        }
-                        this.takeover.outcome = Some(outcome);
-                        // The stacks are read again for what GitHub has.
-                        this.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
-                    }
-                    Err(error) => this.takeover.error = Some(error.message),
+        self.run_card(
+            |view| &mut view.takeover,
+            ran,
+            move |this, cx| {
+                if this.takeover.outcome.as_ref().is_some_and(|o| !o.failed) {
+                    this.follow = follow;
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                this.refresh_prs(cx);
+            },
+            cx,
+        );
     }
 
     /// Close the card: nothing was run, or what ran has been read.
     pub(in crate::views::publish) fn dismiss_take_over(&mut self, cx: &mut Context<Self>) {
-        if self.taking_over {
+        if self.takeover.running {
             return;
         }
         self.takeover_for = None;

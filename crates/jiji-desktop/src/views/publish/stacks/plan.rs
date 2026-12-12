@@ -313,7 +313,7 @@ impl PublishView {
             ));
             return sections;
         }
-        let Some(plan) = self.land.plan.clone() else {
+        let Some(plan) = &self.land.plan else {
             return sections;
         };
         if !plan.actions.is_empty() {
@@ -371,7 +371,7 @@ impl PublishView {
             ));
             return sections;
         }
-        let Some(plan) = self.submit.plan.clone() else {
+        let Some(plan) = &self.submit.plan else {
             return sections;
         };
         if !plan.actions.is_empty() {
@@ -379,7 +379,7 @@ impl PublishView {
                 "This publish",
                 plan.actions
                     .iter()
-                    .map(|action| submit_step_text(&plan, action))
+                    .map(|action| submit_step_text(plan, action))
                     .collect(),
             ));
         }
@@ -426,7 +426,7 @@ impl PublishView {
         // link, and always while one exists to dissolve.
         let linked = stack.github_stack.is_some();
         if plan.segments.len() >= 2 || linked {
-            let wanted = stack_link_wanted(&plan, linked);
+            let wanted = stack_link_wanted(plan, linked);
             sections.side.push(
                 v_flex()
                     .gap(px(8.))

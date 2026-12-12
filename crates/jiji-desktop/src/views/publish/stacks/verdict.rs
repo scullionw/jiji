@@ -391,9 +391,7 @@ impl PublishView {
             };
             verdict = verdict.action(btn("land-again", "Check again").primary().large().on_click(
                 cx.listener(|this, _, _, cx| {
-                    if let Some(head) = this.land_for.clone() {
-                        this.load_land_plan(head, cx);
-                    }
+                    this.replan_land(cx);
                 }),
             ));
             return verdict;
@@ -410,9 +408,7 @@ impl PublishView {
                     Some(
                         btn("land-retry", "Try again")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(head) = this.land_for.clone() {
-                                    this.load_land_plan(head, cx);
-                                }
+                                this.replan_land(cx);
                             }))
                             .into_any_element(),
                     ),
@@ -490,7 +486,7 @@ impl PublishView {
                 if !plan.actions.is_empty() {
                     let mut land = btn(
                         "land-go",
-                        if self.landing {
+                        if self.land.running {
                             "Landing…"
                         } else {
                             manual_land_label(plan)
@@ -556,22 +552,6 @@ impl PublishView {
         if job_active {
             verdict.footnote = Some("Another stack is auto-landing. Stop it to start this one.");
         }
-        if let Some(error) = &self.land.error {
-            verdict.error = Some((
-                error.clone(),
-                Some(
-                    btn("land-retry", "Try again")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(head) = this.land_for.clone() {
-                                this.load_land_plan(head, cx);
-                            }
-                        }))
-                        .into_any_element(),
-                ),
-            ));
-        } else if let Some(error) = &self.queue_error {
-            verdict.error = Some((error.clone(), None));
-        }
         verdict
     }
 
@@ -628,7 +608,7 @@ impl PublishView {
                 verdict = verdict.action(
                     btn(
                         "submit-go",
-                        if self.publishing {
+                        if self.submit.running {
                             "Publishing…"
                         } else if published {
                             "Publish updates"
@@ -719,14 +699,14 @@ impl PublishView {
             verdict = verdict.action(
                 btn("ship-cancel", "Cancel")
                     .large()
-                    .disabled(self.shipping)
+                    .disabled(self.ship.running)
                     .on_click(back),
             );
             if !plan.actions.is_empty() {
                 verdict = verdict.action(
                     btn(
                         "ship-go",
-                        if self.shipping {
+                        if self.ship.running {
                             "Shipping…".to_owned()
                         } else {
                             format!("Ship to {trunk}")
@@ -766,7 +746,7 @@ impl PublishView {
         let close = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
             btn(id, label)
                 .large()
-                .disabled(self.taking_over)
+                .disabled(self.takeover.running)
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_take_over(cx)))
         };
         if self.takeover.loading {
@@ -777,7 +757,7 @@ impl PublishView {
             let mut verdict = Verdict::new(
                 t.danger,
                 Glyph::Icon(IconName::CircleAlert),
-                "Could not read the pull request",
+                "Could not complete the request",
             )
             .action(close("take-over-close", "Close", cx));
             if let Some(error) = &self.takeover.error {
@@ -833,7 +813,7 @@ impl PublishView {
             .action(
                 btn(
                     "take-over-go",
-                    match (self.taking_over, plan.giving_back) {
+                    match (self.takeover.running, plan.giving_back) {
                         (true, false) => "Taking over…",
                         (true, true) => "Giving back…",
                         (false, false) => "Take over",
@@ -853,7 +833,7 @@ impl PublishView {
 
     /// Back from the ship plan to the stack's usual one.
     pub(super) fn leave_ship(&mut self, cx: &mut Context<Self>) {
-        if self.shipping {
+        if self.ship.running {
             return;
         }
         self.ship.clear();

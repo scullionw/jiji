@@ -132,6 +132,41 @@ impl PublishView {
         self.load_card(|view| &mut view.submit, planned, cx);
     }
 
+    /// Plan again after an error. A refused preview must not be runnable again.
+    fn run_card<P: 'static, O: 'static>(
+        &mut self,
+        card: fn(&mut Self) -> &mut Card<P, O>,
+        ran: gpui::Task<HostResult<O>>,
+        success: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        card(self).running = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = ran.await;
+            let _ = this.update(cx, |this, cx| {
+                let state = card(this);
+                state.running = false;
+                match result {
+                    Ok(outcome) => {
+                        state.outcome = Some(outcome);
+                        success(this, cx);
+                    }
+                    Err(error) => {
+                        state.plan = None;
+                        state.error = Some(error.message);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh_prs(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
+    }
+
     pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
         let (Some(plan), Some(head), Some(repo)) = (
             self.submit.plan.clone(),
@@ -140,33 +175,14 @@ impl PublishView {
         ) else {
             return;
         };
-        if self.publishing || !plan.blockers.is_empty() {
+        if self.executing() || !plan.blockers.is_empty() {
             return;
         }
-        self.publishing = true;
-        self.submit.error = None;
-        cx.notify();
         let ran = self
             .app
             .read(cx)
             .bg(cx, move |host| host.submit_stack(&repo, &head, &plan));
-        cx.spawn(async move |this, cx| {
-            let result = ran.await;
-            let _ = this.update(cx, |this, cx| {
-                this.publishing = false;
-                match result {
-                    Ok(outcome) => {
-                        this.submit.outcome = Some(outcome);
-                        // Fresh badges and PR counts follow what just
-                        // landed on GitHub.
-                        this.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
-                    }
-                    Err(error) => this.submit.error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_card(|view| &mut view.submit, ran, Self::refresh_prs, cx);
     }
 
     pub(super) fn load_land_plan(&mut self, head_bookmark: String, cx: &mut Context<Self>) {
@@ -183,7 +199,7 @@ impl PublishView {
     }
 
     pub(super) fn replan_land(&mut self, cx: &mut Context<Self>) {
-        if let (Some(head), false) = (self.land_for.clone(), self.landing) {
+        if let (Some(head), false) = (self.land_for.clone(), self.land.running) {
             self.load_land_plan(head, cx);
         }
     }
@@ -201,36 +217,23 @@ impl PublishView {
     }
 
     pub(super) fn land_stack(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(head), Some(repo)) =
-            (self.land.plan.clone(), self.land_for.clone(), self.repo_path(cx))
+        let (Some(plan), Some(repo)) = (self.land.plan.clone(), self.repo_path(cx))
         else {
             return;
         };
-        if self.landing || !plan.blockers.is_empty() {
+        if self.executing() || !plan.blockers.is_empty() {
             return;
         }
-        self.landing = true;
-        self.land.error = None;
-        cx.notify();
         let ran = self.app.read(cx).bg(cx, {
             let repo = repo.clone();
-            move |host| host.land_stack(&repo, &head, &plan)
+            move |host| host.land_stack(&repo, &plan.head_bookmark, &plan)
         });
-        cx.spawn(async move |this, cx| {
-            let result = ran.await;
-            let _ = this.update(cx, |this, cx| {
-                this.landing = false;
-                match result {
-                    Ok(outcome) => {
-                        this.land.outcome = Some(outcome);
-                        this.after_run(&repo, cx);
-                    }
-                    Err(error) => this.land.error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_card(
+            |view| &mut view.land,
+            ran,
+            move |this, cx| this.after_run(&repo, cx),
+            cx,
+        );
     }
 
     pub(super) fn load_ship_plan(&mut self, head_change: String, cx: &mut Context<Self>) {
@@ -250,34 +253,19 @@ impl PublishView {
         let (Some(plan), Some(repo)) = (self.ship.plan.clone(), self.repo_path(cx)) else {
             return;
         };
-        if self.shipping || !plan.blockers.is_empty() || plan.actions.is_empty() {
+        if self.executing() || !plan.blockers.is_empty() || plan.actions.is_empty() {
             return;
         }
-        self.shipping = true;
-        self.ship.error = None;
-        cx.notify();
         let ran = self.app.read(cx).bg(cx, {
             let repo = repo.clone();
             move |host| host.ship_stack(&repo, &plan)
         });
-        cx.spawn(async move |this, cx| {
-            let result = ran.await;
-            let _ = this.update(cx, |this, cx| {
-                this.shipping = false;
-                match result {
-                    Ok(outcome) => {
-                        this.ship.outcome = Some(outcome);
-                        this.after_run(&repo, cx);
-                    }
-                    Err(error) => {
-                        this.ship.plan = None;
-                        this.ship.error = Some(error.message);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_card(
+            |view| &mut view.ship,
+            ran,
+            move |this, cx| this.after_run(&repo, cx),
+            cx,
+        );
     }
 
     pub(super) fn confirm_readiness(
