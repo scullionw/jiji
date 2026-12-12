@@ -1957,11 +1957,7 @@ impl RepoBackend for JjBackend {
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
-        if operation_id.is_some_and(|id| id != short_operation_id(repo.op_id())) {
-            return Err(BackendError::MutationFailed(
-                "The repository changed. Refresh and check the rebase again.".into(),
-            ));
-        }
+        check_operation(&repo, operation_id, "rebase")?;
         let (commit, destinations) = rebase::inputs(
             &workspace,
             &repo,
@@ -2082,14 +2078,16 @@ impl RepoBackend for JjBackend {
         })
     }
 
-    fn move_bookmark(
+    fn move_bookmark_at_operation(
         &self,
         path: &Path,
         name: &str,
         change_id: &str,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
+        check_operation(&repo, operation_id, "bookmark")?;
         let name = name.trim();
         let target = repo.view().get_local_bookmark(RefName::new(name)).clone();
         if target.is_absent() {
@@ -3712,6 +3710,19 @@ fn complete_newline(text: &str) -> String {
 
 fn short_operation_id(op_id: &OperationId) -> String {
     op_id.hex().chars().take(12).collect()
+}
+
+fn check_operation(
+    repo: &ReadonlyRepo,
+    expected: Option<&str>,
+    action: &str,
+) -> Result<(), BackendError> {
+    if expected.is_some_and(|id| id != short_operation_id(repo.op_id())) {
+        return Err(BackendError::MutationFailed(format!(
+            "The repository changed. Refresh and check the {action} again."
+        )));
+    }
+    Ok(())
 }
 
 struct TrunkRef {
@@ -13133,6 +13144,30 @@ mod tests {
         assert_eq!(targets, expected);
         let bookmark = merged.bookmarks.iter().find(|b| b.name == "release").unwrap();
         assert!(item.targets.contains(&bookmark.target));
+
+        let choose = |id: &str| backend.move_bookmark_at_operation(
+            dir.path(), item.bookmark_name().unwrap(), id, Some(&merged.operations[0].id),
+        );
+        let moved = choose(&bookmark.target).unwrap();
+        assert!(choose(&item.targets[1])
+            .unwrap_err()
+            .to_string()
+            .contains("changed"));
+        let resolved = backend.open(dir.path()).unwrap();
+        assert!(!resolved.conflicts.iter().any(|c| c.id == item.id));
+        assert_eq!(
+            resolved
+                .bookmarks
+                .iter()
+                .find(|b| b.name == "release")
+                .unwrap()
+                .target,
+            bookmark.target
+        );
+        backend
+            .revert_operation(dir.path(), moved.operation_id.as_deref().unwrap())
+            .unwrap();
+        assert!(backend.open(dir.path()).unwrap().conflicts.contains(item));
     }
 
     #[test]

@@ -6,7 +6,9 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight,
     MouseButton, MouseDownEvent, Role, ScrollHandle, SharedString, Window,
 };
-use jiji_core::snapshot::{ConflictItem, ConflictKind, ConflictSide, RepoSnapshot};
+use jiji_core::snapshot::{
+    ConflictItem, ConflictKind, ConflictSide, MutationOutcome, RepoSnapshot,
+};
 
 use crate::app::{app, AppModel};
 use crate::logic::conflicts::{
@@ -27,11 +29,9 @@ const INSET: f32 = 24.;
 pub struct ConflictsView {
     app: Entity<AppModel>,
     focus: FocusHandle,
-    /// The side-pick in flight: change, path, side.
-    taking: Option<(String, String, ConflictSide)>,
+    busy: Option<String>,
     /// The last refusal, shown under the item it belongs to.
     error: Option<(String, String)>,
-    updating: bool,
     scroll: ScrollHandle,
 }
 
@@ -48,75 +48,31 @@ impl ConflictsView {
         Self {
             app,
             focus: cx.focus_handle(),
-            taking: None,
+            busy: None,
             error: None,
-            updating: false,
             scroll: ScrollHandle::new(),
         }
     }
 
-    /// Hand the file to the external merge tool. One tool window at a
-    /// time: while any resolve is in flight (from here or the diff
-    /// surface), every button waits.
-    fn resolve(&mut self, item: String, change: String, path: String, cx: &mut Context<Self>) {
-        self.error = None;
-        let task = self
-            .app
-            .update(cx, |model, cx| model.resolve_conflict(change, path, cx));
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(error) = result {
-                    this.error = Some((item, error.message));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Keep one side wholesale — instant, no tool window to wait on.
-    fn take(
+    fn run(
         &mut self,
         item: String,
-        change: String,
-        path: String,
-        side: ConflictSide,
         cx: &mut Context<Self>,
+        start: impl FnOnce(
+            &mut AppModel,
+            &mut Context<AppModel>,
+        ) -> gpui::Task<crate::host::HostResult<MutationOutcome>>,
     ) {
+        if self.busy.is_some() {
+            return;
+        }
         self.error = None;
-        self.taking = Some((change.clone(), path.clone(), side));
-        let task = self.app.update(cx, |model, cx| {
-            model.mutate(cx, move |backend, repo| {
-                backend.resolve_conflict_take(repo, &change, &path, side)
-            })
-        });
+        self.busy = Some(item.clone());
+        let task = self.app.update(cx, start);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.taking = None;
-                if let Err(error) = result {
-                    this.error = Some((item, error.message));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// `jj workspace update-stale` for the workspace Jiji has open.
-    fn update_workspace(&mut self, item: String, cx: &mut Context<Self>) {
-        self.error = None;
-        self.updating = true;
-        let task = self.app.update(cx, |model, cx| {
-            model.mutate(cx, |backend, repo| backend.update_stale_workspace(repo))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.updating = false;
+                this.busy = None;
                 if let Err(error) = result {
                     this.error = Some((item, error.message));
                 }
@@ -218,6 +174,8 @@ impl ConflictsView {
             .border_b_1()
             .border_color(t.border2)
             .child(self.render_head(item, cx));
+        let resolving = self.app.read(cx).ui().resolving_conflict.clone();
+        let busy = resolving.is_some() || self.busy.is_some();
         match item.kind {
             ConflictKind::File => {
                 let tool = snapshot.resolve_tool.as_deref().map(merge_tool_label);
@@ -225,8 +183,6 @@ impl ConflictsView {
                 // Taking a side needs no merge tool, so it can render when
                 // Resolve cannot.
                 let takeable = can_take_side(snapshot, item.node_id.as_deref());
-                let resolving = self.app.read(cx).ui().resolving_conflict.clone();
-                let busy = resolving.is_some() || self.taking.is_some();
                 let mut paths = v_flex()
                     .gap(px(2.))
                     .pl(px(INSET))
@@ -321,13 +277,14 @@ impl ConflictsView {
                                 .tooltip(tip)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.take(
-                                            item_id.clone(),
-                                            change.clone(),
-                                            path.clone(),
-                                            side,
-                                            cx,
-                                        )
+                                        let (change, path) = (change.clone(), path.clone());
+                                        this.run(item_id.clone(), cx, |model, cx| {
+                                            model.mutate(cx, move |backend, repo| {
+                                                backend.resolve_conflict_take(
+                                                    repo, &change, &path, side,
+                                                )
+                                            })
+                                        })
                                     },
                                 )),
                             );
@@ -353,7 +310,9 @@ impl ConflictsView {
                             ))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.resolve(item_id.clone(), change.clone(), path.clone(), cx)
+                                    this.run(item_id.clone(), cx, |model, cx| {
+                                        model.resolve_conflict(change.clone(), path.clone(), cx)
+                                    })
                                 },
                             )),
                         );
@@ -374,49 +333,63 @@ impl ConflictsView {
                 row = row.child(paths);
             }
             ConflictKind::Bookmark => {
-                let mut targets = h_flex().gap(px(8.)).pl(px(INSET)).overflow_hidden().child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(TEXT_XS))
-                        .text_color(t.text3)
-                        .child("Could point to"),
-                );
+                let mut targets = v_flex().gap(px(4.)).pl(px(INSET));
                 for (index, id) in item.targets.iter().enumerate() {
-                    let target = find_node(snapshot, id);
-                    let mut chip = h_flex()
+                    let title = find_node(snapshot, id)
+                        .map(|n| summary_of(&n.description))
+                        .unwrap_or_default();
+                    let (app, jump) = (self.app.clone(), id.clone());
+                    let chip = h_flex()
                         .id(SharedString::from(format!("target-{}-{index}", item.id)))
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .min_w_0()
-                        // Room for a summary line whole; a narrow row
-                        // shrinks the candidates side by side.
-                        .max_w(px(480.))
-                        .h(px(22.))
-                        .px(px(7.))
+                        .flex_1()
+                        .h(px(26.))
                         .rounded(px(RADIUS_S))
-                        .border_1()
-                        .border_color(t.border1)
-                        .text_size(px(TEXT_XS))
+                        .text_size(px(TEXT_S))
                         .text_color(t.text2)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(t.mono.clone())
-                                .child(id.clone()),
-                        );
-                    let title = target.map(|n| summary_of(&n.description)).unwrap_or_default();
-                    if !title.is_empty() {
-                        chip = chip.child(div().min_w(px(20.)).flex_shrink_1().child(truncated(title.to_owned())));
-                    }
-                    let (app, id) = (self.app.clone(), id.clone());
-                    chip = chip
                         .role(Role::Button)
                         .aria_label(format!("Go to {id} {title}"))
                         .tabbable(cx)
                         .cursor_pointer()
-                        .hover(|s| s.bg(t.bg_hover).border_color(Theme::fade(t.accent, 0.5)).text_color(t.accent_strong))
+                        .hover(|s| s.bg(t.bg_hover).text_color(t.accent_strong))
                         .tooltip(tooltip(format!("Go to {id}")))
-                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.reveal_change(id.clone(), cx)));
-                    targets = targets.child(chip);
+                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.reveal_change(jump.clone(), cx)))
+                        .child(div().flex_shrink_0().font_family(t.mono.clone()).child(id.clone()))
+                        .child(div().min_w_0().child(truncated(title.to_owned())));
+                    let mut line = h_flex().gap(px(8.)).child(chip);
+                    if let (Some(name), Some(op)) =
+                        (item.bookmark_name(), snapshot.operations.first())
+                    {
+                        let (name, target, op, key) =
+                            (name.to_owned(), id.clone(), op.id.clone(), item.id.clone());
+                        line = line.child(
+                            btn(
+                                SharedString::from(format!("point-{key}-{index}")),
+                                "Point here",
+                            )
+                            .small()
+                            .disabled(busy)
+                            .tooltip(format!("Resolve {name} by pointing it to {target}"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let (name, target, op) =
+                                        (name.clone(), target.clone(), op.clone());
+                                    this.run(key.clone(), cx, |model, cx| {
+                                        model.mutate(cx, move |backend, repo| {
+                                            backend.move_bookmark_at_operation(
+                                                repo,
+                                                &name,
+                                                &target,
+                                                Some(&op),
+                                            )
+                                        })
+                                    })
+                                },
+                            )),
+                        );
+                    }
+                    targets = targets.child(line);
                 }
                 row = row.child(targets);
             }
@@ -438,7 +411,7 @@ impl ConflictsView {
                             .child(
                                 btn(
                                     SharedString::from(format!("update-{}", item.id)),
-                                    if self.updating {
+                                    if self.busy.as_ref() == Some(&item.id) {
                                         "Updating…"
                                     } else {
                                         "Update workspace"
@@ -446,14 +419,16 @@ impl ConflictsView {
                                 )
                                 .small()
                                 .armed(true)
-                                .disabled(self.updating)
+                                .disabled(busy)
                                 .tooltip(
                                     "Record on-disk edits, then check out the repo's current \
                                      position (jj workspace update-stale)",
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.update_workspace(item_id.clone(), cx)
+                                        this.run(item_id.clone(), cx, |model, cx| {
+                                            model.mutate(cx, |backend, repo| backend.update_stale_workspace(repo))
+                                        })
                                     },
                                 )),
                             ),

@@ -3,7 +3,7 @@
 //! called, what the filter finds, and what is chosen when rows can be
 //! marked. No UI types.
 
-use jiji_core::snapshot::{ConflictKind, GraphNode, RepoSnapshot};
+use jiji_core::snapshot::{GraphNode, RepoSnapshot};
 
 /// One name a row of the list wears.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +49,7 @@ fn has_local_bookmark(snapshot: &RepoSnapshot, node: &GraphNode, name: &str) -> 
         .iter()
         .any(|b| b.is_local && b.name == name && b.target == node.id)
         || snapshot.conflicts.iter().any(|c| {
-            c.kind == ConflictKind::Bookmark
-                && c.id.strip_prefix("bookmark-") == Some(name)
+            c.bookmark_name() == Some(name)
                 && c.targets.contains(&node.id)
         })
 }
@@ -281,7 +280,7 @@ mod tests {
         );
         snapshot.conflicts.push(ConflictItem {
             id: "bookmark-main".into(),
-            kind: ConflictKind::Bookmark,
+            kind: jiji_core::snapshot::ConflictKind::Bookmark,
             summary: String::new(),
             node_id: None,
             paths: vec![],

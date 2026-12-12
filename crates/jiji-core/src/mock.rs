@@ -311,7 +311,7 @@ pub fn mutation_outcome(
                 if snapshot
                     .conflicts
                     .iter()
-                    .any(|c| c.kind == ConflictKind::Bookmark && c.id == format!("bookmark-{name}"))
+                    .any(|c| c.bookmark_name() == Some(name.as_str()))
                 {
                     return refused(format!(
                         "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
@@ -562,7 +562,12 @@ pub fn mutation_outcome(
         MockMutation::MoveBookmark { name, target } => {
             let bookmark = find_bookmark(snapshot, name)?;
             find(target)?;
-            if bookmark.target == *target {
+            if bookmark.target == *target
+                && !snapshot
+                    .conflicts
+                    .iter()
+                    .any(|c| c.bookmark_name() == Some(name.as_str()))
+            {
                 return Ok(MutationOutcome {
                     operation_id: None,
                     summary: format!("{name} already points at {target}"),
@@ -763,7 +768,7 @@ pub fn mutation_outcome(
                 if snapshot
                     .conflicts
                     .iter()
-                    .any(|c| c.kind == ConflictKind::Bookmark && c.id == format!("bookmark-{name}"))
+                    .any(|c| c.bookmark_name() == Some(name.as_str()))
                 {
                     return Err(BackendError::MutationFailed(format!(
                         "Bookmark \u{201c}{name}\u{201d} is conflicted; repoint it \
@@ -2345,6 +2350,9 @@ fn set_working_copy(snapshot: &mut RepoSnapshot, id: &str) {
 /// list and in the workstream labels. Answers the target's commit id, for
 /// the operation's description.
 fn repoint_bookmark(snapshot: &mut RepoSnapshot, name: &str, target: &str) -> String {
+    snapshot
+        .conflicts
+        .retain(|c| c.bookmark_name() != Some(name));
     let mut commit = String::new();
     for node in &mut snapshot.nodes {
         node.bookmarks.retain(|b| b != name);

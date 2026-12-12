@@ -5,7 +5,7 @@
 //! which has the whole repository, has the last word on every rule here.
 //! No UI types.
 
-use jiji_core::snapshot::{BookmarkState, ConflictKind, GraphNode, RepoSnapshot};
+use jiji_core::snapshot::{BookmarkState, GraphNode, RepoSnapshot};
 
 use super::inspect::{find_node, is_ancestor};
 use super::picker::{bare_name, local_bookmarks_on, row_labels};
@@ -170,8 +170,7 @@ pub fn movable_bookmarks<'a>(snapshot: &'a RepoSnapshot, first: &str) -> Vec<&'a
         .filter(|b| b.is_local && !b.is_trunk && b.target == first)
         .filter(|b| {
             !snapshot.conflicts.iter().any(|c| {
-                c.kind == ConflictKind::Bookmark
-                    && c.id.strip_prefix("bookmark-") == Some(b.name.as_str())
+                c.bookmark_name() == Some(b.name.as_str())
             })
         })
         .collect()
@@ -549,7 +548,7 @@ mod tests {
         });
         snapshot.conflicts.push(ConflictItem {
             id: "bookmark-torn".into(),
-            kind: ConflictKind::Bookmark,
+            kind: jiji_core::snapshot::ConflictKind::Bookmark,
             summary: String::new(),
             node_id: None,
             paths: vec![],

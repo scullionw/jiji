@@ -504,6 +504,17 @@ pub trait RepoBackend: Send + Sync {
         path: &Path,
         name: &str,
         change_id: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.move_bookmark_at_operation(path, name, change_id, None)
+    }
+
+    /// Pin a conflict choice to the operation that supplied the candidates.
+    fn move_bookmark_at_operation(
+        &self,
+        path: &Path,
+        name: &str,
+        change_id: &str,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Rename a local bookmark (`jj bookmark rename <old> <new>`). Like the
@@ -1137,11 +1148,25 @@ impl MockBackend {
     fn mutate(
         &self,
         path: &Path,
+        mutation: crate::mock::MockMutation,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.mutate_at(path, None, mutation)
+    }
+
+    fn mutate_at(
+        &self,
+        path: &Path,
+        operation_id: Option<&str>,
         mut mutation: crate::mock::MockMutation,
     ) -> Result<MutationOutcome, BackendError> {
         use crate::mock::MockMutation::{RestoreFile, RestoreVersion, Split, SquashInto};
 
         let snapshot = self.overlaid_snapshot(path)?;
+        if operation_id.is_some_and(|op| snapshot.operations.first().is_none_or(|o| o.id != op)) {
+            return Err(BackendError::MutationFailed(
+                "The repository changed. Refresh and try again.".into(),
+            ));
+        }
         // The UI pins file actions to commits. The fixture history replays
         // them by node ID after validating the version currently shown.
         if let RestoreFile { id, .. }
@@ -1531,10 +1556,11 @@ impl RepoBackend for MockBackend {
         change_id: &str,
         destinations: &[String],
         with_descendants: bool,
-        _operation_id: Option<&str>,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
+        self.mutate_at(
             path,
+            operation_id,
             crate::mock::MockMutation::Rebase {
                 id: change_id.to_owned(),
                 destinations: destinations.to_vec(),
@@ -1558,14 +1584,16 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn move_bookmark(
+    fn move_bookmark_at_operation(
         &self,
         path: &Path,
         name: &str,
         change_id: &str,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
+        self.mutate_at(
             path,
+            operation_id,
             crate::mock::MockMutation::MoveBookmark {
                 name: name.trim().to_owned(),
                 target: change_id.to_owned(),

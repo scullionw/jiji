@@ -388,6 +388,16 @@ pub struct ConflictItem {
     pub workspace: Option<String>,
 }
 
+impl ConflictItem {
+    pub fn bookmark_name(&self) -> Option<&str> {
+        if self.kind == ConflictKind::Bookmark {
+            self.id.strip_prefix("bookmark-")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConflictKind {
