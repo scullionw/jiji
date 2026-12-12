@@ -2947,11 +2947,12 @@ impl RepoBackend for JjBackend {
             });
         }
         tx.repo_mut().set_view(reverted_view);
-        let new_repo = finish_mutation(
+        let new_repo = finish_workspace_change(
             &mut workspace,
             &repo,
             tx,
             format!("revert operation {}", bad_op.id().hex()),
+            Some(parent_repo.view()),
         )?;
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
@@ -2986,11 +2987,12 @@ impl RepoBackend for JjBackend {
         }
         let mut tx = repo.start_transaction();
         tx.repo_mut().set_view(restored_view);
-        let new_repo = finish_mutation(
+        let new_repo = finish_workspace_change(
             &mut workspace,
             &repo,
             tx,
             format!("restore to operation {}", target_op.id().hex()),
+            Some(&target_view),
         )?;
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
@@ -3517,28 +3519,10 @@ impl RepoBackend for JjBackend {
                 target_change: None,
             });
         }
-        let options = git::GitSubprocessOptions::from_settings(workspace.settings())
-            .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
-        // Looked up before it is forgotten, as the CLI does; a folder that
-        // is gone has no worktree to unlink.
-        let folder = repo
-            .loader()
-            .workspace_store()
-            .get_workspace_path(ws_name)
-            .ok()
-            .flatten()
-            .and_then(|folder| folder.canonicalize().ok());
         let mut tx = repo.start_transaction();
         pollster::block_on(tx.repo_mut().remove_workspace(ws_name)).map_err(mutation_err)?;
         let description = format!("forget workspace {}", ws_name.as_symbol());
-        let new_repo = finish_mutation(&mut workspace, &repo, tx, description)?;
-        // After the operation, and only a warning when it fails, as in the
-        // CLI: the workspace is forgotten either way.
-        if let Some(folder) = folder {
-            if let Err(err) = git::unlink_worktree(new_repo.store(), options, &folder) {
-                tracing::warn!(%err, folder = %folder.display(), "could not unlink the Git worktree");
-            }
-        }
+        let new_repo = finish_workspace_change(&mut workspace, &repo, tx, description, None)?;
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary: format!("Forgot workspace {name}"),
@@ -3602,7 +3586,10 @@ fn view_with_git_state_kept(
         local_tags: restored.local_tags.clone(),
         remote_views: restored.remote_views.clone(),
         git_refs: current.git_refs.clone(),
-        git_heads: current.git_heads.clone(),
+        git_heads: current.git_heads.iter()
+            .filter(|(name, _)| restored.wc_commit_ids.contains_key(*name))
+            .map(|(name, head)| (name.clone(), head.clone()))
+            .collect(),
         wc_commit_ids: restored.wc_commit_ids.clone(),
     }
 }
@@ -3686,16 +3673,82 @@ fn restore_for_stack(
     summary: String,
 ) -> Result<MutationOutcome, BackendError> {
     let view = pollster::block_on(restored.view()).map_err(mutation_err)?;
-    let view = view_with_git_state_kept(view.store_view(), repo.view().store_view());
     let mut tx = repo.start_transaction();
-    tx.repo_mut().set_view(view);
+    tx.repo_mut().set_view(view_with_git_state_kept(view.store_view(), repo.view().store_view()));
     let description = format!("{prefix}{}", restored.id().hex());
-    let new_repo = finish_mutation(workspace, repo, tx, description)?;
+    let new_repo = finish_workspace_change(workspace, repo, tx, description, Some(&view))?;
     Ok(MutationOutcome {
         operation_id: Some(short_operation_id(new_repo.op_id())),
         summary,
         target_change: working_copy_change(workspace, &new_repo)?,
     })
+}
+
+/// Workspace membership lives in the operation log, Git worktrees do not.
+/// Recreate only the link, HEAD and index. Never check out over edits left
+/// in a forgotten folder. Redo and revert use the same path as forget.
+fn finish_workspace_change(
+    workspace: &mut Workspace,
+    repo: &Arc<ReadonlyRepo>,
+    mut tx: Transaction,
+    description: String,
+    restored: Option<&View>,
+) -> Result<Arc<ReadonlyRepo>, BackendError> {
+    let before = repo.view().wc_commit_ids();
+    let after = tx.repo().view().wc_commit_ids();
+    if before.keys().eq(after.keys()) {
+        return finish_mutation(workspace, repo, tx, description);
+    }
+    let Ok(git_backend) = git::get_git_backend(repo.store()) else {
+        return finish_mutation(workspace, repo, tx, description);
+    };
+    let options = git::GitSubprocessOptions::from_settings(workspace.settings())
+        .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
+    let folders = repo.loader().workspace_store();
+    let removed: Vec<_> = before.keys().filter(|name| !after.contains_key(*name))
+        .filter_map(|name| folders.get_workspace_path(name).ok().flatten())
+        .collect();
+    let added: Vec<_> = after.iter().filter(|(name, _)| !before.contains_key(*name))
+        .map(|(name, id)| (name.clone(), id.clone())).collect();
+    let mut created = Vec::new();
+    let result = (|| {
+        for (name, id) in added {
+            let linked = restored.is_some_and(|v| v.git_head(&name).is_present());
+            let Some(folder) = folders.get_workspace_path(&name).map_err(mutation_err)? else {
+                if linked {
+                    return Err(mutation_err(format!("No folder recorded for {}", name.as_symbol())));
+                }
+                continue;
+            };
+            // An unborn HEAD has no git_heads entry. The ignore file is
+            // written by workspace add only for colocated workspaces.
+            if !linked && !folder.join(".jj/.gitignore").is_file() {
+                continue;
+            }
+            let loader = DefaultWorkspaceLoaderFactory.create(&folder).map_err(mutation_err)?;
+            if loader.repo_path().canonicalize().map_err(mutation_err)?
+                != workspace.repo_path().canonicalize().map_err(mutation_err)?
+                || folder.join(".git").symlink_metadata().is_ok()
+            {
+                return Err(mutation_err(format!("Cannot relink {} safely", folder.display())));
+            }
+            let wc = repo.store().get_commit(&id).map_err(mutation_err)?;
+            git::create_worktree(repo.store(), options.clone(), &folder).map_err(mutation_err)?;
+            created.push(folder.clone());
+            git::reset_head(tx.repo_mut(), &name, &folder, (None, &wc)).block_on().map_err(mutation_err)?;
+        }
+        finish_mutation(workspace, repo, tx, description)
+    })();
+    for folder in if result.is_ok() { removed } else { created } {
+        // A forgotten path may have been reused by an unrelated repository.
+        if git_backend.open_git_repo_at_workdir(&folder).is_err() {
+            continue;
+        }
+        if let Err(err) = git::unlink_worktree(repo.store(), options.clone(), &folder) {
+            tracing::warn!(%err, folder = %folder.display(), "could not unlink the Git worktree");
+        }
+    }
+    result
 }
 
 fn snapshot_err(err: impl std::fmt::Display) -> BackendError {
@@ -13607,6 +13660,32 @@ mod tests {
         assert!(!listed());
         assert!(!agent.join(".git").exists());
         assert_eq!(file(), "one\n");
+
+        std::fs::write(agent.join("file.txt"), "local edits\n").unwrap();
+        backend.undo(&root).unwrap();
+        assert!(listed());
+        assert_eq!(git(&agent, &["rev-parse", "HEAD"]), main);
+        assert!(git(&agent, &["status", "--porcelain"]).contains("file.txt"));
+        assert_eq!(file(), "local edits\n");
+        backend.redo(&root).unwrap();
+        assert!(!listed());
+        assert!(!agent.join(".git").exists());
+        assert_eq!(file(), "local edits\n");
+        backend.revert_operation(&root, &outcome.operation_id.unwrap()).unwrap();
+        assert!(listed());
+        assert_eq!(git(&agent, &["rev-parse", "HEAD"]), main);
+        assert_eq!(file(), "local edits\n");
+
+        let added = backend.open(&root).unwrap().operations[0].id.clone();
+        backend.forget_workspace(&root, "agent").unwrap();
+        std::fs::write(agent.join(".git"), "unrelated").unwrap();
+        assert!(backend.undo(&root).is_err());
+        assert_eq!(std::fs::read_to_string(agent.join(".git")).unwrap(), "unrelated");
+        assert!(backend.open(&root).unwrap().workspaces.iter().all(|w| w.name != "agent"));
+        std::fs::remove_file(agent.join(".git")).unwrap();
+        backend.restore_operation(&root, &added).unwrap();
+        assert_eq!(git(&agent, &["rev-parse", "HEAD"]), main);
+        assert_eq!(file(), "local edits\n");
     }
 
     #[test]
