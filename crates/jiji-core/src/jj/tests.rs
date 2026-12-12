@@ -6298,6 +6298,41 @@ fn colocated_recovery_preserves_the_primary_checkout() {
     );
 }
 
+#[test]
+fn colocated_recovery_keeps_a_committed_link_if_checkout_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, root, agent) = colocated_pair(dir.path());
+    let added = backend.open(&root).unwrap().operations[0].id.clone();
+    backend.forget_workspace(&root, "agent").unwrap();
+    std::fs::write(root.join("file.txt"), "a different tree\n").unwrap();
+    let (_guard, mut workspace, repo) = backend.begin_mutation(&root).unwrap();
+    let target = resolve_operation(&repo, &added)
+        .unwrap()
+        .view()
+        .block_on()
+        .unwrap();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut().set_view(view_with_git_state_kept(
+        target.store_view(),
+        repo.view().store_view(),
+    ));
+    // Move the working copy behind the transaction's back.
+    let empty = repo.store().root_commit().block_on();
+    workspace
+        .check_out(repo.op_id().clone(), None, &empty)
+        .block_on()
+        .unwrap();
+    let result =
+        finish_workspace_change(&mut workspace, &repo, tx, "restore".into(), Some(&target));
+    assert!(result.is_err());
+    let head = load_head(&workspace).unwrap();
+    assert!(head
+        .view()
+        .git_head(WorkspaceName::new("agent"))
+        .is_present());
+    assert!(agent.join(".git").is_file());
+}
+
 /// In a colocated repository the new workspace is a Git worktree on the
 /// commit it starts from, with jj's folder ignored. Forgetting it takes
 /// it off the list and unlinks the worktree, and its files stay.

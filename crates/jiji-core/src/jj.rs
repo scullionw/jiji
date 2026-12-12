@@ -3444,6 +3444,7 @@ impl RepoBackend for JjBackend {
             tx,
             description,
             workspace.workspace_name(),
+            || {},
         )?;
         let on: Vec<String> = parents
             .iter()
@@ -3655,7 +3656,9 @@ fn finish_workspace_change(
         .collect();
     let added: Vec<_> = after.iter().filter(|(name, _)| !before.contains_key(*name))
         .map(|(name, id)| (name.clone(), id.clone())).collect();
-    let mut created = Vec::new();
+    // Roll back new links only until the operation commits. A later
+    // checkout error leaves the new membership in force.
+    let mut unlink = Vec::new();
     let result = (|| {
         for (name, id) in added {
             // Restoring jj history never requires recreating a deleted
@@ -3689,12 +3692,13 @@ fn finish_workspace_change(
             }
             let wc = repo.store().get_commit(&id).map_err(mutation_err)?;
             git::create_worktree(repo.store(), options.clone(), &folder).map_err(mutation_err)?;
-            created.push(folder.clone());
+            unlink.push(folder.clone());
             git::reset_head(tx.repo_mut(), &name, &folder, (None, &wc)).block_on().map_err(mutation_err)?;
         }
-        finish_mutation(workspace, repo, tx, description)
+        let by = workspace.workspace_name().to_owned();
+        finish_mutation_by(workspace, repo, tx, description, &by, || unlink = removed)
     })();
-    for folder in if result.is_ok() { removed } else { created } {
+    for folder in unlink {
         // A forgotten path may have been reused by an unrelated repository.
         if git_backend.open_git_repo_at_workdir(&folder).is_err() {
             continue;
@@ -4244,7 +4248,7 @@ fn finish_mutation(
     op_description: String,
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
     let ws_name = workspace.workspace_name().to_owned();
-    finish_mutation_by(workspace, repo, tx, op_description, &ws_name)
+    finish_mutation_by(workspace, repo, tx, op_description, &ws_name, || {})
 }
 
 /// `finish_mutation` with the operation attributed to the workspace `by`,
@@ -4256,6 +4260,7 @@ fn finish_mutation_by(
     mut tx: Transaction,
     op_description: String,
     by: &WorkspaceName,
+    committed: impl FnOnce(),
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
     pollster::block_on(tx.repo_mut().rebase_descendants()).map_err(mutation_err)?;
 
@@ -4295,6 +4300,7 @@ fn finish_mutation_by(
     // redo in another workspace refuse it.
     tx.set_workspace_name(by);
     let new_repo = pollster::block_on(tx.commit(op_description)).map_err(mutation_err)?;
+    committed();
 
     if wc_moved {
         let new_wc_id = new_repo
