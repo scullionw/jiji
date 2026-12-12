@@ -1041,11 +1041,17 @@ the next safe point on macOS/Linux; Enter also stops an interactive session.
 An in-flight round finishes before stopping. Closed stdin in a pipeline does
 not stop the job.
 
-Progress and landing options are saved to `.jj/jiji/cli-autoland.json` inside
-the repository. `--state-file PATH` overrides this location for both `watch`
-and `jobs`. These records use the shared auto-land format, but are separate
-from the desktop's job store. `jobs` reports the last saved state, not proof
-that a process is still running.
+The desktop and CLI save progress and merge rules in `autoland.json` in the
+Jiji data directory. Each job belongs to one workspace and head bookmark.
+Stop a watch before resuming it in the other interface. Publish refreshes
+saved jobs when the window regains focus. Only the process running a watch
+can stop it.
+
+`jobs` shows the last saved state. The CLI also looks in the previous
+`.jj/jiji/cli-autoland.json` for stacks absent from the shared store.
+Resuming one saves subsequent progress in the shared store and leaves the
+original file intact. Use `--state-file PATH` on `watch` or `jobs` to work
+exclusively with a separate file.
 
 `--resume` restores that stack's progress and options after a stop, crash, or
 restart, then checks fresh repository and GitHub facts. Saved bypass is shown

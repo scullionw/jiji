@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Task};
 use jiji_core::snapshot::GitRemote;
-use jiji_forge::{AutoLandStatus, ForgeStatus, LandOptions, RepoPrState};
+use jiji_forge::{AutoLandStatus, ForgeStatus, RepoPrState};
 
 use super::{AppModel, Breadcrumb, Overlay};
 use crate::host::HostResult;
@@ -504,30 +504,15 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Queue a stack — or resume an interrupted job for the same stack,
-    /// which is deliberately the same call. Refusals (a job already
-    /// running, no token) come back so the initiating surface renders them
-    /// inline.
     pub fn start_autoland(
         &mut self,
-        head_bookmark: String,
-        options: Option<LandOptions>,
+        request: crate::host::autoland::Watch,
         cx: &mut Context<Self>,
     ) -> Task<HostResult<()>> {
         let Some(path) = self.repo_path() else {
             return Task::ready(Err(super::no_repo_open()));
         };
-        let started = self.bg(cx, move |host| {
-            host.autoland_start(&path, &head_bookmark, options)
-        });
-        cx.spawn(async move |this, cx| {
-            let statuses = started.await?;
-            let _ = this.update(cx, |this, cx| {
-                this.set_autoland_jobs(statuses, cx);
-                this.autoland.stopping = false;
-            });
-            Ok(())
-        })
+        self.bg(cx, move |host| host.autoland_start(&path, request))
     }
 
     /// Ask the live job to stop. It winds down at the next safe point and
@@ -555,10 +540,20 @@ impl AppModel {
         .detach();
     }
 
-    /// Coming back to the app is the moment stale job state hurts: nudge
-    /// a watching auto-land job to poll now.
-    pub fn window_activated(&mut self) {
+    /// Pick up watches saved by the CLI while the window was away.
+    pub fn window_activated(&mut self, cx: &mut Context<Self>) {
         self.host.autoland.poke_active();
+        let seen = self.autoland.jobs.clone();
+        let loaded = self.bg(cx, |host| host.autoland_state());
+        cx.spawn(async move |this, cx| {
+            let jobs = loaded.await;
+            let _ = this.update(cx, |this, cx| {
+                if jobs != seen && this.autoland.jobs == seen {
+                    this.set_autoland_jobs(jobs, cx);
+                }
+            });
+        })
+        .detach();
     }
 }
 

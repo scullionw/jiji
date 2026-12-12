@@ -167,7 +167,7 @@ impl Host {
     }
 
     pub(crate) fn autoland_path(&self) -> PathBuf {
-        self.data_dir.join("autoland.json")
+        self.data_dir.join(jiji_forge::prefs::AUTOLAND)
     }
 
     pub(crate) fn emit(&self, event: HostEvent) {

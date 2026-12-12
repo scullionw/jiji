@@ -10,17 +10,39 @@ use crate::{
     vcs::LocalVcs, Error, ForgeContext, Result,
 };
 
-pub fn default_state_file(repo: &Path) -> PathBuf {
-    repo.join(".jj/jiji/cli-autoland.json")
-}
-
-pub fn read_records(path: &Path) -> Result<Vec<AutoLandRecord>> {
-    read_autoland_records(path).map_err(|err| {
-        Error::new(
-            "invalid_state_file",
-            format!("Cannot read {}: {err}", path.display()),
-        )
-    })
+/// Exact workspace paths matter even when sibling workspaces share a lock.
+/// Recognize the previous CLI file on read. Only an explicit watch writes.
+pub fn saved_jobs(repo: &Path, file: Option<&Path>) -> Result<(PathBuf, Vec<AutoLandRecord>)> {
+    let path = file
+        .map(Path::to_owned)
+        .unwrap_or_else(|| prefs::data_dir().join(prefs::AUTOLAND));
+    if path.is_dir() {
+        return Err(Error::usage(
+            "--state-file must name a file, not a directory",
+        ));
+    }
+    let read = |path: &Path| -> Result<Vec<AutoLandRecord>> {
+        let mut records = read_autoland_records(path).map_err(|err| {
+            Error::new(
+                "invalid_state_file",
+                format!("Cannot read {}: {err}", path.display()),
+            )
+        })?;
+        records.retain(|r| Path::new(&r.repo_path) == repo);
+        Ok(records)
+    };
+    let mut jobs = read(&path)?;
+    if file.is_none() {
+        for old in read(&repo.join(".jj/jiji/cli-autoland.json"))? {
+            if !jobs
+                .iter()
+                .any(|r| r.state.head_bookmark == old.state.head_bookmark)
+            {
+                jobs.push(old);
+            }
+        }
+    }
+    Ok((path, jobs))
 }
 
 fn initial_state(
@@ -64,16 +86,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         &forge.prs,
         args.land.write.head.as_deref(),
     )?)?;
-    let path = args
-        .state_file
-        .clone()
-        .unwrap_or_else(|| default_state_file(&vcs.path));
-    if path.is_dir() {
-        return Err(Error::usage(
-            "--state-file must name a file, not a directory",
-        ));
-    }
-    let records = read_records(&path)?;
+    let (path, records) = saved_jobs(&vcs.path, args.state_file.as_deref())?;
     let initial = initial_state(&records, &snapshot.repo_path, &head, &args)?;
     // Preview uses the saved options too, with no record or lock file writes.
     if args.land.write.dry_run {

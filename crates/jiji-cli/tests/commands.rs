@@ -57,3 +57,44 @@ fn command_names_take_precedence_over_same_named_directories() {
         .unwrap()
         .contains("not inside a jj repository"));
 }
+
+#[test]
+fn jobs_share_desktop_progress_and_keep_legacy_watches_and_overrides_separate() {
+    use jiji_forge::{prefs, AutoLandRecord, AutoLandState};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    let data = repo.join("data");
+    let legacy = repo.join(".jj/jiji/cli-autoland.json");
+    let store = data.join(prefs::AUTOLAND);
+    let path = repo.to_str().unwrap();
+    let mut state = AutoLandState::queued("topic");
+    AutoLandRecord::publish(&legacy, path, &state).unwrap();
+    AutoLandRecord::publish(&legacy, path, &AutoLandState::queued("old")).unwrap();
+    state.rounds = 3;
+    AutoLandRecord::publish(&store, path, &state).unwrap();
+    AutoLandRecord::publish(&store, "/unrelated", &state).unwrap();
+    let jobs = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jiji"))
+            .current_dir(&repo)
+            .env("JIJI_DATA_DIR", &data)
+            .args(["jobs", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        serde_json::from_value::<Vec<AutoLandRecord>>(result["records"].clone()).unwrap()
+    };
+    let shared = jobs(&[]);
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0].state, state);
+    assert!(shared[1].is_for(path, "old"));
+    assert_eq!(
+        jobs(&["--state-file", legacy.to_str().unwrap()])[0]
+            .state
+            .rounds,
+        0
+    );
+    assert!(jobs(&["--state-file", "missing"]).is_empty());
+    assert!(!repo.join("missing.lock").exists());
+}

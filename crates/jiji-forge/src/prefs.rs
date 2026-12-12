@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// The app's identifier, which names its data directory.
 pub const APP_ID: &str = "com.lauf.jiji";
 
+/// Job progress shared by the CLI and desktop.
+pub const AUTOLAND: &str = "autoland.json";
+
 /// The key of the preference that makes a publish link a new stack as a
 /// GitHub stack without being asked
 /// ([`crate::submit::SubmitOptions::under_setting`]). Off unless set.

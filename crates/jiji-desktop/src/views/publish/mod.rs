@@ -17,13 +17,14 @@ use gpui::{
 };
 use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
-    AutoLandStatus, LandOptions, LandOutcome, LandPlan, MergeMethod, PrSummary, PublishStack,
+    AutoLandRecord, AutoLandStatus, LandOptions, LandOutcome, LandPlan, MergeMethod, PrSummary, PublishStack,
     RepoPrState, ShipOutcome, SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan,
     TakeOverOutcome, TakeOverPlan, TokenSource,
 };
 
 use crate::app::{app, AppEvent, AppModel, ForgePhase, UiIntent};
-use crate::logic::autoland::{is_interrupted, live_job, resume_blocker, story, visible_jobs};
+use crate::host::autoland::Watch;
+use crate::logic::autoland::{live_job, resumable, resume_blocker, story, visible_jobs};
 use crate::logic::publish::{
     autoland_options_story, job_title, job_tone, land_action_text,
 };
@@ -628,7 +629,7 @@ impl PublishView {
         cx.notify();
         let options = self.land_options();
         let task = self.app.update(cx, |model, cx| {
-            model.start_autoland(head, Some(options), cx)
+            model.start_autoland(Watch::Queue(head, options), cx)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -644,11 +645,7 @@ impl PublishView {
         .detach();
     }
 
-    /// Resuming an interrupted job is the same call queueing makes — the
-    /// backend seeds the engine from the surviving record. The visibly
-    /// confirmed saved rules are re-sent: an admin bypass must never be a
-    /// hidden consequence of a generic resume action.
-    fn resume_autoland(&mut self, head: String, options: LandOptions, cx: &mut Context<Self>) {
+    fn resume_autoland(&mut self, record: AutoLandRecord, cx: &mut Context<Self>) {
         if self.resuming {
             return;
         }
@@ -656,7 +653,7 @@ impl PublishView {
         self.resume_error = None;
         cx.notify();
         let task = self.app.update(cx, |model, cx| {
-            model.start_autoland(head, Some(options), cx)
+            model.start_autoland(Watch::Resume(Box::new(record)), cx)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1081,9 +1078,9 @@ impl PublishView {
     ) -> AnyElement {
         let t = theme(cx);
         let job = &status.record.state;
-        let interrupted = is_interrupted(status);
+        let can_resume = resumable(status);
         let terminal = job.phase.is_terminal();
-        let blocker = interrupted
+        let blocker = can_resume
             .then(|| resume_blocker(status, &snapshot.bookmarks))
             .flatten();
         let color = job_tone(status).map_or(t.accent_strong, |tone| t.tone(tone));
@@ -1101,9 +1098,9 @@ impl PublishView {
             }))
         };
         let mut buttons = h_flex().flex_shrink_0().gap(px(6.));
-        if interrupted {
+        if can_resume {
             if blocker.is_none() {
-                let (head, options) = (job.head_bookmark.clone(), job.options);
+                let record = status.record.clone();
                 buttons = buttons.child(
                     btn(
                         SharedString::from(format!("job-resume-{}", job.head_bookmark)),
@@ -1115,7 +1112,7 @@ impl PublishView {
                     )
                     .disabled(self.resuming || job_active)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.resume_autoland(head.clone(), options, cx)
+                        this.resume_autoland(record.clone(), cx)
                     })),
                 );
             }
@@ -1139,7 +1136,7 @@ impl PublishView {
                 .child(text)
         };
         let mut told = story(status);
-        if interrupted {
+        if can_resume {
             told.push_str(&format!(
                 " Last update {}.",
                 crate::shell::topbar::checked_age_label(
@@ -2934,13 +2931,32 @@ mod tests {
         };
         let interrupted = jobs(&bench, cx);
         assert_eq!(interrupted.len(), 1);
-        assert!(crate::logic::autoland::is_interrupted(&interrupted[0]));
+        assert!(crate::logic::autoland::saved_watch(&interrupted[0]));
 
-        // Resume sends the rules the card shows; bypass merges at once.
-        let options = interrupted[0].record.state.options;
-        bench.publish.update(cx, |view, cx| {
-            view.resume_autoland("diff-virtualization".into(), options, cx)
-        });
+        // The CLI stops with new rules while the old card is still on screen.
+        state.options.bypass = false;
+        state.phase = AutoLandPhase::Stopped;
+        AutoLandRecord::publish(&records, &repo, &state).unwrap();
+        bench.publish.update(cx, |view, cx| view.resume_autoland(interrupted[0].record.clone(), cx));
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view,_| assert!(view.resume_error.as_deref().unwrap().contains("changed")));
+        assert!(fixture.take_asked().is_empty());
+
+        // Activation reads the fresh CLI record. Only the explicitly
+        // confirmed new rules can resume that progress.
+        state.options.bypass = true;
+        state.rounds = 3;
+        AutoLandRecord::publish(&records, &repo, &state).unwrap();
+        bench
+            .model
+            .update(cx, |model, cx| model.window_activated(cx));
+        cx.run_until_parked();
+        let stopped = jobs(&bench, cx).pop().unwrap();
+        assert_eq!(stopped.record.state, state);
+        assert!(crate::logic::autoland::resumable(&stopped));
+        bench
+            .publish
+            .update(cx, |view, cx| view.resume_autoland(stopped.record, cx));
         until(cx, "the resumed job to merge", |_| {
             fixture
                 .github()

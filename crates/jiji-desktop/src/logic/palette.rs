@@ -6,7 +6,7 @@
 use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot, SnapshotView};
 use jiji_forge::AutoLandStatus;
 
-use super::autoland::{is_interrupted, resume_blocker};
+use super::autoland::{resumable, resume_blocker};
 use super::graph::RowDensity;
 use super::inspect::{action_availability, resolve_compare_from, summary_of, CompareMode};
 use super::merge::{can_merge, first_parent};
@@ -45,7 +45,7 @@ pub enum PaletteAction {
     ToggleSidebar,
     ToggleGraphPanel,
     AutolandStop,
-    AutolandResume(String),
+    AutolandResume(Box<jiji_forge::AutoLandRecord>),
     InstallCli,
     UninstallCli,
 }
@@ -639,7 +639,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     .hint(bookmark.clone())
                     .keywords("cancel halt watch queue auto-land landing"),
                 );
-            } else if is_interrupted(job)
+            } else if resumable(job)
                 // Admin-bypass resumes require the explicit warning and
                 // confirmation on Publish's job card; a compact palette
                 // row must not make those saved rules invisible again.
@@ -652,9 +652,9 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                         "Publish",
                         format!("Resume auto-land job for {bookmark}"),
                         IconName::Refresh,
-                        PaletteAction::AutolandResume(bookmark.clone()),
+                        PaletteAction::AutolandResume(Box::new(job.record.clone())),
                     )
-                    .hint("interrupted")
+                    .hint("saved")
                     .keywords("continue restart watch queue auto-land landing"),
                 );
             }
@@ -1735,6 +1735,8 @@ mod tests {
             &with_jobs(&[job("vanished", watching(), false, false)]),
             "autoland.resume.vanished"
         ));
+        let stopped = with_jobs(&[job("feature", AutoLandPhase::Stopped, false, false)]);
+        assert!(has(&stopped, "autoland.resume.feature"));
         let done = with_jobs(&[job("feature", AutoLandPhase::Done, false, false)]);
         assert!(!has(&done, "autoland.resume.feature") && !has(&done, "autoland.stop"));
     }

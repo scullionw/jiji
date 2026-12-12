@@ -293,7 +293,7 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.app.update(cx, |model, _| model.window_activated());
+                    this.app.update(cx, |model, cx| model.window_activated(cx));
                     // Reduce Motion is changed in System Settings, away
                     // from here.
                     crate::ui::motion::follow_system(cx);

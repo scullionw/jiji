@@ -6,12 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use jiji_forge::{
-    read_autoland_records, run_autoland, AutoLandConfig, AutoLandRecord, AutoLandState,
-    AutoLandStatus, LandOptions, MutationLock, StopSignal,
+    read_autoland_records, run_autoland, AutoLandConfig, AutoLandPhase, AutoLandRecord,
+    AutoLandState, AutoLandStatus, LandOptions, MutationLock, StopSignal,
 };
 
 use super::forge::{HostVcs, OpenPrs};
 use super::{CommandError, Host, HostEvent, HostResult};
+
+pub enum Watch {
+    Queue(String, LandOptions),
+    Resume(Box<AutoLandRecord>),
+}
 
 /// The active job's handles.
 struct Job {
@@ -107,19 +112,12 @@ impl Host {
         )
     }
 
-    /// Queue the stack under a bookmark for auto-land. Refusals a plan
-    /// would make (no GitHub remote, no token) answer here before any
-    /// thread starts; a job already running is refused. A surviving
-    /// non-terminal record for the same stack seeds the job, so Resume and
-    /// a plain re-queue are the same path.
-    pub fn autoland_start(
-        self: &Arc<Self>,
-        repo_path: &str,
-        head_bookmark: &str,
-        options: Option<LandOptions>,
-    ) -> HostResult<Vec<AutoLandStatus>> {
-        let auto = &self.autoland;
-        let mut slot = auto.job.lock().expect("auto-land job lock poisoned");
+    pub fn autoland_start(self: &Arc<Self>, repo_path: &str, request: Watch) -> HostResult<()> {
+        let mut slot = self
+            .autoland
+            .job
+            .lock()
+            .expect("auto-land job lock poisoned");
         if let Some(job) = slot.as_ref() {
             if !job.thread.is_finished() {
                 let running = job.head_bookmark.clone();
@@ -138,24 +136,40 @@ impl Host {
         let (repo, client) = self.forge_client(repo_path)?;
 
         let record_path = self.autoland_path();
-        let prior = read_autoland_records(&record_path)
-            .map_err(store_error)?
-            .into_iter()
-            .find(|record| record.is_for(repo_path, head_bookmark))
-            .filter(|record| !record.state.phase.is_terminal());
-        let mut initial = match prior {
-            Some(record) => AutoLandState::resumed(record.state),
-            None => AutoLandState::queued(head_bookmark),
+        let initial = match request {
+            Watch::Queue(head, options) => AutoLandState {
+                options,
+                ..AutoLandState::queued(&head)
+            },
+            Watch::Resume(saved) => {
+                // A CLI watch may have changed the job or enabled bypass since
+                // the user read the card. Never substitute its new rules.
+                if saved.repo_path != repo_path
+                    || matches!(saved.state.phase, AutoLandPhase::Done)
+                    || !read_autoland_records(&record_path)
+                        .map_err(store_error)?
+                        .contains(&saved)
+                {
+                    return Err(CommandError::new(
+                        "stale_watch",
+                        "The saved job changed. Check its latest progress before resuming.",
+                    ));
+                }
+                AutoLandState::resumed(saved.state)
+            }
         };
-        // Explicit options at queueing win; a plain resume keeps the ones
-        // the record was queued with.
-        if let Some(options) = options {
-            initial.options = options;
-        }
 
         let stop = Arc::new(StopSignal::new());
         let detached = Arc::new(AtomicBool::new(false));
-        AutoLandRecord::publish(&record_path, repo_path, &initial).map_err(store_error)?;
+        let head_bookmark = initial.head_bookmark.clone();
+        let records =
+            AutoLandRecord::publish(&record_path, repo_path, &initial).map_err(store_error)?;
+        // Deliver all phases in order on the same channel, including a
+        // first round that finishes before the start request returns.
+        self.emit(HostEvent::AutoLand(statuses(
+            records,
+            Some((repo_path, &head_bookmark)),
+        )));
 
         let thread = {
             let host = Arc::clone(self);
@@ -217,11 +231,10 @@ impl Host {
             stop,
             thread,
             repo_path: repo_path.to_owned(),
-            head_bookmark: head_bookmark.to_owned(),
+            head_bookmark,
             detached,
         });
-        drop(slot);
-        Ok(self.autoland_state())
+        Ok(())
     }
 
     /// Ask the active job to stop. The definitive `stopped` phase arrives

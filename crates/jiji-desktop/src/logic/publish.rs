@@ -8,7 +8,7 @@ use jiji_forge::{
     SubmitPlan, TakeOverAction,
 };
 
-use super::autoland::is_interrupted;
+use super::autoland::saved_watch;
 use super::inspect::Tone;
 use crate::logic::text::plural_s;
 
@@ -426,7 +426,7 @@ pub fn autoland_options_story(options: &LandOptions) -> String {
 
 /// The tone a job card's dot wears; `None` is the accent of live work.
 pub fn job_tone(status: &AutoLandStatus) -> Option<Tone> {
-    if is_interrupted(status) {
+    if saved_watch(status) {
         return Some(Tone::Warn);
     }
     match &status.record.state.phase {
@@ -441,8 +441,8 @@ pub fn job_tone(status: &AutoLandStatus) -> Option<Tone> {
 }
 
 pub fn job_title(status: &AutoLandStatus) -> &'static str {
-    if is_interrupted(status) {
-        return "Interrupted";
+    if saved_watch(status) {
+        return "Saved watch";
     }
     match &status.record.state.phase {
         AutoLandPhase::Done => "Stack landed",

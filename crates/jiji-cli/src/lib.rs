@@ -276,11 +276,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         Command::TakeOver(args) => take_over(&vcs, args, out),
         Command::GiveBack(args) => give_back(&vcs, args, out),
         Command::Jobs { state_file } => {
-            let state_file = state_file.unwrap_or_else(|| watch::default_state_file(&vcs.path));
-            let records: Vec<_> = watch::read_records(&state_file)?
-                .into_iter()
-                .filter(|r| Path::new(&r.repo_path) == vcs.path)
-                .collect();
+            let (state_file, records) = watch::saved_jobs(&vcs.path, state_file.as_deref())?;
             let mut text = format!("Saved auto-land jobs · {}\n", state_file.display());
             if records.is_empty() {
                 text.push_str("  No saved jobs.\n");

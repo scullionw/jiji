@@ -95,7 +95,7 @@ pub enum Command {
         after_help = "The branch on the remote is not touched and nothing is pushed. Refused while the bookmark\nhas changes that were not published, or while work of your own sits on it."
     )]
     GiveBack(TakeOverArgs),
-    /// Inspect saved CLI auto-land jobs
+    /// Inspect saved desktop and CLI auto-land jobs for this workspace
     Jobs {
         #[arg(long)]
         state_file: Option<PathBuf>,
@@ -203,7 +203,7 @@ pub struct WatchArgs {
     /// Resume the saved job for this stack, preserving its progress and merge rules
     #[arg(long)]
     pub resume: bool,
-    /// Override the default .jj/jiji/cli-autoland.json record file
+    /// Use a separate job file instead of the desktop and CLI store
     #[arg(long)]
     pub state_file: Option<PathBuf>,
 }

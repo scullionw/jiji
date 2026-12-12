@@ -222,9 +222,10 @@ impl Palette {
                 PaletteAction::ToggleSidebar => model.toggle_sidebar(cx),
                 PaletteAction::ToggleGraphPanel => model.toggle_graph_panel(cx),
                 PaletteAction::AutolandStop => model.stop_autoland(cx),
-                PaletteAction::AutolandResume(bookmark) => {
+                PaletteAction::AutolandResume(saved) => {
                     let path = model.repo_path();
-                    let task = model.start_autoland(bookmark, None, cx);
+                    let task =
+                        model.start_autoland(crate::host::autoland::Watch::Resume(saved), cx);
                     model.report(path, task, cx);
                 }
                 PaletteAction::InstallCli => {

@@ -1,18 +1,17 @@
-//! The auto-land job's chip and gating models: how a job status reads in
-//! the shell's activity chip, and when a derived land plan may be queued.
-//! The job itself is `jiji-forge`'s; this only phrases it — including the
-//! record that survived a restart, which arrives `live: false` and reads
-//! as interrupted until resumed or dismissed.
+//! Auto-land progress and available actions. A saved watch may still be
+//! running in the CLI. Only a local worker can be stopped here.
 
 use jiji_core::snapshot::BookmarkState;
 use jiji_forge::{AutoLandPhase, AutoLandStatus, LandPlan};
 
 use super::inspect::Tone;
 
-/// A non-terminal record no thread is driving: the job was watching or
-/// mid-round when the app closed (or its thread died). Resumable.
-pub fn is_interrupted(status: &AutoLandStatus) -> bool {
+pub fn saved_watch(status: &AutoLandStatus) -> bool {
     !status.live && !status.record.state.phase.is_terminal()
+}
+
+pub fn resumable(status: &AutoLandStatus) -> bool {
+    !status.live && !matches!(status.record.state.phase, AutoLandPhase::Done)
 }
 
 /// The open repo's job records in render order: the live job first, then
@@ -29,7 +28,7 @@ pub fn visible_jobs<'a>(
     let rank = |status: &AutoLandStatus| {
         if status.live {
             0
-        } else if is_interrupted(status) {
+        } else if saved_watch(status) {
             1
         } else {
             2
@@ -98,10 +97,8 @@ pub fn chip(status: &AutoLandStatus) -> Chip {
         pulse,
         dismissable,
     };
-    if is_interrupted(status) {
-        // Warn-toned: the user may believe the job is still watching, and
-        // it is not.
-        return make("interrupted", ChipTone::Tone(Tone::Warn), false, true);
+    if saved_watch(status) {
+        return make("saved", ChipTone::Tone(Tone::Warn), false, true);
     }
     match &state.phase {
         AutoLandPhase::Waiting {
@@ -132,15 +129,14 @@ pub fn story(status: &AutoLandStatus) -> String {
     } else {
         format!(" Landed so far: {}.", numbers())
     };
-    if is_interrupted(status) {
+    if saved_watch(status) {
         let doing = if matches!(state.phase, AutoLandPhase::Round) {
             "mid-round"
         } else {
-            "watching"
+            "while watching"
         };
         return format!(
-            "This job was interrupted while {doing} — the app closed or the repo was switched \
-             away. Resume it from Publish; a fresh check picks up where it left off.{landed}"
+            "Saved {doing}. Stop any CLI watch before resuming here.{landed}"
         );
     }
     match &state.phase {
@@ -220,7 +216,7 @@ mod tests {
         // The same record with no thread behind it reads interrupted.
         let mut orphan = watching.clone();
         orphan.live = false;
-        assert!(is_interrupted(&orphan));
+        assert!(saved_watch(&orphan));
         let chip_ = chip(&orphan);
         assert_eq!(chip_.tone, ChipTone::Tone(Tone::Warn));
         assert!(chip_.dismissable);
@@ -233,7 +229,7 @@ mod tests {
             bookmark: "feat".into(),
         }];
         assert_eq!(story(&done), "The whole stack landed: #4 in 2 rounds.");
-        assert!(!is_interrupted(&done));
+        assert!(!saved_watch(&done));
     }
 
     // ── Ported from the Tauri app's autoland.test.ts ──
@@ -286,18 +282,18 @@ mod tests {
     }
 
     #[test]
-    fn a_record_no_thread_drives_is_interrupted_unless_it_is_over() {
-        assert!(is_interrupted(&profile(
+    fn saved_watch_distinguishes_an_unfinished_record() {
+        assert!(saved_watch(&profile(
             waiting(&["checks running"], false),
             false
         )));
-        assert!(is_interrupted(&profile(AutoLandPhase::Round, false)));
-        assert!(!is_interrupted(&profile(
+        assert!(saved_watch(&profile(AutoLandPhase::Round, false)));
+        assert!(!saved_watch(&profile(
             waiting(&["checks running"], false),
             true
         )));
-        assert!(!is_interrupted(&profile(AutoLandPhase::Done, false)));
-        assert!(!is_interrupted(&profile(
+        assert!(!saved_watch(&profile(AutoLandPhase::Done, false)));
+        assert!(!saved_watch(&profile(
             AutoLandPhase::Failed {
                 message: "x".into()
             },
@@ -429,7 +425,7 @@ mod tests {
         let round = chip(&profile(AutoLandPhase::Round, true));
         assert!(round.label.contains("landing…") && round.pulse);
         let interrupted = chip(&profile(waiting(&["checks running"], false), false));
-        assert_eq!(interrupted.label, "Auto-land profile: interrupted");
+        assert_eq!(interrupted.label, "Auto-land profile: saved");
         assert!(!interrupted.pulse && interrupted.dismissable);
     }
 
@@ -454,8 +450,8 @@ mod tests {
         let mut job = profile(waiting(&["checks running"], false), false);
         job.record.state.merged = vec![merged(1, "auth")];
         let told = story(&job);
-        assert!(told.contains("interrupted while watching"), "{told}");
-        assert!(told.contains("the app closed or the repo was switched away"));
+        assert!(told.contains("Saved while watching"), "{told}");
+        assert!(told.contains("CLI watch"));
         assert!(told.contains("Landed so far: #1"));
         assert!(story(&profile(AutoLandPhase::Round, false)).contains("mid-round"));
     }
