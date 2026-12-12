@@ -169,8 +169,11 @@ fn update(
                 records: &records,
             },
         )?;
+        tmp.as_file().sync_all()?;
         tmp.persist(path)?;
     }
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
     Ok(records)
 }
 
