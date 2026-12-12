@@ -257,6 +257,13 @@ pub enum AppEvent {
     Navigation,
 }
 
+/// Only one floating view owns keyboard focus above a section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    Palette,
+    Search,
+}
+
 pub struct AppModel {
     pub host: Arc<Host>,
     pub store: Store,
@@ -270,10 +277,8 @@ pub struct AppModel {
     pub sidebar_collapsed: bool,
     pub graph_collapsed: bool,
     pub recent_repos: Vec<RecentRepo>,
-    /// Command palette (⌘K), the keyboard route to every action.
-    pub palette_open: bool,
-    /// History search overlay (⌘⇧F) and the query it opens with.
-    pub search_open: bool,
+    pub overlay: Option<Overlay>,
+    /// History search query to start with.
     pub search_seed: String,
     /// The last query typed there, for the next open.
     pub search_last: String,
@@ -362,8 +367,7 @@ impl AppModel {
                 active_id: 0,
                 closed: Vec::new(),
                 next_tab_id: 1,
-                palette_open: false,
-                search_open: false,
+                overlay: None,
                 search_seed: String::new(),
                 search_last: String::new(),
                 intent: None,

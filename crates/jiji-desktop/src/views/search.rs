@@ -171,7 +171,7 @@ impl Search {
             return;
         };
         self.app.update(cx, |model, cx| {
-            model.close_search(cx);
+            model.close_overlay(cx);
             model.reveal_change(id, cx);
         });
     }
@@ -427,7 +427,7 @@ impl Render for Search {
             .bg(Theme::fade(t.bg0, 0.3))
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                app.update(cx, |model, cx| model.close_search(cx));
+                app.update(cx, |model, cx| model.close_overlay(cx));
             })
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(panel)
@@ -476,7 +476,7 @@ mod tests {
         model.update(cx, |model, cx| model.open_search("", cx));
         cx.run_until_parked();
         cx.simulate_input(window.into(), "parseRevset");
-        model.update(cx, |model, cx| model.close_search(cx));
+        model.update(cx, |model, cx| model.close_overlay(cx));
         cx.run_until_parked();
         let field = |cx: &mut TestAppContext| {
             let view = window

@@ -677,7 +677,7 @@ impl WorkbenchView {
             || event.keystroke.modifiers.modified()
             || !self.graph_focus.is_focused(window)
             || self.header.tray != super::header::Tray::None
-            || app.palette_open
+            || app.overlay.is_some()
             || app.menu.is_some()
             || app.ui().selected_range.is_some()
         {

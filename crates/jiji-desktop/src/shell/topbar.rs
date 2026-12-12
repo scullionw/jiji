@@ -221,7 +221,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
-        let open = self.app.read(cx).palette_open;
+        let open = self.app.read(cx).overlay == Some(crate::app::Overlay::Palette);
         let app = self.app.clone();
         let label = if has_repo {
             "Search or run a command"

@@ -4,7 +4,7 @@
 use gpui::Context;
 use jiji_core::snapshot::SnapshotView;
 
-use super::{AppEvent, AppModel, Section, UiIntent};
+use super::{AppEvent, AppModel, Overlay, Section, UiIntent};
 use crate::logic::inspect::{find_node, stack_position};
 
 impl AppModel {
@@ -31,15 +31,7 @@ impl AppModel {
     }
 
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette_open = !self.palette_open;
-        if self.palette_open {
-            self.search_open = false;
-        }
-        cx.notify();
-    }
-
-    pub fn close_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette_open = false;
+        self.overlay = (self.overlay != Some(Overlay::Palette)).then_some(Overlay::Palette);
         cx.notify();
     }
 
@@ -48,13 +40,12 @@ impl AppModel {
             return;
         }
         self.search_seed = seed.into();
-        self.search_open = true;
-        self.palette_open = false;
+        self.overlay = Some(Overlay::Search);
         cx.notify();
     }
 
-    pub fn close_search(&mut self, cx: &mut Context<Self>) {
-        self.search_open = false;
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
+        self.overlay = None;
         cx.notify();
     }
 

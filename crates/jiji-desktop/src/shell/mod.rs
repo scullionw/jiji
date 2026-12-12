@@ -18,7 +18,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 
-use crate::app::{app, AppEvent, AppModel, Section, UiIntent, SECTIONS};
+use crate::app::{app, AppEvent, AppModel, Overlay, Section, UiIntent, SECTIONS};
 use crate::theme::{theme, FONT_UI, RADIUS_M, RAIL_W, TEXT_M};
 use crate::ui::focus::{FocusNext, FocusPrev, Return, Trap};
 use crate::ui::{
@@ -242,12 +242,8 @@ pub struct Shell {
     license_busy: bool,
     cli_error: Option<String>,
     license_input: Entity<crate::ui::TextInput>,
-    palette: Option<AnyView>,
-    search: Option<AnyView>,
-    /// Where focus goes back to when the palette, history search or the
-    /// registration panel closes.
-    palette_back: Return,
-    search_back: Return,
+    overlay: Option<(Overlay, AnyView)>,
+    overlay_back: Return,
     register_back: Return,
     /// The registration panel was open at the last sync.
     registering: bool,
@@ -342,10 +338,8 @@ impl Shell {
             license_busy: false,
             cli_error: None,
             license_input,
-            palette: None,
-            search: None,
-            palette_back: Return::default(),
-            search_back: Return::default(),
+            overlay: None,
+            overlay_back: Return::default(),
             register_back: Return::default(),
             registering: false,
             register_trap: Trap::new(cx),
@@ -391,7 +385,7 @@ impl Shell {
             None => "Jiji".to_owned(),
         };
         let breadcrumb = model.ui().last_mutation.as_ref().map(|crumb| crumb.at);
-        let (palette_open, search_open) = (model.palette_open, model.search_open);
+        let overlay = model.overlay;
         let registering = model.registration_open;
         let menu_seq = model.menu.as_ref().map(|menu| menu.seq);
         window.set_window_title(&title);
@@ -400,7 +394,7 @@ impl Shell {
             let (view, focus) = crate::views::build(key.1, window, cx);
             self.content = Some((key, view));
             self.content_focus = focus;
-            if !palette_open && !search_open {
+            if overlay.is_none() {
                 self.rest_focus(window, cx);
             }
         }
@@ -425,22 +419,24 @@ impl Shell {
             });
         }
 
-        if palette_open && self.palette.is_none() {
-            self.palette_back.take(window, cx);
-            self.palette = Some(crate::views::palette::build(window, cx));
-        } else if !palette_open && self.palette.take().is_some() {
-            self.rest_focus(window, cx);
-            self.palette_back.give_back(window, cx);
+        if self.overlay.as_ref().map(|(kind, _)| *kind) != overlay {
+            if let Some(kind) = overlay {
+                if self.overlay.is_none() {
+                    self.overlay_back.take(window, cx);
+                }
+                let view = match kind {
+                    Overlay::Palette => crate::views::palette::build(window, cx),
+                    Overlay::Search => crate::views::search::build(window, cx),
+                };
+                self.overlay = Some((kind, view));
+            } else {
+                self.overlay = None;
+                self.rest_focus(window, cx);
+                self.overlay_back.give_back(window, cx);
+            }
         }
         if self.menu.as_ref().map(|(seq, _)| *seq) != menu_seq {
             self.menu = crate::views::menu::build(&self.app, window, cx);
-        }
-        if search_open && self.search.is_none() {
-            self.search_back.take(window, cx);
-            self.search = Some(crate::views::search::build(window, cx));
-        } else if !search_open && self.search.take().is_some() {
-            self.rest_focus(window, cx);
-            self.search_back.give_back(window, cx);
         }
         // The registration panel opens with its key field ready to paste
         // into, and gives focus back when it closes.
@@ -535,11 +531,8 @@ impl Shell {
             if model.registration_open {
                 model.close_registration(cx);
                 true
-            } else if model.palette_open {
-                model.close_palette(cx);
-                true
-            } else if model.search_open {
-                model.close_search(cx);
+            } else if model.overlay.is_some() {
+                model.close_overlay(cx);
                 true
             } else {
                 false
@@ -811,8 +804,7 @@ impl Render for Shell {
                     ),
             )
             .child(self.render_statusbar(cx))
-            .children(self.palette.clone())
-            .children(self.search.clone())
+            .children(self.overlay.as_ref().map(|(_, view)| view.clone()))
             .children(self.menu.as_ref().map(|(_, menu)| menu.clone()))
             .child(self.render_drop_overlay(cx))
     }
