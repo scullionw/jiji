@@ -41,16 +41,23 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   by giving one a fresh change ID. Undo a rewrite from the status bar or
   restore any point in the operation log. Use **Hide Change** to put aside
   unpublished work and **Operations → Hidden changes** to recover it later.
+- **Switch workspaces.** Open a workspace in a tab from the command palette
+  or click its name in the graph (`review@`, for example). Operations lists
+  the workspace for each rewrite. If you need to undo in another workspace,
+  the status bar offers to open it.
 - **Resolve conflicts.** Pick a side for each text conflict, keep both in
   order, or restore the base. Apply one file at a time and leave other
   regions open. Whole-file choices and external merge tools are available too.
 - **Publish stacks.** Push a stack as one GitHub PR per change (stacks made
-  with [jjpr](https://github.com/michaeldhopkins/jjpr) are recognized), follow checks
-  and reviews, land one round, or let auto-land merge the whole stack. Every
-  landing is checked against trunk before anything local is rewritten, and a
-  stack can be linked as one of GitHub's own stacked pull requests.
+  with [jjpr](https://github.com/michaeldhopkins/jjpr) are recognized), inspect
+  failing checks, follow reviews, land one round, or let auto-land merge
+  the whole stack. Every landing is checked against trunk before anything
+  local is rewritten, and a stack can be linked as one of GitHub's own
+  stacked pull requests.
   Build on a teammate's untracked branch to target it with your bottom PR.
   Publish leaves their branch alone. Land and Ship wait for it to land.
+  If jj records a new operation after you preview Publish, Land or Ship,
+  review the plan again before confirming. Even saving a file can do this.
 - **Use the terminal too.** The `jiji` CLI runs the same stack engine:
   `jiji status`, `jiji publish`, `jiji land`, `jiji watch`. See
   [the CLI guide](docs/cli.md).
