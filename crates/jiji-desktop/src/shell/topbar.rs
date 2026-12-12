@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use crate::ui::{
     btn, checkbox, h_flex, icon, icon_btn, input::field, kbd, menu_label, popover, popover_layer,
-    ring, segmented, tooltip, v_flex, IconName, NodeExt as _, Segment, Tabbable as _, Tabular as _,
+    ring, segmented, tooltip, v_flex, IconName, NodeExt as _, ScrollY as _, Segment, Tabbable as _, Tabular as _,
 };
 
 /// "just now", "3m ago", "2h ago" — minutes-granular like the chip's
@@ -804,7 +804,7 @@ impl Shell {
         };
         let section = || v_flex().p(px(4.)).border_t_1().border_color(t.border2);
 
-        let mut panel = popover(cx).w(px(288.)).flex().flex_col();
+        let mut panel = v_flex().flex_shrink_0();
         panel = panel.child(self.render_appearance(cx));
 
         let mut launch = section().child(menu_label("Preferred editor", cx));
@@ -1054,7 +1054,9 @@ impl Shell {
             Anchor::TopRight,
             30.,
             self.settings_menu
-                .panel("settings-panel", Role::Dialog, "Settings", panel),
+                .panel("settings-panel", Role::Dialog, "Settings", popover(cx).w(px(288.)).child(panel))
+                .max_h(window.viewport_size().height - px(TITLEBAR_H + 16.))
+                .scroll_y(),
             cx.listener(|this, _, window, cx| {
                 this.settings_menu.close(window, cx);
                 cx.notify();
