@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 /// and `Recent` add commits on top of the default set; `Mine`, `Trunk`,
 /// `All`, and `Custom` replace it (keeping the working copy pinned so the
 /// "where am I" anchor never disappears).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SnapshotView {
     /// Your mutable work on the immutable bases it sits on.
+    #[default]
     Workstreams,
     /// Workstreams plus everyone's branches: every bookmarked head, local
     /// or remote, with its commits down to where it left trunk.
@@ -29,12 +30,6 @@ pub enum SnapshotView {
     All,
     /// A user-written revset, parsed with the repo's alias context.
     Custom { revset: String },
-}
-
-impl Default for SnapshotView {
-    fn default() -> Self {
-        Self::Workstreams
-    }
 }
 
 impl SnapshotView {
