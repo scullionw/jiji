@@ -433,24 +433,6 @@ impl WorkbenchView {
             .into_any_element()
     }
 
-    pub(super) fn working_copy_line(
-        &self,
-        snapshot: &RepoSnapshot,
-        node: &GraphNode,
-        own: &'static str,
-    ) -> Option<String> {
-        if node.id == snapshot.working_copy {
-            Some(own.to_owned())
-        } else if descendants_of(snapshot, &node.id)
-            .iter()
-            .any(|d| d.id == snapshot.working_copy)
-        {
-            Some("The working copy follows the rebase.".to_owned())
-        } else {
-            None
-        }
-    }
-
     pub(super) fn render_confirm_tray(
         &mut self,
         snapshot: &RepoSnapshot,
@@ -460,24 +442,18 @@ impl WorkbenchView {
     ) -> Option<AnyElement> {
         let t = theme(cx);
         let acting = self.header.acting;
-        let marks = bookmarks_at(snapshot, &node.id);
-        let names = marks
+        let ids = self.header.selection();
+        let ranged = ids.len() > 1;
+        let marks: Vec<_> = snapshot
+            .bookmarks
             .iter()
-            .map(|m| m.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let descendants = descendants_of(snapshot, &node.id).len();
+            .filter(|b| b.is_local && ids.contains(&b.target))
+            .map(|b| b.name.as_str())
+            .collect();
+        let names = marks.join(", ");
+        let dependents = descendants_of(snapshot, &node.id);
+        let descendants = dependents.iter().filter(|d| !ids.contains(&d.id)).count();
         let mut items: Vec<(String, bool)> = Vec::new();
-        let rebase_line = |onto: &str| {
-            format!(
-                "{descendants} descendant change{} onto {onto}.",
-                if descendants == 1 {
-                    " rebases"
-                } else {
-                    "s rebase"
-                }
-            )
-        };
         let (title, go, danger) = match confirm {
             Confirm::Squash => {
                 let parent = match node.parents.as_slice() {
@@ -499,17 +475,6 @@ impl WorkbenchView {
                         false,
                     ));
                 }
-                if descendants > 0 {
-                    items.push((rebase_line("the parent"), false));
-                }
-                items.extend(
-                    self.working_copy_line(
-                        snapshot,
-                        node,
-                        "The working copy restarts as a new empty change on the parent.",
-                    )
-                    .map(|line| (line, false)),
-                );
                 (
                     self.tray_title(
                         &format!(
@@ -526,8 +491,7 @@ impl WorkbenchView {
             }
             Confirm::Abandon => {
                 items.push((
-                    "Its changes disappear from the graph — the operation log can still restore them."
-                        .into(),
+                    "Removed from the graph. Undo restores the changes and their bookmarks.".into(),
                     false,
                 ));
                 if !marks.is_empty() {
@@ -539,18 +503,11 @@ impl WorkbenchView {
                         false,
                     ));
                 }
-                if descendants > 0 {
-                    items.push((rebase_line("its parent"), false));
-                }
-                items.extend(
-                    self.working_copy_line(
-                        snapshot,
-                        node,
-                        "The working copy restarts as a new empty change on its parent.",
-                    )
-                    .map(|line| (line, false)),
-                );
-                let siblings = divergent_siblings(snapshot, node);
+                let siblings = if ranged {
+                    vec![]
+                } else {
+                    divergent_siblings(snapshot, node)
+                };
                 match siblings.as_slice() {
                     [] => {}
                     [only] => items.push((
@@ -570,16 +527,27 @@ impl WorkbenchView {
                         false,
                     )),
                 }
-                (
+                let title = if ranged {
+                    self.tray_title(
+                        &format!("Abandon **{} changes**", ids.len()),
+                        format!("{} → {}", node.id, ids[0]),
+                        cx,
+                    )
+                } else {
                     self.tray_title(
                         &format!("Abandon **{}**", short_id(&node.id, 4)),
-                        format!("\u{201c}{}\u{201d}", title_or_none(&node.description)),
+                        format!("“{}”", title_or_none(&node.description)),
                         cx,
-                    ),
+                    )
+                };
+                (
+                    title,
                     btn(
                         "confirm-go",
                         if acting {
                             "Abandoning…"
+                        } else if ranged {
+                            "Abandon changes"
                         } else {
                             "Abandon change"
                         },
@@ -589,6 +557,33 @@ impl WorkbenchView {
                 )
             }
         };
+        if snapshot.may_hide_descendants() {
+            items.push((
+                "Any dependent changes rebase, including those outside this view.".into(),
+                false,
+            ));
+        } else if descendants > 0 {
+            let verb = if descendants == 1 {
+                "rebases"
+            } else {
+                "rebase"
+            };
+            items.push((
+                format!(
+                    "{} {verb} onto the nearest remaining parent.",
+                    counted(descendants, "descendant change")
+                ),
+                false,
+            ));
+        }
+        if ids.contains(&snapshot.working_copy) {
+            items.push((
+                "The working copy restarts on the nearest remaining parent.".into(),
+                false,
+            ));
+        } else if dependents.iter().any(|d| d.id == snapshot.working_copy) {
+            items.push(("The working copy follows the rebase.".into(), false));
+        }
         let mut tray = self
             .tray(
                 danger,

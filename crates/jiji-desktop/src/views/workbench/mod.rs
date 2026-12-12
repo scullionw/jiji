@@ -345,6 +345,13 @@ impl WorkbenchView {
             if snapshot.repo_path != self.snapshot.repo_path {
                 self.view_menu.saved = model.store.saved_views(&snapshot.repo_path);
             }
+            // A confirmation describes one operation's files and bookmarks.
+            if matches!(self.header.tray, header::Tray::Confirm(_))
+                && snapshot.operations.first().map(|op| &op.id)
+                    != self.snapshot.operations.first().map(|op| &op.id)
+            {
+                self.close_tray(window, cx);
+            }
             self.refresh_split_selection(&snapshot);
             let model = Rc::new(build_graph_model(&snapshot));
             // A rewrite moves the rows it moved, unless motion is reduced.
@@ -1061,6 +1068,36 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn abandon_range_confirms_and_undoes_as_one_operation(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("range-abandon", cx);
+        let view = workbench(window, cx);
+        let keys = window.into();
+        model.update(cx, |m, cx| m.extend_selection("mvkortsq".into(), cx));
+        cx.run_until_parked();
+        let range = model.read_with(cx, |m, _| m.ui().selected_range.clone().unwrap());
+        assert_eq!(range.len(), 3);
+        let graph = view.read_with(cx, |v, _| v.graph_focus.clone());
+        window
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
+            .unwrap();
+        crate::testing::press(keys, "a", cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.header.tray.clone()),
+            super::header::Tray::Confirm(super::header::Confirm::Abandon)
+        );
+        assert!(model.read_with(cx, |m, _| m.ui().last_mutation.is_none()));
+        crate::testing::press(keys, "cmd-enter", cx);
+        let count = |cx: &TestAppContext| model.read_with(cx, |m, _| {
+            m.snapshot().unwrap().nodes.iter().filter(|n| range.contains(&n.id)).count()
+        });
+        assert_eq!(count(cx), 0);
+        model.update(cx, |m, cx| m.undo_last_mutation(cx));
+        cx.run_until_parked();
+        assert_eq!(count(cx), 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `lwnouzpy`'s evolution open on its middle rewrite (`9e12ff30` →

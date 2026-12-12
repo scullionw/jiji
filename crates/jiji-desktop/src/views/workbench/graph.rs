@@ -679,8 +679,11 @@ impl WorkbenchView {
             || self.header.tray != super::header::Tray::None
             || app.overlay.is_some()
             || app.menu.is_some()
-            || app.ui().selected_range.is_some()
         {
+            return;
+        }
+        if app.ui().selected_range.is_some() {
+            self.range_key(&event.keystroke.key, window, cx);
             return;
         }
         let Some(node) = app

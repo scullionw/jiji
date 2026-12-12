@@ -23,7 +23,7 @@ use crate::logic::inspect::{find_node, range_compare_from, resolve_compare_from,
 use crate::logic::merge::{drawn_first_parent, is_clean_merge, parent_name};
 use crate::logic::text::short_id;
 use crate::logic::tree::{active_row_key, build_tree_rows, visible_tree_rows, TreeFile, TreeRow};
-use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
+use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::splitter::{moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
 use crate::ui::ScrollY as _;
 use crate::ui::{
@@ -711,85 +711,6 @@ impl WorkbenchView {
 
     // ── Rendering ──
 
-    /// A range owns the header: what run is shown and what it is measured
-    /// from, in place of the single-change details. Single-change verbs
-    /// return with the anchor when the range collapses (esc / ×).
-    fn render_range_header(&mut self, range: &[String], cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let short = |id: &str| -> (String, String) {
-            (
-                id.chars().take(2).collect(),
-                id.chars().skip(2).take(6).collect(),
-            )
-        };
-        let head = range.first().cloned().unwrap_or_default();
-        let root = range.last().cloned().unwrap_or_default();
-        let from = range_compare_from(&self.snapshot, range).unwrap_or_default();
-        let from_short = short_id(&from, 8);
-        let root_short = short_id(&root, 8);
-        let id = |id: &str| {
-            let (lead, rest) = short(id);
-            h_flex()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text1)
-                        .child(lead),
-                )
-                .child(rest)
-        };
-        h_flex()
-            .h(px(TOOLBAR_H))
-            .flex_shrink_0()
-            .gap(px(8.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(t.border2)
-            .text_size(px(TEXT_S))
-            .child(icon(IconName::Stack, 13., t.text3))
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{} changes as one diff", range.len())),
-            )
-            .child(
-                h_flex()
-                    .id("range-span")
-                    .gap(px(6.))
-                    .font_family(t.mono.clone())
-                    .text_color(t.text3)
-                    .tooltip(tooltip(format!(
-                        "Everything these {} changes add together — measured from {from_short}, the parent of {root_short}",
-                        range.len()
-                    )))
-                    .child(id(&root))
-                    .child("→")
-                    .child(id(&head)),
-            )
-            .child(
-                div()
-                    .text_color(t.text3)
-                    .child(format!("vs {from_short}")),
-            )
-            .child(div().flex_1())
-            .child(self.diff_toggles(cx))
-            .child(self.layout_toggle(cx))
-            .child(
-                icon_btn("range-close", IconName::Close)
-                    .size(24., 13.)
-                    .tooltip("Back to a single change (esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app.update(cx, |model, cx| {
-                            let anchor = model.ui().selected_node.clone();
-                            model.tab_mut().ui.selected_range = None;
-                            model.select_node(anchor, cx);
-                            cx.notify();
-                        });
-                    })),
-            )
-            .into_any_element()
-    }
-
     pub(super) fn diff_toggles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let ignore = self.diff.ignore_whitespace;
         let spaces = icon_btn("ignore-whitespace", IconName::Space)
@@ -1347,10 +1268,11 @@ impl WorkbenchView {
         let picks = self.split_picks();
         self.surface
             .update(cx, |surface, cx| surface.set_picks(picks, cx));
-        let header = match &range {
-            Some(range) => self.render_range_header(range, cx),
-            None => self.render_change_header(&node_id, window, cx),
-        };
+        let root = range
+            .as_ref()
+            .and_then(|ids| ids.last())
+            .unwrap_or(&node_id);
+        let header = self.render_change_header(root, window, cx);
         // Below these widths the tree would squeeze the diff into a ribbon
         // (side-by-side needs room for two columns of code); it steps
         // aside.

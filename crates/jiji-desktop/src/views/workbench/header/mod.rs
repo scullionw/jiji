@@ -62,6 +62,8 @@ pub(super) enum Tray {
 pub(super) struct HeaderState {
     /// The change the state belongs to; everything resets when it moves.
     node: Option<String>,
+    /// Head first. The oldest selected change owns a range's trays.
+    range: Vec<String>,
     pub(super) tray: Tray,
     body_open: bool,
     /// A mutation from this header is in flight.
@@ -108,9 +110,18 @@ pub(super) struct HeaderState {
 }
 
 impl HeaderState {
+    fn selection(&self) -> &[String] {
+        if self.range.is_empty() {
+            self.node.as_slice()
+        } else {
+            &self.range
+        }
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<WorkbenchView>) -> Self {
         Self {
             node: None,
+            range: Vec::new(),
             tray: Tray::None,
             body_open: false,
             acting: false,
@@ -199,14 +210,16 @@ impl WorkbenchView {
     /// and an editor left open keeps its text as a draft.
     pub(super) fn sync_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (range, node) = self.subject(cx);
-        let node = node.filter(|_| range.is_none());
-        if self.header.node == node {
+        let range = range.unwrap_or_default();
+        let node = range.last().cloned().or(node);
+        if self.header.node == node && self.header.range == range {
             return;
         }
         self.keep_open_draft(cx);
         let had_tray = self.header.tray != Tray::None;
         let header = &mut self.header;
         header.node = node;
+        header.range = range;
         header.tray = Tray::None;
         header.body_open = false;
         header.acting = false;
@@ -692,6 +705,20 @@ impl WorkbenchView {
         }
     }
 
+    fn range_enabled(&self) -> bool {
+        !self.header.acting
+            && self.header.range.iter().all(|id| {
+                find_node(&self.snapshot, id).is_some_and(|n| n.kind != NodeKind::Immutable)
+            })
+    }
+
+    pub(super) fn range_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if key == "a" && !self.header.range.is_empty() && self.range_enabled() {
+            self.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn run_confirmed(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match confirm {
             Confirm::Squash => self.mutate_node(window, cx, |backend, path, id| {
@@ -699,8 +726,9 @@ impl WorkbenchView {
             }),
             Confirm::Abandon => {
                 let op = self.op_id();
-                self.mutate_node(window, cx, move |backend, path, id| {
-                    backend.abandon_at_operation(path, &[id.to_owned()], Some(&op))
+                let ids = self.header.selection().to_vec();
+                self.mutate_node(window, cx, move |backend, path, _| {
+                    backend.abandon_at_operation(path, &ids, Some(&op))
                 });
             }
         }
@@ -1049,14 +1077,20 @@ impl WorkbenchView {
         let Some(node) = find_node(&snapshot, node_id) else {
             return div().into_any_element();
         };
-        let avail = action_availability(&snapshot, node);
         let editing = self.header.tray == Tray::Edit;
+        let ranged = !self.header.range.is_empty();
         let mut header = v_flex()
             .flex_shrink_0()
             .border_b_1()
-            .border_color(t.border2)
-            .child(self.render_title_bar(node, &avail, window, cx))
-            .child(self.render_meta_bar(&snapshot, node, window, cx));
+            .border_color(t.border2);
+        if ranged {
+            header = header.child(self.render_range_bar(cx));
+        } else {
+            let avail = action_availability(&snapshot, node);
+            header = header
+                .child(self.render_title_bar(node, &avail, window, cx))
+                .child(self.render_meta_bar(&snapshot, node, window, cx));
+        }
         if self.header.tray == Tray::None {
             if let Some(error) = &self.header.error {
                 header = header.child(
@@ -1105,10 +1139,10 @@ impl WorkbenchView {
                     .child(selectable("body", body.to_owned()).wrap()),
             );
         }
-        if node.is_divergent {
+        if !ranged && node.is_divergent {
             header = header.children(self.render_divergence(&snapshot, node, cx));
         }
-        if let Some(note) = self.compare_note(&snapshot, node) {
+        if let (false, Some(note)) = (ranged, self.compare_note(&snapshot, node)) {
             header = header.child(
                 div()
                     .px(px(16.))

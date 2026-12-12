@@ -44,6 +44,61 @@ const META_BAR_H: f32 = 32.;
 const TITLE_SIZE: f32 = TEXT_HEAD + 1.;
 
 impl WorkbenchView {
+    pub(super) fn render_range_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let ids = &self.header.range;
+        let root = ids.last().unwrap();
+        let span = format!("{} → {}", short_id(root, 8), short_id(&ids[0], 8));
+        let from =
+            crate::logic::inspect::range_compare_from(&self.snapshot, ids).unwrap_or_default();
+        h_flex()
+            .min_h(px(TOOLBAR_H))
+            .flex_wrap()
+            .gap(px(8.))
+            .px(px(12.))
+            .text_size(px(TEXT_S))
+            .child(icon(IconName::Stack, 13., t.text3))
+            .child(
+                div()
+                    .id("range-span")
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("{} changes", ids.len()))
+                    .tooltip(tooltip(format!("Combined diff of {span} against {from}"))),
+            )
+            .when(self.diff_width > 630., |bar| {
+                bar.child(
+                    div()
+                        .font_family(t.mono.clone())
+                        .text_color(t.text3)
+                        .child(span),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                btn("range-abandon", "Abandon")
+                    .small()
+                    .danger()
+                    .disabled(!self.range_enabled())
+                    .tooltip("Review abandoning the selected changes (A)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx)
+                    })),
+            )
+            .child(self.diff_toggles(cx))
+            .child(self.layout_toggle(cx))
+            .child(
+                icon_btn("range-close", IconName::Close)
+                    .size(24., 13.)
+                    .tooltip("Back to a single change (esc)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app.update(cx, |model, cx| {
+                            model.select_node(model.ui().selected_node.clone(), cx)
+                        });
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_title_bar(
         &mut self,
         node: &GraphNode,
