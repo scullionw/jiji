@@ -283,34 +283,52 @@ fn internal_git_repositories_hide_and_restore_without_a_colocated_git_directory(
 }
 
 #[test]
-fn workspaces_share_the_archive_but_cannot_hide_work_used_by_a_peer() {
-    use jj_lib::local_working_copy::LocalWorkingCopyFactory;
-    use jj_lib::ref_name::WorkspaceName;
+fn linked_git_heads_and_private_refs_are_checked_before_hiding() {
+    let t = TestRepo::new();
+    let id = t.change("idea", "proposal");
+    let (_, repo) = t.backend.load_repo_at_head(t.path()).unwrap();
+    let oid = resolve_change_commit(&repo, &id).unwrap().id().hex();
+    let dir = tempfile::tempdir().unwrap();
+    let peer = dir.path().join("git peer");
+    let path = peer.to_str().unwrap();
+    t.git(&["worktree", "add", "--detach", path, &oid]);
+    let refuses = |why: &str| {
+        let err = t.backend.hide(t.path(), &id, false, false).unwrap_err();
+        assert!(err.to_string().contains(why), "{err}");
+        assert!(t.backend.hidden(t.path()).unwrap().is_empty());
+        assert!(t.path().join("idea").exists());
+    };
+    refuses("Git HEAD");
+    t.git(&["-C", path, "checkout", "--detach", "main"]);
+    t.git(&["-C", path, "update-ref", "refs/worktree/pin", &oid]);
+    refuses("refs/worktree/pin");
+    t.git(&["-C", path, "update-ref", "-d", "refs/worktree/pin"]);
+    t.backend.hide(t.path(), &id, false, false).unwrap();
+    assert!(!t.git(&["-C", path, "rev-list", "--all"]).contains(&oid));
+    t.backend.unhide(t.path(), &id, false).unwrap();
+    assert!(t.visible().contains(&oid));
+}
 
+#[test]
+fn workspaces_share_the_archive_but_cannot_hide_work_used_by_a_peer() {
     let t = TestRepo::new();
     let id = t.change("idea", "secret proposal");
-    let (workspace, repo) = t.backend.load_repo_at_head(t.path()).unwrap();
-    let main = resolve_revset_text(&workspace, repo.as_ref(), "main").unwrap();
-    let main = commits_in(repo.as_ref(), &main).unwrap()[0]
-        .change_id()
-        .reverse_hex();
-    let peer = tempfile::tempdir().unwrap();
-    pollster::block_on(Workspace::init_workspace_with_existing_repo(
-        peer.path(),
-        workspace.repo_path(),
-        &repo,
-        &LocalWorkingCopyFactory {},
-        WorkspaceName::new("peer").to_owned(),
-        None,
-    ))
-    .unwrap();
-    t.backend.edit_change(peer.path(), &id).unwrap();
+    let main = t.backend.open(t.path()).unwrap().trunk_target.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let peer = dir.path().join("peer");
+    t.backend
+        .add_workspace(t.path(), "peer", &peer, Some(&main))
+        .unwrap();
+    assert!(peer.join(".git").is_file());
+    t.backend.edit_change(&peer, &id).unwrap();
     let error = t.backend.hide(t.path(), &id, false, false).unwrap_err();
     assert!(error.to_string().contains("workspace peer"));
-    t.backend.new_change(peer.path(), &main).unwrap();
-    let entry = t.backend.hide(t.path(), &id, false, false).unwrap();
-    assert_eq!(t.backend.hidden(peer.path()).unwrap()[0].id, entry.id);
-    t.backend.unhide(peer.path(), &id, false).unwrap();
+    // The linked checkout can move its own Git HEAD off the work.
+    t.backend.new_change(t.path(), &main).unwrap();
+    t.backend.new_change(&peer, &id).unwrap();
+    let entry = t.backend.hide(&peer, &id, false, false).unwrap();
+    assert_eq!(t.backend.hidden(t.path()).unwrap()[0].id, entry.id);
+    t.backend.unhide(t.path(), &id, false).unwrap();
     assert!(t.backend.hidden(t.path()).unwrap().is_empty());
     assert!(t.visible().contains(&entry.changes[0].commit_id));
 }

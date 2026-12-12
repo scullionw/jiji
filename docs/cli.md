@@ -131,9 +131,10 @@ Git's `--all` view again. Run `jiji hide ID` again after jj garbage collection
 to remove the regenerated refs. Recovery remains available throughout.
 
 Immutable changes, remote refs, tags or other Git refs that would expose the
-work, and affected changes used by another jj workspace are refused. Backing
-Git repositories with linked Git worktrees are currently unsupported. Nothing
-is pushed or deleted from remotes. `--dry-run` inspects the last recorded state
+work, and affected changes used by another jj workspace are refused. Linked
+Git worktrees can stay open. Move a checkout off the work first if its HEAD
+or a private ref would keep it visible. Nothing is pushed or deleted from
+remotes. `--dry-run` inspects the last recorded state
 without snapshotting edits or creating archive/lock files. All three commands
 support `-R PATH` and `--json`, and require no GitHub connection.
 

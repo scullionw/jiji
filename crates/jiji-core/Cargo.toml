@@ -10,6 +10,7 @@ base64.workspace = true
 chrono.workspace = true
 clru.workspace = true
 futures.workspace = true
+gix.workspace = true
 jiff.workspace = true
 jj-lib.workspace = true
 notify.workspace = true
@@ -20,6 +21,3 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 whoami.workspace = true
-
-[dev-dependencies]
-gix.workspace = true

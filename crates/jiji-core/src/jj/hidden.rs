@@ -553,18 +553,19 @@ fn find_entry(archive: &Archive, prefix: &str) -> Result<Option<usize>, BackendE
 
 struct HiddenGit {
     options: git::GitSubprocessOptions,
-    directory: PathBuf,
+    repo: gix::Repository,
 }
 
 impl HiddenGit {
     fn new(workspace: &Workspace, repo: &ReadonlyRepo) -> Result<Self, BackendError> {
+        let backend = git::get_git_backend(repo.store())
+            .map_err(|_| failed("hide requires a Git-backed jj repository"))?;
         Ok(Self {
             options: git::GitSubprocessOptions::from_settings(workspace.settings())
                 .map_err(mutation_err)?,
-            directory: git::get_git_backend(repo.store())
-                .map_err(|_| failed("hide requires a Git-backed jj repository"))?
-                .git_repo_path()
-                .to_owned(),
+            repo: backend
+                .open_git_repo_at_workdir(workspace.workspace_root())
+                .unwrap_or_else(|_| backend.git_repo()),
         })
     }
 
@@ -578,7 +579,7 @@ impl HiddenGit {
                 "submodule.recurse=false",
             ])
             .arg("--git-dir")
-            .arg(&self.directory)
+            .arg(self.repo.git_dir())
             .args(args)
             .env("LC_ALL", "C")
             .envs(&self.options.environment)
@@ -638,33 +639,36 @@ impl HiddenGit {
         moving: &HashMap<String, String>,
         move_head: bool,
     ) -> Result<(), BackendError> {
-        for (name, id) in self.refs()? {
-            if affected.contains(&id)
-                && !name.starts_with("refs/jj/keep/")
-                && moving.get(&name) != Some(&id)
+        // Each checkout has its own HEAD and private refs, even when
+        // detached or absent from jj. Only this workspace will move.
+        let here = self.repo.git_dir().canonicalize().map_err(mutation_err)?;
+        for tree in self.repo.worktrees_including_main().map_err(mutation_err)? {
+            let repo = tree.map_err(mutation_err)?;
+            let head = repo.head().map_err(mutation_err)?;
+            if head
+                .id()
+                .is_some_and(|id| affected.contains(&id.to_string()))
+                && !(move_head && repo.git_dir().canonicalize().map_err(mutation_err)? == here)
             {
+                let path = repo.workdir().unwrap_or(repo.git_dir()).display();
                 return Err(failed(format!(
-                    "Git ref {name} exposes this work; remove or move that ref before hiding"
+                    "Git HEAD at {path} exposes this work. Move that checkout before hiding."
                 )));
             }
-        }
-        if let Ok(head) = self.run(&["rev-parse", "--verify", "HEAD"]) {
-            if affected.contains(head.trim()) && !move_head {
-                return Err(failed(
-                    "Git HEAD still exposes this work; move its checkout before hiding",
-                ));
+            let git = Self {
+                options: self.options.clone(),
+                repo,
+            };
+            for (name, id) in git.refs()? {
+                if affected.contains(&id)
+                    && !name.starts_with("refs/jj/keep/")
+                    && moving.get(&name) != Some(&id)
+                {
+                    return Err(failed(format!(
+                        "Git ref {name} exposes this work; remove or move that ref before hiding"
+                    )));
+                }
             }
-        }
-        let worktrees = self.run(&["worktree", "list", "--porcelain"])?;
-        if worktrees
-            .lines()
-            .filter(|line| line.starts_with("worktree "))
-            .count()
-            > 1
-        {
-            return Err(failed(
-                "hide is not supported while the backing Git repository has linked worktrees",
-            ));
         }
         Ok(())
     }
