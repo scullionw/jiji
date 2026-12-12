@@ -48,21 +48,27 @@ pub fn clean(text: &str) -> String {
         .collect()
 }
 
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+fn totals(stack: &PublishStack) -> String {
+    format!(
+        "{} · {} · {}",
+        count(stack.pr_count as usize, "PR"),
+        count(stack.change_count as usize, "change"),
+        stack.status.label()
+    )
+}
+
 pub fn stacks(repo: &str, stacks: &[PublishStack], hidden: usize, warnings: &[String]) -> String {
-    let mut text = format!(
-        "{} · {} stack{}\n\n",
-        clean(repo),
-        stacks.len(),
-        if stacks.len() == 1 { "" } else { "s" }
-    );
+    let mut text = format!("{} · {}\n\n", clean(repo), count(stacks.len(), "stack"));
     for stack in stacks {
         text.push_str(&format!(
-            "{} {}\n    {} PRs · {} changes · {} → {}{}\n    {}\n\n",
+            "{} {}\n    {} → {}{}\n    {}\n\n",
             if stack.is_active { "●" } else { " " },
             clean(&stack.key),
-            stack.pr_count,
-            stack.change_count,
-            stack.status.label(),
+            totals(stack),
             clean(&stack.base),
             github_stack(stack)
                 .map(|linked| format!(" · {linked}"))
@@ -108,8 +114,10 @@ fn github_stack(stack: &PublishStack) -> Option<String> {
         format!("GitHub stack {}", linked.number)
     } else {
         format!(
-            "GitHub stack {} ({} of {} PRs linked)",
-            linked.number, linked.linked, stack.pr_count
+            "GitHub stack {} ({} of {} linked)",
+            linked.number,
+            linked.linked,
+            count(stack.pr_count as usize, "PR")
         )
     })
 }
@@ -145,12 +153,10 @@ pub fn pr_row(pr: &PrSummary) -> String {
 
 pub fn stack_detail(stack: &PublishStack) -> String {
     let mut text = format!(
-        "{} → {}\n{} PRs · {} changes · {}{}\n\nLanding order\n  {}\n",
+        "{} → {}\n{}{}\n\nLanding order\n  {}\n",
         clean(&stack.key),
         clean(&stack.base),
-        stack.pr_count,
-        stack.change_count,
-        stack.status.label(),
+        totals(stack),
         github_stack(stack)
             .map(|linked| format!(" · {linked}"))
             .unwrap_or_default(),
@@ -175,12 +181,11 @@ pub fn stack_detail(stack: &PublishStack) -> String {
             _ => String::new(),
         };
         text.push_str(&format!(
-            "  │\n  {}. {}     {} · {} change{}{}\n",
+            "  │\n  {}. {}     {} · {}{}\n",
             index + 1,
             title,
             clean(segment.bookmark.as_deref().unwrap_or("new branch")),
-            segment.changes.len(),
-            if segment.changes.len() == 1 { "" } else { "s" },
+            count(segment.changes.len(), "change"),
             outside
         ));
         if let Some(pr) = &segment.pr {
@@ -308,10 +313,10 @@ pub fn land_waiting(plan: &LandPlan) -> String {
 pub fn submit_plan(plan: &SubmitPlan) -> String {
     plan_text(
         format!(
-            "Publish {} → {} · {} PR segments",
+            "Publish {} → {} · {}",
             clean(&plan.head_bookmark),
             clean(&plan.base_branch),
-            plan.segments.len()
+            count(plan.segments.len(), "PR segment")
         ),
         plan.actions.iter().map(|action| submit_step(plan, action)),
         plan.blockers.iter().cloned(),
@@ -549,7 +554,10 @@ fn land_action(action: &LandAction) -> String {
         LandAction::RebaseOntoTrunk {
             root_change, moves, ..
         } => {
-            format!("Rebase {root_change} onto trunk ({moves} changes)")
+            format!(
+                "Rebase {root_change} onto trunk ({})",
+                count(*moves as usize, "change")
+            )
         }
         LandAction::PushStack { bookmarks } => {
             format!("Push the rebased stack: {}", bookmarks.join(", "))
@@ -575,8 +583,8 @@ fn land_action(action: &LandAction) -> String {
             change_ids,
             ..
         } => format!(
-            "Clean up {} landed changes under {bookmark}",
-            change_ids.len()
+            "Clean up {} under {bookmark}",
+            count(change_ids.len(), "landed change")
         ),
     }
 }
@@ -702,11 +710,11 @@ pub fn job(state: &AutoLandState) -> String {
         AutoLandPhase::Failed { message } => format!("Stopped with an error: {message}"),
     };
     format!(
-        "{} · {}\n  {} rounds · {} PRs landed · {}\n",
+        "{} · {}\n  {} · {} landed · {}\n",
         clean(&state.head_bookmark),
         clean(&phase),
-        state.rounds,
-        state.merged.len(),
+        count(state.rounds as usize, "round"),
+        count(state.merged.len(), "PR"),
         rules(state.options)
     )
 }

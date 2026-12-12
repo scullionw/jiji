@@ -279,6 +279,11 @@ fn human_output_shows_the_five_prs_in_order_and_removes_terminal_controls() {
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(text.contains("develop"));
+    assert!(text.contains("5 PRs"));
+    let mut single = f.stacks[0].clone();
+    single.pr_count = 1;
+    single.change_count = 1;
+    assert!(output::stack_detail(&single).contains("1 PR · 1 change ·"));
     assert_eq!(output::clean("title\u{1b}[2J\nnext"), "title [2J next");
 }
 
