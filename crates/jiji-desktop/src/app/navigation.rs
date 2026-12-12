@@ -124,11 +124,23 @@ impl AppModel {
     /// Deliberately not persisted — a refresh or lens switch returns to the
     /// user's own choice.
     pub fn reveal_change(&mut self, id: String, cx: &mut Context<Self>) {
+        self.reveal_file(id, None, cx);
+    }
+
+    pub fn reveal_file(&mut self, id: String, file: Option<String>, cx: &mut Context<Self>) {
+        let jump = |model: &mut Self, id: &str, cx: &mut Context<Self>| {
+            model.jump_to_change(id, cx);
+            if let Some(path) = file.filter(|_| model.ui().selected_node.as_deref() == Some(id)) {
+                model.tab_mut().ui.annotate = None;
+                model.tab_mut().ui.evolution = None;
+                model.send_intent(UiIntent::Conflict(path), cx);
+            }
+        };
         let drawn = self
             .snapshot()
             .is_some_and(|snapshot| find_node(snapshot, &id).is_some());
         if drawn {
-            self.jump_to_change(&id, cx);
+            jump(self, &id, cx);
             return;
         }
         let path = self.repo_path();
@@ -139,7 +151,7 @@ impl AppModel {
             applied.await?;
             let _ = this.update(cx, |this, cx| {
                 if this.repo_path() == origin {
-                    this.jump_to_change(&id, cx);
+                    jump(this, &id, cx);
                 }
             });
             Ok(())

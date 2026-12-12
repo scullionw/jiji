@@ -195,6 +195,7 @@ impl ConflictsView {
                     });
                     let menu_node = item.node_id.clone();
                     let menu_path = path.clone();
+                    let target = item.node_id.clone().map(|id| (id, path.clone()));
                     let mut line = h_flex()
                         .id(SharedString::from(format!(
                             "conflict-path-{}-{index}",
@@ -222,6 +223,19 @@ impl ConflictsView {
                         )
                         .child(
                             h_flex()
+                                .id(SharedString::from(format!("open-{}-{index}", item.id)))
+                                .when_some(target, |label, (id, file)| {
+                                    label
+                                        .role(Role::Button)
+                                        .tabbable(cx)
+                                        .aria_label(format!("Open {file} in {id}"))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(t.bg_hover))
+                                        .tooltip(tooltip("Open the conflict in the diff"))
+                                        .on_click(move |_, _, cx| app(cx).update(cx, |model, cx| {
+                                            model.reveal_file(id.clone(), Some(file.clone()), cx);
+                                        }))
+                                })
                                 .min_w(px(40.))
                                 .flex_shrink_1()
                                 .overflow_hidden()

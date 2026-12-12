@@ -104,6 +104,7 @@ pub(super) struct DiffState {
     find_open: bool,
     find_input: Entity<TextInput>,
     resolve_error: Option<String>,
+    open_conflict: Option<(String, String)>,
     /// The selection a change-pinned comparison was picked for.
     pub(super) pinned_to: Option<String>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -140,6 +141,7 @@ impl DiffState {
             find_open: false,
             find_input,
             resolve_error: None,
+            open_conflict: None,
             pinned_to: None,
             bounds: Rc::default(),
         }
@@ -400,6 +402,7 @@ impl WorkbenchView {
         self.diff.loaded = Some((key, diff));
         self.rebuild_tree(cx);
         self.refind(cx);
+        self.reveal_conflict(cx);
         self.sync_resolve_offer(cx);
         self.prefetch_neighbors(cx);
         cx.notify();
@@ -576,6 +579,23 @@ impl WorkbenchView {
             .update(cx, |surface, cx| surface.scroll_to_file(index, cx));
     }
 
+    fn reveal_conflict(&mut self, cx: &mut Context<Self>) {
+        let Some((id, path)) = self.diff.open_conflict.take() else {
+            return;
+        };
+        if self
+            .diff
+            .want
+            .as_ref()
+            .is_some_and(|key| key.id == id && key.editable())
+            && !self
+                .surface
+                .update(cx, |s, cx| s.reveal_conflict(&path, cx))
+        {
+            self.diff.resolve_error = Some(format!("No conflict for {path} in this diff."));
+        }
+    }
+
     fn refind(&mut self, cx: &mut Context<Self>) {
         if !self.diff.find_open {
             return;
@@ -636,6 +656,17 @@ impl WorkbenchView {
         match intent {
             UiIntent::Layout(layout) => self.set_layout(layout, cx),
             UiIntent::FileTree => self.set_tree(!self.diff.tree_on, cx),
+            UiIntent::Conflict(path) => {
+                if let Some(key) = &self.diff.want {
+                    self.diff.open_conflict = Some((key.id.clone(), path));
+                    if self.diff.fresh() {
+                        self.reveal_conflict(cx);
+                    }
+                    cx.defer_in(window, |this, window, cx| {
+                        window.focus(&this.surface.focus_handle(cx), cx);
+                    });
+                }
+            }
             UiIntent::Find if self.diff.want.is_some() => {
                 self.open_find(window, cx);
             }

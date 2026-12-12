@@ -544,7 +544,7 @@ impl WorkbenchView {
             UiIntent::View(mode) => self.set_mode(mode, window, cx),
             UiIntent::Density(density) => self.set_density(density, cx),
             UiIntent::Compare(Some(mode)) => self.set_compare(mode, cx),
-            UiIntent::Layout(_) | UiIntent::FileTree | UiIntent::Find => {
+            UiIntent::Layout(_) | UiIntent::FileTree | UiIntent::Conflict(_) | UiIntent::Find => {
                 self.take_diff_intent(intent, window, cx)
             }
             other => {

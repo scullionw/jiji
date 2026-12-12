@@ -632,6 +632,34 @@ impl DiffSurface {
         self.scroll_to(top, cx);
     }
 
+    /// The inbox jumps to the first region, including in an inherited file.
+    pub fn reveal_conflict(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        let Some(file) = self
+            .doc
+            .files
+            .iter()
+            .position(|f| f.path == path && f.has_conflict)
+        else {
+            return false;
+        };
+        self.scroll_to_file(file, cx);
+        let layout = self.layout();
+        let start = layout.file_rows[file];
+        let end = layout
+            .file_rows
+            .get(file + 1)
+            .copied()
+            .unwrap_or(layout.rows.len());
+        if let Some(row) =
+            (start..end).find(|&row| matches!(layout.rows[row], Row::Region { side: None, .. }))
+        {
+            let top = layout.tops[row];
+            self.region = Some((file, 0));
+            self.scroll_to(top - HEADER_H, cx);
+        }
+        true
+    }
+
     // ── Find ──
 
     /// Search the diff for `query` (a case-insensitive literal): each
@@ -3108,6 +3136,11 @@ mod tests {
         };
         surface.update(cx, |surface, cx| {
             surface.set_doc(&prepare("first"), false, cx);
+            surface.toggle_file(0, cx);
+            assert!(!surface.reveal_conflict("missing", cx));
+            assert!(surface.reveal_conflict("notes", cx));
+            assert_eq!(surface.region, Some((0, 0)));
+            assert!(!surface.collapsed[0]);
             surface.set_resolve(
                 Some(ResolveOffer {
                     tool: None,

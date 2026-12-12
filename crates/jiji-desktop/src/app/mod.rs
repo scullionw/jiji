@@ -133,6 +133,7 @@ pub enum UiIntent {
     Evolog,
     Layout(DiffLayout),
     FileTree,
+    Conflict(String),
     Find,
     View(WorkbenchMode),
     Density(crate::logic::graph::RowDensity),
