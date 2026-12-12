@@ -5,10 +5,10 @@
 //! and the auto-land loop's thread. Callers must not invoke it on the UI
 //! thread.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -172,6 +172,8 @@ pub struct GitHubClient {
     /// Whether the host's GraphQL schema has the stack fields; cleared the
     /// first time it refuses them.
     stack_fields: AtomicBool,
+    rest_reset: AtomicU64,
+    graphql_reset: AtomicU64,
 }
 
 impl GitHubClient {
@@ -211,6 +213,8 @@ impl GitHubClient {
             api_root,
             graphql_url,
             stack_fields: AtomicBool::new(true),
+            rest_reset: AtomicU64::default(),
+            graphql_reset: AtomicU64::default(),
         })
     }
 
@@ -657,7 +661,6 @@ impl GitHubClient {
         body: Option<&Value>,
     ) -> Result<Value, ForgeError> {
         let url = format!("{}{}", self.api_root, path);
-        let verb = method.to_string();
         let mut request = self
             .http
             .request(method, &url)
@@ -665,10 +668,7 @@ impl GitHubClient {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        Self::read_json(&verb, path, response)
+        self.rest(request)
     }
 
     /// Merge through the asynchronous endpoint (`PUT
@@ -711,28 +711,13 @@ impl GitHubClient {
             body["bypass_rules"] = json!(true);
         }
         let url = format!("{}{}", self.api_root, path);
-        let response = self
+        let request = self
             .http
-            .put(&url)
+            .put(url)
             .header("X-GitHub-Api-Version", STACKS_API_VERSION)
-            .json(&body)
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        let status = response.status();
-        let text = response
-            .text()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        // 200, 202 and 400 all answer the request's own status. A 409
-        // answers another request, already pending on this pull request,
-        // with the options it was made with. One made for the same head
-        // in the same way is this request (sent before, its answer lost,
-        // or a run that was interrupted) and is the one to wait for. Any
-        // other is somebody else's merge, and waiting on it would report
-        // their result as this run's.
-        if answer["status"].is_null() {
-            return Err(classify_http_failure(status, &text));
-        }
+            .json(&body);
+        let (status, answer) = self.send(request, Api::Merge)?;
+        // A pending merge can only be adopted if we asked for that exact merge.
         if status == StatusCode::CONFLICT
             && !same_merge_request(&answer["details"], expected_head, method, bypass, queue)
         {
@@ -805,69 +790,31 @@ impl GitHubClient {
     }
 
     fn get(&self, path: &str) -> Result<Value, ForgeError> {
-        let url = format!("{}{}", self.api_root, path);
-        let response = self
-            .http
-            .get(&url)
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        Self::read_json("GET", path, response)
+        self.rest(self.http.get(format!("{}{path}", self.api_root)))
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, ForgeError> {
-        let url = format!("{}{}", self.api_root, path);
-        let response = self
-            .http
-            .post(&url)
-            .json(body)
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        Self::read_json("POST", path, response)
+        self.rest(
+            self.http
+                .post(format!("{}{path}", self.api_root))
+                .json(body),
+        )
     }
 
     fn put(&self, path: &str, body: &Value) -> Result<Value, ForgeError> {
-        let url = format!("{}{}", self.api_root, path);
-        let response = self
-            .http
-            .put(&url)
-            .json(body)
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        Self::read_json("PUT", path, response)
+        self.rest(self.http.put(format!("{}{path}", self.api_root)).json(body))
     }
 
     fn patch(&self, path: &str, body: &Value) -> Result<Value, ForgeError> {
-        let url = format!("{}{}", self.api_root, path);
-        let response = self
-            .http
-            .patch(&url)
-            .json(body)
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        Self::read_json("PATCH", path, response)
+        self.rest(
+            self.http
+                .patch(format!("{}{path}", self.api_root))
+                .json(body),
+        )
     }
 
-    fn read_json(
-        method: &str,
-        path: &str,
-        response: reqwest::blocking::Response,
-    ) -> Result<Value, ForgeError> {
-        let status = response.status();
-        let text = response
-            .text()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
-        if !status.is_success() {
-            return Err(classify_http_failure(status, &text));
-        }
-        // Some write endpoints answer 201/204 with an empty body (the
-        // Actions re-run endpoints do); that is success, not malformed
-        // JSON.
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_str(&text).map_err(|err| {
-            ForgeError::Api(format!("{method} {path} answered malformed JSON: {err}"))
-        })
+    fn rest(&self, request: RequestBuilder) -> Result<Value, ForgeError> {
+        self.send(request, Api::Rest).map(|(_, body)| body)
     }
 
     /// Run a query that has a `#stack` splice point: with the stack fields
@@ -887,25 +834,115 @@ impl GitHubClient {
     /// POST a GraphQL query and unwrap the `data` object; GraphQL-level
     /// errors map to the same forge errors HTTP failures do.
     fn graphql(&self, query: &str, variables: Value) -> Result<Value, ForgeError> {
-        let response = self
+        let request = self
             .http
             .post(&self.graphql_url)
-            .json(&json!({ "query": query, "variables": variables }))
-            .send()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
+            .json(&json!({ "query": query, "variables": variables }));
+        let (_, mut body) = self.send(request, Api::Graphql)?;
+        body.get_mut("data")
+            .map(Value::take)
+            .ok_or_else(|| ForgeError::Api("GraphQL returned no data".into()))
+    }
+
+    /// Share backoff across callers without tying up a thread or retrying a write.
+    fn send(&self, request: RequestBuilder, api: Api) -> Result<(StatusCode, Value), ForgeError> {
+        let reset = self.reset(api);
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        };
+        let left = reset.load(Ordering::Relaxed).saturating_sub(now());
+        if left > 0 {
+            return Err(retry_in(left));
+        }
+        let network = |e: reqwest::Error| ForgeError::Network(e.to_string());
+        let mut response = request.send().map_err(network)?;
         let status = response.status();
-        let text = response
-            .text()
-            .map_err(|err| ForgeError::Network(err.to_string()))?;
+        let headers = std::mem::take(response.headers_mut());
+        let text = response.text().map_err(network)?;
+        let value = self.read_response(api, status, &headers, &text, now())?;
+        Ok((status, value))
+    }
+
+    fn reset(&self, api: Api) -> &AtomicU64 {
+        match api {
+            Api::Graphql => &self.graphql_reset,
+            Api::Rest | Api::Merge => &self.rest_reset,
+        }
+    }
+
+    fn read_response(
+        &self,
+        api: Api,
+        status: StatusCode,
+        headers: &HeaderMap,
+        text: &str,
+        now: u64,
+    ) -> Result<Value, ForgeError> {
+        let answer = api.parse(status, text);
+        let reset = self.reset(api);
+        // The last successful response may also exhaust the primary budget.
+        let number = |key: &str| headers.get(key)?.to_str().ok()?.parse::<u64>().ok();
+        let exhausted = number("x-ratelimit-remaining") == Some(0);
+        let retry = number("retry-after");
+        if exhausted {
+            if let Some(until) = number("x-ratelimit-reset") {
+                reset.fetch_max(until, Ordering::Relaxed);
+            }
+        }
+        if matches!(answer, Err(ForgeError::RateLimited(_)))
+            || (status == StatusCode::FORBIDDEN && (exhausted || retry.is_some()))
+        {
+            // Secondary limits can cover both APIs. Without a hint GitHub
+            // asks clients to wait at least a minute.
+            if retry.is_some() || reset.load(Ordering::Relaxed) <= now {
+                let until = now.saturating_add(retry.unwrap_or(60).saturating_add(1));
+                self.rest_reset.fetch_max(until, Ordering::Relaxed);
+                self.graphql_reset.fetch_max(until, Ordering::Relaxed);
+            }
+            return Err(retry_in(reset.load(Ordering::Relaxed) - now));
+        }
+        answer
+    }
+}
+
+fn retry_in(seconds: u64) -> ForgeError {
+    ForgeError::RateLimited(format!("try again in {seconds}s"))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Api {
+    Rest,
+    Graphql,
+    Merge,
+}
+
+impl Api {
+    fn parse(&self, status: StatusCode, text: &str) -> Result<Value, ForgeError> {
+        // merge-async returns a structured merge result even on 400/409.
+        if *self == Self::Merge {
+            let body = serde_json::from_str::<Value>(text).unwrap_or_default();
+            if matches!(status.as_u16(), 200 | 202 | 400 | 409) && !body["status"].is_null() {
+                return Ok(body);
+            }
+            return Err(classify_http_failure(status, text));
+        }
         if !status.is_success() {
-            return Err(classify_http_failure(status, &text));
+            return Err(classify_http_failure(status, text));
         }
-        let body: Value = serde_json::from_str(&text)
-            .map_err(|err| ForgeError::Api(format!("GraphQL answered malformed JSON: {err}")))?;
-        if let Some(err) = graphql_failure(&body) {
-            return Err(err);
+        if *self == Self::Rest && text.trim().is_empty() {
+            return Ok(Value::Null); // e.g. a successful Actions re-run
         }
-        Ok(body["data"].clone())
+        let body = serde_json::from_str(text)
+            .map_err(|err| ForgeError::Api(format!("malformed JSON: {err}")))?;
+        if *self == Self::Graphql {
+            if let Some(err) = graphql_failure(&body) {
+                return Err(err);
+            }
+        }
+        Ok(body)
     }
 }
 
@@ -914,7 +951,8 @@ fn classify_http_failure(status: StatusCode, body: &str) -> ForgeError {
     let message = api_message(body);
     match status.as_u16() {
         401 => ForgeError::AuthFailed(message),
-        403 | 429 if message.to_lowercase().contains("rate limit") => {
+        429 => ForgeError::RateLimited(message),
+        403 if message.to_lowercase().contains("rate limit") => {
             ForgeError::RateLimited(message)
         }
         // GitHub answers 403 for a merge through the endpoint that cannot
@@ -971,6 +1009,7 @@ fn graphql_failure(body: &Value) -> Option<ForgeError> {
     } else if errors
         .iter()
         .any(|e| e["type"].as_str() == Some("RATE_LIMITED"))
+        || joined.to_lowercase().contains("rate limit")
     {
         Some(ForgeError::RateLimited(joined))
     } else if errors
@@ -1110,6 +1149,44 @@ fn async_merge_outcome(answer: &Value, number: u64) -> Result<Option<AsyncMerge>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rate_limits_are_observed_even_on_success_and_shared_only_for_secondary_limits() {
+        let client = GitHubClient::new(String::new(), String::new(), "fixture").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        headers.insert("x-ratelimit-reset", HeaderValue::from_static("150"));
+        let read = |api, status, headers: &HeaderMap, text: &str| {
+            client.read_response(api, status, headers, text, 100)
+        };
+        let reset = |api| client.reset(api).load(Ordering::Relaxed);
+        assert!(read(Api::Rest, StatusCode::NO_CONTENT, &headers, "").is_ok());
+        assert_eq!(reset(Api::Merge), 150);
+        assert_eq!(reset(Api::Graphql), 0);
+        assert_eq!(
+            read(Api::Rest, StatusCode::FORBIDDEN, &headers, "")
+                .unwrap_err()
+                .code(),
+            "rate_limited"
+        );
+        let rate = r#"{"errors":[{"type":"RATE_LIMITED"}]}"#;
+        assert!(matches!(
+            read(Api::Graphql, StatusCode::OK, &headers, rate),
+            Err(ForgeError::RateLimited(_))
+        ));
+        assert_eq!(reset(Api::Graphql), 150);
+        headers.clear();
+        headers.insert("retry-after", HeaderValue::from_static("90"));
+        assert!(read(Api::Merge, StatusCode::TOO_MANY_REQUESTS, &headers, "").is_err());
+        assert!(reset(Api::Graphql) >= 190);
+        assert_eq!(reset(Api::Rest), reset(Api::Graphql));
+        // A cooled-down client rejects writes locally, before even building the URL.
+        client.rest_reset.store(u64::MAX, Ordering::Relaxed);
+        assert!(matches!(
+            client.post("bad", &Value::Null),
+            Err(ForgeError::RateLimited(_))
+        ));
+    }
 
     #[test]
     fn http_failures_classify_by_status_and_message() {
