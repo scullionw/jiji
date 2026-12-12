@@ -2886,9 +2886,9 @@ impl Element for DiffElement {
         strip.origin.x = bounds.right() - px(THUMB_ZONE);
         strip.size.width = px(THUMB_ZONE);
         let strip = window.insert_hitbox(strip, HitboxBehavior::Normal);
-        let controls = self
-            .view
-            .update(cx, |view, cx| view.controls(bounds, window, cx));
+        let controls = window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.view.update(cx, |view, cx| view.controls(bounds, window, cx))
+        });
         (surface, strip, controls)
     }
 
@@ -3085,6 +3085,31 @@ mod tests {
 
     fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
+    }
+
+    #[gpui::test]
+    fn the_reader_gets_the_visible_file_and_its_lines(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("diff-spoken");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let mut lines = vec!["later"; 180];
+        lines[0] = "hello";
+        let doc = Prepared::new(Arc::new(diff_of(&[("new.rs", None, &lines)])));
+        cx.simulate_accessibility_activation();
+        surface.update(cx, |s, cx| s.set_doc(&doc, false, cx));
+        let read = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("new.rs"));
+            tree
+        };
+        assert!(read(cx).contains("Added 1, hello"));
+        surface.update(cx, |s, cx| s.scroll_to(f32::MAX, cx));
+        let tree = read(cx);
+        assert!(!tree.contains("hello") && tree.contains("Added 180, later"));
+        surface.update(cx, |s, cx| s.toggle_file(0, cx));
+        assert!(!read(cx).contains("later"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

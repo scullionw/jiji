@@ -14,7 +14,82 @@ pub(super) struct Controls {
 
 const CONTEXT_STEP: u32 = 40;
 
+impl Controls {
+    fn place(
+        &mut self,
+        item: impl IntoElement,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut element = item.into_any_element();
+        let space = AvailableSpace::MaxContent;
+        element.layout_as_root(size(space, space), window, cx);
+        element.prepaint_at(at, window, cx);
+        self.elements.push(element);
+    }
+}
+
 impl DiffSurface {
+    /// One spoken row per source line, including when it wraps. Paired
+    /// context appears on both sides of a split but only needs reading once.
+    fn spoken(&self, index: usize, file: usize) -> Option<gpui::Stateful<gpui::Div>> {
+        use gpui::Role;
+        let row = &self.layout().rows[index];
+        let node = gpui::div().id(("diff-row", index));
+        let line = |id: LineId, kind, number: Option<u32>| {
+            let change = match kind {
+                Kind::Added => "Added",
+                Kind::Removed => "Removed",
+                Kind::Context => "Context",
+            };
+            let at = number.map_or(String::new(), |n| format!(" {n}"));
+            format!("{change}{at}, {}", self.doc.lines[id as usize].text)
+        };
+        let text = match row {
+            Row::FileHeader { .. } => {
+                let model = &self.doc.files[file];
+                let title = file_title(&model.path, model.renamed_from.as_deref());
+                return Some(
+                    node.role(Role::Heading)
+                        .aria_label(title)
+                        .aria_expanded(!self.collapsed[file]),
+                );
+            }
+            Row::Region {
+                text,
+                side: Some((_, caption)),
+                ..
+            } => format!("{text}, {caption}"),
+            Row::Region { text, .. } | Row::Note { text, .. } => text.to_string(),
+            Row::Line {
+                line: id,
+                kind,
+                old_no,
+                new_no,
+            } => line(*id, *kind, new_no.or(*old_no)),
+            Row::Split { left, right } => left
+                .iter()
+                .filter(|cell| cell.kind != Kind::Context)
+                .chain(right)
+                .map(|c| line(c.line, c.kind, Some(c.no)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Row::Gap {
+                skipped,
+                expand: None,
+                ..
+            } => crate::logic::text::counted(*skipped as usize, "unchanged line"),
+            // Interactive rows have their own accessible controls.
+            _ => return None,
+        };
+        Some(if matches!(row, Row::Region { .. }) {
+            node.role(Role::Heading).aria_label(text)
+        } else {
+            node.role(Role::Label).aria_value(text)
+        })
+    }
+
     pub(super) fn gap_at(&self, x: f32, y: f32) -> Option<(usize, usize, u32, u32)> {
         let geo = self.geo?;
         let layout = self.layout();
@@ -224,8 +299,22 @@ impl DiffSurface {
                 .resolve
                 .as_ref()
                 .filter(|_| self.picks.is_none() && model.has_conflict);
-            let is_pinned = row == layout.file_rows[pinned];
-            if !is_pinned && y + 2. < edge {
+            let y = if row == pin { edge - HEADER_H } else { y };
+            if window.is_a11y_active() {
+                let start = y.max(if row == pin { geo.top } else { edge });
+                let end = (y + layout.tops[row + 1] - layout.tops[row]).min(geo.bottom);
+                if end > start {
+                    if let Some(label) = self.spoken(row, file) {
+                        out.place(
+                            label.w(px(geo.right - geo.left)).h(px(end - start)),
+                            point(px(geo.left), px(start)),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            if row != pin && y + 2. < edge {
                 continue;
             }
             let picks = self.choices.get(&model.path);
@@ -268,17 +357,12 @@ impl DiffSurface {
                             .take(160)
                             .collect::<String>()
                     );
-                    let mut element = check(cx, part, label).into_any_element();
-                    let space = AvailableSpace::MaxContent;
-                    element.layout_as_root(size(space, space), window, cx);
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        element.prepaint_at(
-                            point(px(x + 5.), px(y + (layout.line_h - 14.) / 2.)),
-                            window,
-                            cx,
-                        );
-                    });
-                    out.elements.push(element);
+                    out.place(
+                        check(cx, part, label),
+                        point(px(x + 5.), px(y + (layout.line_h - 14.) / 2.)),
+                        window,
+                        cx,
+                    );
                 };
                 match &layout.rows[row] {
                     Row::Line { line: id, kind, .. } => line(*id, *kind, geo.left),
@@ -319,7 +403,8 @@ impl DiffSurface {
                         group = group.child(
                             btn(("fold-gap", row), "Collapse")
                                 .small()
-                                .tooltip("Hide the revealed context")
+                                .expanded(true)
+                                .tooltip(format!("Hide {shown} revealed lines in {}", model.path))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.expand(file, i, shown, 0, cx)
                                 })),
@@ -334,7 +419,11 @@ impl DiffSurface {
                         group = group.child(
                             btn(("expand-gap", row), label)
                                 .small()
-                                .tooltip("Reveal unchanged lines")
+                                .expanded(shown > 0)
+                                .tooltip(format!(
+                                    "Reveal unchanged lines in {} · {skipped} hidden",
+                                    model.path
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.expand(file, i, shown, skipped, cx)
                                 })),
@@ -372,7 +461,7 @@ impl DiffSurface {
                         .text_color(theme(cx).text2)
                         .child("File")
                         .child(check(cx, Part::File, format!("Select {}", model.path)));
-                    (if is_pinned { edge - HEADER_H } else { y }, HEADER_H)
+                    (y, HEADER_H)
                 }
                 (Row::FileHeader { .. }, Some(offer)) => {
                     let n = picks.into_iter().flatten().flatten().count();
@@ -403,7 +492,7 @@ impl DiffSurface {
                                 cx.listener(move |this, _, _, cx| this.apply_choices(file, cx)),
                             ),
                     );
-                    (if is_pinned { edge - HEADER_H } else { y }, HEADER_H)
+                    (y, HEADER_H)
                 }
                 (Row::Region {
                     index, side, sides, ..
@@ -463,9 +552,7 @@ impl DiffSurface {
                 geo.right - THUMB_ZONE - 4. - f32::from(size.width)
             };
             let origin = point(px(left), px(y + (height - f32::from(size.height)) / 2.));
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                element.prepaint_at(origin, window, cx);
-            });
+            element.prepaint_at(origin, window, cx);
             out.left.insert(row, left);
             out.elements.push(element);
         }

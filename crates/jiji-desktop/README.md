@@ -114,9 +114,9 @@ since those go wrong between views rather than inside a function.
 
 A key that presses a control needs its release too: GPUI's
 `simulate_keystrokes` sends none, so keyboard tests go through
-`testing::press`. GPUI's test windows never build an accessibility tree;
-a test checks what an element tells AccessKit (`Element::write_a11y_info`),
-and a headless run's `a11y` step shows the whole tree.
+`testing::press`. Use `simulate_accessibility_activation()` on a test window
+to build its AccessKit tree, then inspect `window.debug_a11y_tree_json()`.
+A headless run’s `a11y` step captures the same tree with real fonts.
 
 These tests open real repositories, made for the test and without remotes,
 or the mock backend's (`testing::install_mock`: conflicts, a merge tool,
