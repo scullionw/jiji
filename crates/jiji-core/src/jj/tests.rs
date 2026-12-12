@@ -9,6 +9,7 @@ use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::settings::UserSettings;
 use jj_lib::store::Store;
 use jj_lib::transaction::Transaction;
+use std::path::PathBuf;
 
 use super::*;
 
@@ -6248,22 +6249,65 @@ fn add_workspace_refuses_a_taken_name_a_full_folder_and_no_name() {
     assert_eq!(after.workspaces.len(), 1);
 }
 
+fn colocated_pair(dir: &Path) -> (JjBackend, PathBuf, PathBuf) {
+    let base = dir.canonicalize().unwrap();
+    let root = base.join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let backend = test_backend();
+    build_colocated_repo(&root, &backend);
+    let agent = base.join("repo-agent");
+    backend.add_workspace(&root, "agent", &agent, None).unwrap();
+    (backend, root, agent)
+}
+
+#[test]
+fn colocated_recovery_does_not_require_a_deleted_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, root, agent) = colocated_pair(dir.path());
+    let added = backend.open(&root).unwrap().operations[0].id.clone();
+    backend.forget_workspace(&root, "agent").unwrap();
+    std::fs::remove_dir_all(&agent).unwrap();
+    backend.undo(&root).unwrap();
+    backend.redo(&root).unwrap();
+    backend.restore_operation(&root, &added).unwrap();
+    assert!(!agent.exists());
+    assert!(backend
+        .open(&root)
+        .unwrap()
+        .workspaces
+        .iter()
+        .any(|w| w.name == "agent"));
+}
+
+#[test]
+fn colocated_recovery_preserves_the_primary_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let (backend, root, agent) = colocated_pair(dir.path());
+    let added = backend.open(&agent).unwrap().operations[0].id.clone();
+    backend.forget_workspace(&agent, "default").unwrap();
+    std::fs::write(root.join("file.txt"), "keep this\n").unwrap();
+    git(&root, &["add", "file.txt"]);
+    backend.undo(&agent).unwrap();
+    backend.redo(&agent).unwrap();
+    backend.restore_operation(&agent, &added).unwrap();
+    assert!(root.join(".git").is_dir());
+    assert_eq!(git(&root, &["show", ":file.txt"]), "keep this");
+    assert_eq!(
+        std::fs::read_to_string(root.join("file.txt")).unwrap(),
+        "keep this\n"
+    );
+}
+
 /// In a colocated repository the new workspace is a Git worktree on the
 /// commit it starts from, with jj's folder ignored. Forgetting it takes
 /// it off the list and unlinks the worktree, and its files stay.
 #[test]
 fn colocated_add_makes_a_git_worktree_and_forget_unlinks_it() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let root = base.join("repo");
-    std::fs::create_dir(&root).unwrap();
-    let backend = test_backend();
-    build_colocated_repo(&root, &backend);
-    let agent = base.join("repo-agent");
+    let (backend, root, agent) = colocated_pair(dir.path());
     let listed = || git(&root, &["worktree", "list"]).contains(agent.to_str().unwrap());
     let file = || std::fs::read_to_string(agent.join("file.txt")).unwrap();
 
-    backend.add_workspace(&root, "agent", &agent, None).unwrap();
     assert!(listed());
     let main = git(&root, &["rev-parse", "main"]);
     assert_eq!(git(&agent, &["rev-parse", "HEAD"]), main);

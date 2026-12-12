@@ -3658,24 +3658,34 @@ fn finish_workspace_change(
     let mut created = Vec::new();
     let result = (|| {
         for (name, id) in added {
-            let linked = restored.is_some_and(|v| v.git_head(&name).is_present());
+            // Restoring jj history never requires recreating a deleted
+            // directory. An unborn Git HEAD has only the ignore file.
             let Some(folder) = folders.get_workspace_path(&name).map_err(mutation_err)? else {
-                if linked {
-                    return Err(mutation_err(format!("No folder recorded for {}", name.as_symbol())));
-                }
                 continue;
             };
-            // An unborn HEAD has no git_heads entry. The ignore file is
-            // written by workspace add only for colocated workspaces.
-            if !linked && !folder.join(".jj/.gitignore").is_file() {
+            let head = restored.map(|v| v.git_head(&name));
+            if !folder.try_exists().map_err(mutation_err)?
+                || (!head.is_some_and(|h| h.is_present())
+                    && !folder.join(".jj/.gitignore").is_file())
+            {
                 continue;
             }
             let loader = DefaultWorkspaceLoaderFactory.create(&folder).map_err(mutation_err)?;
             if loader.repo_path().canonicalize().map_err(mutation_err)?
                 != workspace.repo_path().canonicalize().map_err(mutation_err)?
-                || folder.join(".git").symlink_metadata().is_ok()
             {
                 return Err(mutation_err(format!("Cannot relink {} safely", folder.display())));
+            }
+            if folder.join(".git").symlink_metadata().is_ok() {
+                // The primary checkout stays linked on forget. Leave its
+                // index and edits alone, and refuse unrelated checkouts.
+                git_backend
+                    .open_git_repo_at_workdir(&folder)
+                    .map_err(mutation_err)?;
+                if let Some(head) = head {
+                    tx.repo_mut().set_git_head_target(&name, head.clone());
+                }
+                continue;
             }
             let wc = repo.store().get_commit(&id).map_err(mutation_err)?;
             git::create_worktree(repo.store(), options.clone(), &folder).map_err(mutation_err)?;
