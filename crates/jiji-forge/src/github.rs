@@ -24,9 +24,10 @@ use crate::remote::ForgeRepo;
 /// Creation order keeps a new comment or check from moving a PR between
 /// pages. The assembled list is sorted by last update for branch matching.
 const OPEN_PRS_QUERY: &str = "\
-query($owner: String!, $name: String!, $after: String) {
+query($owner: String!, $name: String!, $after: String, $base: String) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+    pullRequests(states: OPEN, baseRefName: $base, first: 100, after: $after,
+                 orderBy: {field: CREATED_AT, direction: DESC}) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -130,10 +131,6 @@ const STACKS_API_VERSION: &str = "2026-03-10";
 /// a long stack.
 const ASYNC_MERGE_PATIENCE: Duration = Duration::from_secs(300);
 
-/// How many pages of a hundred `open_prs_based_on` reads before it says
-/// that there are too many to check.
-const OPEN_PRS_BY_BASE_MAX_PAGES: u32 = 10;
-
 /// How long GitHub gets to rebase the rest of a stack after part of it
 /// merged, or to say that it cannot, before landing stops waiting.
 const RESTACK_PATIENCE: Duration = Duration::from_secs(30);
@@ -232,10 +229,30 @@ impl GitHubClient {
 
     /// The repo's open-PR state via the batched GraphQL query.
     pub fn open_prs(&self, owner: &str, name: &str) -> Result<PrStateReport, ForgeError> {
-        read_open_prs(|after| {
+        self.list_open_prs(owner, name, None)
+    }
+
+    /// Recheck every dependent PR just before deleting a branch, with the
+    /// same cursor and membership checks as the initial repository read.
+    pub fn open_prs_based_on(
+        &self,
+        owner: &str,
+        name: &str,
+        base: &str,
+    ) -> Result<Vec<PrSummary>, ForgeError> {
+        Ok(self.list_open_prs(owner, name, Some(base))?.prs)
+    }
+
+    fn list_open_prs(
+        &self,
+        owner: &str,
+        name: &str,
+        base: Option<&str>,
+    ) -> Result<PrStateReport, ForgeError> {
+        read_open_prs(base, |after| {
             self.graphql_with_stacks(
                 OPEN_PRS_QUERY,
-                json!({ "owner": owner, "name": name, "after": after }),
+                json!({ "owner": owner, "name": name, "after": after, "base": base }),
             )
         })
     }
@@ -425,44 +442,6 @@ impl GitHubClient {
             }
         }
         Ok(None)
-    }
-
-    /// Every open pull request whose base branch is `base` (`GET
-    /// …/pulls?state=open&base=…`, page after page). Check again just before
-    /// deleting a branch in case someone opened a new PR on it. When the
-    /// tenth page comes back full the answer is an error and not a list
-    /// that may be partial.
-    pub fn open_prs_based_on(
-        &self,
-        owner: &str,
-        name: &str,
-        base: &str,
-    ) -> Result<Vec<PrSummary>, ForgeError> {
-        let encoded: String = url::form_urlencoded::byte_serialize(base.as_bytes()).collect();
-        // Every page: the reason for asking is that no pull request based
-        // on this branch may be missing.
-        let mut found: Vec<PrSummary> = Vec::new();
-        for page in 1..=OPEN_PRS_BY_BASE_MAX_PAGES {
-            let answer = self.get(&format!(
-                "repos/{owner}/{name}/pulls?base={encoded}&state=open&per_page=100&page={page}"
-            ))?;
-            let listed = answer
-                .as_array()
-                .ok_or_else(|| ForgeError::Api("open-PR answer was not a list".to_owned()))?;
-            for pr in listed {
-                found.push(parse_rest_pr(pr)?);
-            }
-            if listed.len() < 100 {
-                return Ok(found);
-            }
-        }
-        // The last page read was full, so there may be more or exactly
-        // this many: either way the list cannot be called complete.
-        Err(ForgeError::Api(format!(
-            "{} or more open pull requests are based on \u{201c}{base}\u{201d}; Jiji reads no \
-             more than that, and cannot be sure it saw them all",
-            OPEN_PRS_BY_BASE_MAX_PAGES * 100
-        )))
     }
 
     /// The commit a branch is at (`GET …/branches/{branch}`).

@@ -200,6 +200,7 @@ pub fn parse_open_prs(data: &Value) -> Result<PrStateReport, ForgeError> {
 /// No caller may plan against half a list. Refuse a changing membership,
 /// a repeated PR or a broken cursor instead of treating the rest as absent.
 pub(crate) fn read_open_prs(
+    base: Option<&str>,
     mut fetch: impl FnMut(Option<&str>) -> Result<Value, ForgeError>,
 ) -> Result<PrStateReport, ForgeError> {
     let mut after = None;
@@ -224,7 +225,11 @@ pub(crate) fn read_open_prs(
             return Err(changed());
         }
         for (index, pr) in page.prs.into_iter().enumerate() {
-            if !seen.insert(pr.number) || seen.len() as u64 > count {
+            if pr.state != PrState::Open
+                || base.is_some_and(|branch| pr.base_branch != branch)
+                || !seen.insert(pr.number)
+                || seen.len() as u64 > count
+            {
                 return Err(changed());
             }
             let updated = conn["nodes"][index]["updatedAt"]
@@ -672,7 +677,7 @@ mod tests {
 
     #[test]
     fn follows_cursors_before_indexing_in_last_updated_order() {
-        let report = read_open_prs(|after| {
+        let report = read_open_prs(None, |after| {
             Ok(match after {
                 None => page(2..=101, Some("next")),
                 Some("next") => {
@@ -693,17 +698,26 @@ mod tests {
     }
 
     #[test]
+    fn branch_cleanup_refuses_a_pull_request_that_changed_base() {
+        let mut page = page(1..=1, None);
+        page["repository"]["pullRequests"]["totalCount"] = json!(1);
+        let read = |base| read_open_prs(Some(base), |_| Ok(page.clone()));
+        assert_eq!(read("main").unwrap().prs.len(), 1);
+        assert!(read("dev").is_err());
+    }
+
+    #[test]
     fn never_exposes_a_partial_or_repeating_listing() {
         for last in [page(1..=1, Some("x")), page(2..=2, None), page(1..=1, None)] {
-            assert!(read_open_prs(|after| Ok(if after.is_none() {
+            assert!(read_open_prs(None, |after| Ok(if after.is_none() {
                 page(2..=2, Some("x"))
             } else {
                 last.clone()
             }))
             .is_err());
         }
-        assert!(read_open_prs(|_| Ok(page(1..=1, Some("")))).is_err());
-        let result = read_open_prs(|after| match after {
+        assert!(read_open_prs(None, |_| Ok(page(1..=1, Some("")))).is_err());
+        let result = read_open_prs(None, |after| match after {
             None => Ok(page(2..=2, Some("next"))),
             _ => Err(ForgeError::Network("offline".into())),
         });
