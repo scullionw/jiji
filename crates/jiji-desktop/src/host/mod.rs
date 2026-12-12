@@ -244,6 +244,11 @@ impl Host {
     /// snapshot without ⌘R — for background tabs too. Failing to watch only
     /// loses the automation, so it logs instead of failing the open.
     fn start_watcher(&self, path: &str) -> Option<RepoWatcher> {
+        // A native watcher can wake GPUI's single-threaded test scheduler
+        // from a different thread. Tests drive auto_refresh directly.
+        if cfg!(test) {
+            return None;
+        }
         let host = self.this.clone();
         let repo_path = path.to_owned();
         self.backend
@@ -331,7 +336,7 @@ impl Host {
     /// the repo offers Resume.
     pub fn close_repo(&self, repo_path: &str) {
         self.autoland.detach_for(repo_path);
-        // Dropped outside the lock: stopping a watcher joins its thread.
+        // Drop the native watcher outside the sessions lock.
         let session = self.sessions().remove(repo_path);
         drop(session);
     }
