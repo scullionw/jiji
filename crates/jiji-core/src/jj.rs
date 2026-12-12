@@ -2361,10 +2361,10 @@ impl RepoBackend for JjBackend {
                 "there are no bookmarks to push".to_owned(),
             ));
         }
+        let all = git::get_all_remote_names(repo.store()).map_err(mutation_err)?;
         let remote_name = match remote {
             Some(name) => name.trim().to_owned(),
             None => {
-                let all = git::get_all_remote_names(repo.store()).map_err(mutation_err)?;
                 let expr = default_remotes(workspace.settings(), "git.push", &all)?;
                 let matcher = expr.to_matcher();
                 let mut matching: Vec<String> = all.iter().map(|r| r.as_str().to_owned()).collect();
@@ -2389,7 +2389,7 @@ impl RepoBackend for JjBackend {
                     .to_owned(),
             ));
         }
-        if !git_remotes(repo.store()).iter().any(|r| r.name == remote_name) {
+        if !all.iter().any(|name| name.as_str() == remote_name) {
             return Err(BackendError::MutationFailed(format!(
                 "there is no git remote named \u{201c}{remote_name}\u{201d}"
             )));
@@ -3748,10 +3748,12 @@ fn git_remotes(store: &Arc<Store>) -> Vec<GitRemote> {
     // Use Git's effective addresses in both directions. HTTP userinfo can
     // contain a token in either field and never belongs in a snapshot.
     let address = |url: &gix::Url| {
-        if matches!(url.scheme, Scheme::Http | Scheme::Https) && url.user().is_some() {
+        if url.user().is_some() || url.password().is_some() {
             let mut url = url.clone();
             url.set_password(None);
-            url.set_user(None);
+            if matches!(url.scheme, Scheme::Http | Scheme::Https) {
+                url.set_user(None);
+            }
             url.to_string()
         } else {
             url.to_string()

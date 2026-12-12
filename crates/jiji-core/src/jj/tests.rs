@@ -6625,6 +6625,31 @@ fn snapshots_distinguish_push_destinations_from_fetch_urls() {
         secure,
         GitRemote::new("secure", "https://github.com/me/repo")
     );
+    add("remote.ssh.url", "ssh://git:secret@github.com/me/r.git");
+    assert_eq!(
+        backend.open(root).unwrap().git_remotes.remove(2),
+        GitRemote::new("ssh", "ssh://git@github.com/me/r.git")
+    );
+}
+
+#[test]
+fn a_push_only_remote_accepts_an_explicit_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = tempfile::tempdir().unwrap();
+    let backend = test_backend();
+    let root = dir.path();
+    build_colocated_repo(root, &backend);
+    add_bare_origin(root, bare.path());
+    let url = bare.path().to_str().unwrap();
+    git(root, &["config", "remote.origin.pushurl", url]);
+    git(root, &["config", "--unset", "remote.origin.url"]);
+    backend
+        .push_bookmarks(root, &["main".into()], Some("origin"))
+        .unwrap();
+    assert_eq!(
+        bare_branch(bare.path(), "main").unwrap(),
+        git(root, &["rev-parse", "main"])
+    );
 }
 
 #[test]
