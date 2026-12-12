@@ -8,6 +8,50 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::AutoLandState;
+use crate::ForgeError;
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// The CLI and desktop watch share this guard across sibling workspaces.
+/// Keep the original lock name so existing CLI writers still exclude us.
+pub struct MutationLock(File);
+
+impl MutationLock {
+    pub fn acquire(workspace: &Path) -> Result<Self, ForgeError> {
+        let repo = jiji_core::settings::repository_path(workspace)
+            .map_err(|e| ForgeError::WorkflowLock(e.to_string()))?;
+        Self::in_dir(&repo.join("jiji"))
+    }
+
+    pub fn in_dir(dir: &Path) -> Result<Self, ForgeError> {
+        let path = dir.join("cli.lock");
+        let file = fs::create_dir_all(dir)
+            .and_then(|()| lock_file(&path))
+            .map_err(|e| {
+                ForgeError::WorkflowLock(format!("Cannot open {}. {e}", path.display()))
+            })?;
+        file.try_lock().map_err(|e| {
+            ForgeError::WorkflowLock(format!(
+                "Another Jiji workflow owns {}, or the lock is unavailable. {e}",
+                path.display()
+            ))
+        })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for MutationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,12 +151,7 @@ fn update(
     // The data file is replaced on every update. Lock a stable sibling.
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(name)?;
+    let lock = lock_file(Path::new(&name))?;
     lock.lock()?;
     let mut records = read_autoland_records(path)?;
     edit(&mut records)?;

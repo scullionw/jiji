@@ -5,7 +5,6 @@ mod vcs;
 mod watch;
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -1005,41 +1004,6 @@ fn open_app(path: &Path, out: &mut Output) -> Result<i32> {
             "unsupported_platform",
             "Desktop launching is supported on macOS; use `jiji --help` for headless commands.",
         ))
-    }
-}
-
-/// Prevent overlapping CLI writers. OS locks release automatically on exit,
-/// including crashes; the file itself can safely remain after a stopped watch.
-struct MutationLock(File);
-impl MutationLock {
-    fn acquire(repo: &Path) -> Result<Self> {
-        Self::file(&jiji_core::settings::repository_path(repo)?.join("jiji/cli.lock"))
-    }
-    fn file(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
-        file.try_lock().map_err(|e| {
-            Error::new(
-                "cli_busy",
-                format!(
-                    "Another CLI workflow owns {}, or its lock is unavailable: {e}",
-                    path.display()
-                ),
-            )
-        })?;
-        Ok(Self(file))
-    }
-}
-impl Drop for MutationLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 

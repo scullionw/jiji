@@ -21,7 +21,7 @@
 //! rechecks the repository and GitHub, even when resuming saved progress.
 
 mod store;
-pub use store::{read_autoland_records, AutoLandRecord, AutoLandStatus};
+pub use store::{read_autoland_records, AutoLandRecord, AutoLandStatus, MutationLock};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex};

@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     args::WatchArgs, output, output::Output, planning_snapshot, require_bookmark, resolve_head,
-    vcs::LocalVcs, Error, ForgeContext, MutationLock, Result,
+    vcs::LocalVcs, Error, ForgeContext, Result,
 };
 
 pub fn default_state_file(repo: &Path) -> PathBuf {

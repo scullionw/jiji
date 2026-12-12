@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use jiji_forge::{
     read_autoland_records, run_autoland, AutoLandConfig, AutoLandRecord, AutoLandState,
-    AutoLandStatus, LandOptions, StopSignal,
+    AutoLandStatus, LandOptions, MutationLock, StopSignal,
 };
 
 use super::forge::{HostVcs, OpenPrs};
@@ -95,6 +95,18 @@ fn store_error(err: std::io::Error) -> CommandError {
 }
 
 impl Host {
+    fn autoland_lock(&self, path: &str) -> HostResult<MutationLock> {
+        self.require_open(path)?;
+        // The demo backend never writes into a real workspace.
+        Ok(
+            if self.snapshot_for(path).is_some_and(|s| s.backend == "mock") {
+                MutationLock::in_dir(&self.data_dir)?
+            } else {
+                MutationLock::acquire(std::path::Path::new(path))?
+            },
+        )
+    }
+
     /// Queue the stack under a bookmark for auto-land. Refusals a plan
     /// would make (no GitHub remote, no token) answer here before any
     /// thread starts; a job already running is refused. A surviving
@@ -122,7 +134,7 @@ impl Host {
         }
         // Build the forge context up front so connection problems refuse
         // the queueing instead of parking a just-started job.
-        self.require_open(repo_path)?;
+        let lock = self.autoland_lock(repo_path)?;
         let (repo, client) = self.forge_client(repo_path)?;
 
         let record_path = self.autoland_path();
@@ -152,6 +164,7 @@ impl Host {
             let repo_path = repo_path.to_owned();
             let head_bookmark = head_bookmark.to_owned();
             std::thread::spawn(move || {
+                let _lock = lock;
                 let vcs = HostVcs {
                     host: &host,
                     repo_path: repo_path.clone(),
@@ -231,21 +244,8 @@ impl Host {
     }
 
     pub fn autoland_dismiss(&self, record: &AutoLandRecord) -> HostResult<Vec<AutoLandStatus>> {
-        let slot = self
-            .autoland
-            .job
-            .lock()
-            .expect("auto-land job lock poisoned");
-        if slot.as_ref().is_some_and(|job| {
-            !job.thread.is_finished() && record.is_for(&job.repo_path, &job.head_bookmark)
-        }) {
-            return Err(CommandError::new(
-                "autoland_running",
-                "Stop the auto-land job before dismissing it",
-            ));
-        }
+        let _lock = self.autoland_lock(&record.repo_path)?;
         let records = record.dismiss(&self.autoland_path()).map_err(store_error)?;
-        drop(slot);
         Ok(self.autoland.statuses(records))
     }
 }

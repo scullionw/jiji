@@ -2839,6 +2839,14 @@ mod tests {
                 .model
                 .read_with(cx, |model, _| model.autoland.jobs.clone())
         };
+        let lock = || jiji_forge::MutationLock::in_dir(&bench.dir.join("data"));
+        let cli = lock().unwrap();
+        bench.publish.update(cx, |view, cx| view.queue_autoland(cx));
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view,_| assert!(view.queue_error.as_deref().unwrap().contains("Another Jiji workflow")));
+        assert!(!records.exists());
+        assert!(fixture.take_asked().is_empty());
+        drop(cli);
         bench.publish.update(cx, |view, cx| view.queue_autoland(cx));
         // Queued, the record already reads as watching: wait for the round
         // that handed #41 over.
@@ -2849,6 +2857,7 @@ mod tests {
                     && matches!(job.record.state.phase, AutoLandPhase::Waiting { .. })
             })
         });
+        assert!(lock().is_err());
         assert_eq!(fixture.take_asked(), ["auto-merge #41 by squash"]);
         bench.publish.read_with(cx, |view, cx| {
             assert!(view.job_active(cx));

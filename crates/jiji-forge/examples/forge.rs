@@ -408,6 +408,7 @@ fn watch(
         std::process::exit(2);
     };
     use jiji_core::RepoBackend as _;
+    let _lock = jiji_forge::MutationLock::acquire(std::path::Path::new(repo_path))?;
     let snapshot = jiji_core::JjBackend::default()
         .open(std::path::Path::new(repo_path))
         .map_err(|err| ForgeError::Land(format!("could not snapshot the repo: {err}")))?;

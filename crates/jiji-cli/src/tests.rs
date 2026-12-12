@@ -265,7 +265,7 @@ fn only_one_cli_writer_can_own_a_repository_and_drop_releases_it() {
     std::fs::create_dir_all(other.join(".jj")).unwrap();
     std::fs::write(other.join(".jj/repo"), "../../.jj/repo").unwrap();
     let lock = MutationLock::acquire(dir.path()).unwrap();
-    assert!(matches!(MutationLock::acquire(&other), Err(e) if e.code == "cli_busy"));
+    assert!(matches!(MutationLock::acquire(&other), Err(e) if e.code() == "cli_busy"));
     drop(lock);
     assert!(MutationLock::acquire(&other).is_ok());
 }

@@ -53,7 +53,7 @@ pub use auth::{
 };
 pub use autoland::{
     read_autoland_records, run_autoland, AutoLandConfig, AutoLandMerged, AutoLandPhase,
-    AutoLandPrs, AutoLandRecord, AutoLandState, AutoLandStatus, StopSignal,
+    AutoLandPrs, AutoLandRecord, AutoLandState, AutoLandStatus, MutationLock, StopSignal,
 };
 pub use ci::{rerun_failed_ci, CiRerunReport};
 pub use error::ForgeError;

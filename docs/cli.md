@@ -1054,11 +1054,11 @@ method selection. A missing or corrupt resume record is reported, not replaced
 silently. A completed job cannot be resumed. Without `--resume`, a new watch
 starts with default options unless overridden explicitly.
 
-OS locks prevent overlapping CLI writers across all workspaces of a repository
-(`.jj/repo/jiji/cli.lock`) and concurrent
-CLI writers to a shared job file. These locks do not prevent independent jj,
-git, or desktop operations; the engine's current-state and PR-head checks still
-apply. Lock ownership is released if the CLI exits or crashes.
+CLI writes and desktop auto-land jobs share an OS lock across all workspaces
+of the same repository (`.jj/repo/jiji/cli.lock`). The lock is released on exit,
+including a crash. Each job saves only its own progress under a short file
+lock. Other desktop actions, jj and git still rely on the engine's fresh
+repository and PR-head checks.
 
 ## Review and authentication
 

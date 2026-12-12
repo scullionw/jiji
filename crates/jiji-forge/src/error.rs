@@ -36,6 +36,8 @@ pub enum ForgeError {
     Network(String),
     #[error("Could not access the system keychain: {0}")]
     Keychain(String),
+    #[error("{0}")]
+    WorkflowLock(String),
     #[error("Cannot submit this stack: {0}")]
     Plan(String),
     #[error("Cannot land this stack: {0}")]
@@ -57,6 +59,7 @@ impl ForgeError {
             }
             ForgeError::Network(_) => "network_failed",
             ForgeError::Keychain(_) => "keychain_failed",
+            ForgeError::WorkflowLock(_) => "cli_busy",
             ForgeError::Plan(_) => "plan_failed",
             ForgeError::Land(_) => "plan_failed",
             ForgeError::Ship(_) => "plan_failed",
