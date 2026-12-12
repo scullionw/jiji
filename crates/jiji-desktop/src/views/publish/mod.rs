@@ -24,7 +24,7 @@ use jiji_forge::{
 use crate::app::{app, AppEvent, AppModel, ForgePhase, UiIntent};
 use crate::logic::autoland::{is_interrupted, live_job, resume_blocker, story, visible_jobs};
 use crate::logic::publish::{
-    autoland_options_story, job_title, job_tone, land_action_text, review_rows,
+    autoland_options_story, job_title, job_tone, land_action_text,
 };
 use crate::shell::Dismiss;
 use crate::theme::{theme, TEXT_M, TEXT_S, TEXT_XS};
@@ -141,7 +141,7 @@ pub struct PublishView {
 
     list_scroll: ScrollHandle,
     chain_scroll: ScrollHandle,
-    review_scroll: ScrollHandle,
+    review_scroll: gpui::UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -301,7 +301,7 @@ impl PublishView {
             rerun_note: None,
             list_scroll: ScrollHandle::new(),
             chain_scroll: ScrollHandle::new(),
-            review_scroll: ScrollHandle::new(),
+            review_scroll: gpui::UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -891,11 +891,7 @@ impl PublishView {
         let (repo, auth, prs_loading, review_count) = {
             let forge = &self.app.read(cx).forge;
             let repo = forge.status.as_ref().and_then(|status| status.repo.clone());
-            let count = review_rows(
-                forge.prs.as_deref(),
-                repo.as_ref().map(|repo| repo.owner.as_str()),
-            )
-            .len();
+            let count = forge.prs.as_ref().map_or(0, |prs| prs.report.prs.len());
             (
                 repo,
                 forge.status.as_ref().map(|status| status.auth.clone()),
@@ -1551,6 +1547,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn review_scroll_reaches_past_one_github_page(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        for n in 100..220 {
+            fixture.github().prs.push(crate::testing::forge::open_pr(
+                n,
+                &format!("topic-{n}"),
+                "main",
+                "abc",
+                "Title",
+            ));
+        }
+        let bench = bench("pr-pages", &fixture, true, cx);
+        let mut cx = gpui::VisualTestContext::from_window(bench._window.into(), cx);
+        bench.publish.update(&mut cx, |v, cx| {
+            v.page = Page::Review;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-row-41").is_some());
+        assert!(cx.debug_bounds("review-row-219").is_none());
+        bench.publish.update(&mut cx, |v, cx| {
+            v.review_scroll.scroll_to_bottom();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-row-219").is_some());
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
+    #[gpui::test]
     fn the_pull_requests_page_leaves_the_stack_and_its_plan_where_they_were(
         cx: &mut TestAppContext,
     ) {
@@ -1564,12 +1590,6 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        // Every open pull request is a row there.
-        bench.model.read_with(cx, |model, _| {
-            let rows =
-                crate::logic::publish::review_rows(model.forge.prs.as_deref(), Some("jiji-mock"));
-            assert_eq!(rows.len(), 2);
-        });
         bench.publish.update(cx, |view, cx| {
             view.page = Page::Stacks;
             cx.notify();

@@ -9,15 +9,13 @@ use jiji_forge::PrSummary;
 
 use super::PublishView;
 use crate::logic::menu::{bookmark_taken, review_bookmark};
-use crate::logic::publish::{rerun_summary, review_rows};
+use crate::logic::pr::checks_glyph;
+use crate::logic::publish::{rerun_summary, review_head};
 use crate::theme::{theme, RADIUS_L, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
-use crate::ui::ScrollY as _;
 use crate::ui::{
     btn, h_flex, input::field, plan_panel, ref_label, scrollbar, tooltip, truncated, v_flex,
     Tabbable as _,
 };
-
-const MAX_REVIEW_ROWS: usize = 100;
 
 impl PublishView {
     /// The fetch-for-review panel: pick a PR (row click or number lookup),
@@ -177,8 +175,8 @@ impl PublishView {
                 forge.prs_loading,
             )
         };
-        let rows = review_rows(prs.as_deref(), owner.as_deref());
-        let count = rows.len();
+        let source = prs.zip(owner);
+        let count = source.as_ref().map_or(0, |(prs, _)| prs.report.prs.len());
         let lookup_text = self.lookup.read(cx).text().trim().to_owned();
         let lookup_valid =
             !lookup_text.is_empty() && lookup_text.bytes().all(|b| b.is_ascii_digit());
@@ -197,7 +195,7 @@ impl PublishView {
                         .text_size(px(TEXT_S))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text2)
-                        .child(if prs_loading && prs.is_none() {
+                        .child(if prs_loading && source.is_none() {
                             "Finding pull requests…".to_owned()
                         } else {
                             format!(
@@ -351,147 +349,161 @@ impl PublishView {
             page = page.child(notice(note.clone(), false));
         }
 
-        let mut list = v_flex()
-            .id("review-list")
-            .flex_1()
-            .min_h_0()
-            .scroll_y()
-            .track_scroll(&self.review_scroll);
-        for row in rows.iter().take(MAX_REVIEW_ROWS) {
-            let pr = row.pr;
-            let number = pr.number;
-            let url = pr.url.clone();
-            let mut actions = h_flex().flex_shrink_0().gap(px(4.));
-            if row.can_rerun {
-                actions = actions.child(
-                    btn(
-                        SharedString::from(format!("review-rerun-{number}")),
-                        "Re-run CI",
-                    )
-                    .ghost()
-                    .disabled(self.rerun_busy.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.rerun_ci(number, cx))),
-                );
-            }
-            let fetch = pr.clone();
-            actions = actions.child(
-                btn(
-                    SharedString::from(format!("review-fetch-{number}")),
-                    "Fetch for review",
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_review_panel(fetch.clone(), window, cx)
-                })),
-            );
-            let mut line = h_flex()
-                .id(SharedString::from(format!("review-row-{number}")))
-                .flex_shrink_0()
-                .gap(px(12.))
-                .min_h(px(44.))
-                .py(px(5.))
-                .pl(px(16.))
-                .pr(px(12.))
-                .border_b_1()
-                .border_color(t.border2)
-                .hover(|style| style.bg(t.bg_hover))
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    crate::views::menu::pr_menu(number),
-                )
+        let Some((prs, owner)) = source.filter(|_| count > 0) else {
+            return page
                 .child(
                     div()
-                        .w(px(44.))
-                        .flex_shrink_0()
-                        .font_family(t.mono.clone())
+                        .py(px(10.))
+                        .px(px(16.))
                         .text_size(px(TEXT_S))
                         .text_color(t.text3)
-                        .child(format!("#{number}")),
+                        .child(if prs_loading {
+                            "Finding pull requests…"
+                        } else {
+                            "No open pull requests."
+                        }),
                 )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("review-title-{number}")))
-                                .role(gpui::Role::Link)
-                                .aria_label(format!("#{number} {}", pr.title))
-                                .aria_description("Open on GitHub")
-                                .tabbable(cx)
-                                .min_w_0()
-                                .text_size(px(TEXT_M))
-                                .text_color(t.text1)
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(t.accent_strong))
-                                .tooltip(tooltip(format!("Open #{number} on GitHub")))
-                                .on_click(move |_, _, cx| cx.open_url(&url))
-                                .child(truncated(pr.title.clone())),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .min_w_0()
-                                .text_size(px(TEXT_XS))
-                                .text_color(t.text3)
-                                .child(div().flex_shrink_0().child(if pr.is_draft {
-                                    "Draft"
-                                } else {
-                                    "Open"
-                                }))
-                                .child(div().w(px(1.)).h(px(9.)).flex_shrink_0().bg(t.border1))
-                                .child(
-                                    div()
-                                        .min_w(px(40.))
-                                        .flex_shrink_1()
-                                        .font_family(t.mono.clone())
-                                        .child(truncated(format!(
-                                            "{} → {}",
-                                            row.head_label, pr.base_branch
-                                        ))),
-                                ),
-                        ),
-                );
-            if let Some(checks) = &row.badge.checks {
-                line = line.child(
-                    div()
-                        .id(SharedString::from(format!("review-checks-{number}")))
-                        .w(px(16.))
-                        .flex_shrink_0()
-                        .flex()
-                        .justify_center()
-                        .text_size(px(TEXT_S))
-                        .text_color(t.tone(checks.tone))
-                        .tooltip(tooltip(checks.label))
-                        .child(checks.glyph),
-                );
-            }
-            list = list.child(line.child(actions));
-        }
-        if rows.is_empty() {
-            list = list.child(
-                div()
-                    .py(px(10.))
-                    .px(px(16.))
-                    .text_size(px(TEXT_S))
-                    .text_color(t.text3)
-                    .child(if prs_loading {
-                        "Finding pull requests…"
-                    } else {
-                        "No open pull requests."
-                    }),
-            );
-        }
+                .into_any_element();
+        };
+        let list = gpui::uniform_list(
+            "review-list",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| this.review_row(&prs.report.prs[index], &owner, cx))
+                    .collect()
+            }),
+        );
         page.child(
             div()
                 .relative()
-                .flex()
-                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(list)
-                .child(scrollbar("review-scrollbar", &self.review_scroll)),
+                .child(
+                    crate::ui::vertical_only(list)
+                        .track_scroll(&self.review_scroll)
+                        .size_full(),
+                )
+                .child(scrollbar(
+                    "review-scrollbar",
+                    &self.review_scroll.0.borrow().base_handle,
+                )),
         )
         .into_any_element()
+    }
+
+    fn review_row(&self, pr: &PrSummary, owner: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let number = pr.number;
+        let url = pr.url.clone();
+        let mut actions = h_flex().flex_shrink_0().gap(px(4.));
+        if crate::logic::menu::can_rerun(pr) {
+            actions = actions.child(
+                btn(
+                    SharedString::from(format!("review-rerun-{number}")),
+                    "Re-run CI",
+                )
+                .ghost()
+                .disabled(self.rerun_busy.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| this.rerun_ci(number, cx))),
+            );
+        }
+        let fetch = pr.clone();
+        actions = actions.child(
+            btn(
+                SharedString::from(format!("review-fetch-{number}")),
+                "Fetch for review",
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_review_panel(fetch.clone(), window, cx)
+            })),
+        );
+        let mut line = h_flex()
+            .id(SharedString::from(format!("review-row-{number}")))
+            .debug_selector(move || format!("review-row-{number}"))
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(12.))
+            .h(px(48.))
+            .py(px(5.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(t.border2)
+            .hover(|style| style.bg(t.bg_hover))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                crate::views::menu::pr_menu(number),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_shrink_0()
+                    .font_family(t.mono.clone())
+                    .text_size(px(TEXT_S))
+                    .text_color(t.text3)
+                    .child(format!("#{number}")),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("review-title-{number}")))
+                            .role(gpui::Role::Link)
+                            .aria_label(format!("#{number} {}", pr.title))
+                            .aria_description("Open on GitHub")
+                            .tabbable(cx)
+                            .min_w_0()
+                            .text_size(px(TEXT_M))
+                            .text_color(t.text1)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(t.accent_strong))
+                            .tooltip(tooltip(format!("Open #{number} on GitHub")))
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .child(truncated(pr.title.clone())),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .text_size(px(TEXT_XS))
+                            .text_color(t.text3)
+                            .child(div().flex_shrink_0().child(if pr.is_draft {
+                                "Draft"
+                            } else {
+                                "Open"
+                            }))
+                            .child(div().w(px(1.)).h(px(9.)).flex_shrink_0().bg(t.border1))
+                            .child(
+                                div()
+                                    .min_w(px(40.))
+                                    .flex_shrink_1()
+                                    .font_family(t.mono.clone())
+                                    .child(truncated(format!(
+                                        "{} → {}",
+                                        review_head(pr, owner),
+                                        pr.base_branch
+                                    ))),
+                            ),
+                    ),
+            );
+        if let Some(checks) = checks_glyph(pr.checks) {
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("review-checks-{number}")))
+                    .w(px(16.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(TEXT_S))
+                    .text_color(t.tone(checks.tone))
+                    .tooltip(tooltip(checks.label))
+                    .child(checks.glyph),
+            );
+        }
+        line.child(actions).into_any_element()
     }
 }

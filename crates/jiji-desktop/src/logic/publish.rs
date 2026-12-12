@@ -3,14 +3,13 @@
 //! themselves are jiji-forge's; this only phrases them.
 
 use jiji_forge::{
-    AutoLandPhase, AutoLandStatus, ChecksRollup, CiRerunReport, LandAction, LandOptions, LandPlan,
-    MergeMethod, PrState, PrSummary, RepoPrState, ShipAction, StackLink, StackStatus, SubmitAction,
+    AutoLandPhase, AutoLandStatus, CiRerunReport, LandAction, LandOptions, LandPlan,
+    MergeMethod, PrSummary, ShipAction, StackLink, StackStatus, SubmitAction,
     SubmitPlan, TakeOverAction,
 };
 
 use super::autoland::is_interrupted;
 use super::inspect::Tone;
-use super::pr::{pr_badge, PrBadge};
 use crate::logic::text::plural_s;
 
 /// A stack's one-word standing and the tone of its dot.
@@ -464,48 +463,12 @@ pub fn comment_preview(raw: &str) -> String {
         .to_owned()
 }
 
-/// One open PR as a row of the review list.
-pub struct ReviewRow<'a> {
-    pub pr: &'a PrSummary,
-    pub badge: PrBadge,
-    /// `owner:branch` for fork rows, the plain branch name otherwise.
-    pub head_label: String,
-    /// Failed CI worth re-running: open, and the rollup says failing.
-    pub can_rerun: bool,
-}
-
-/// Failed CI worth re-running. Shared by the Publish rows and the
-/// workbench header chip so the two surfaces cannot disagree.
-pub fn can_rerun(pr: &PrSummary) -> bool {
-    pr.state == PrState::Open && pr.checks == ChecksRollup::Failing
-}
-
-/// Every open PR as a review row, in the report's newest-updated order.
-pub fn review_rows<'a>(prs: Option<&'a RepoPrState>, owner: Option<&str>) -> Vec<ReviewRow<'a>> {
-    let (Some(prs), Some(owner)) = (prs, owner) else {
-        return Vec::new();
-    };
-    prs.report
-        .prs
-        .iter()
-        .map(|pr| {
-            // The head lives on a fork (or the fork is gone): exactly the
-            // PRs only `refs/pull/N/head` can reach.
-            let fork = pr
-                .head_owner
-                .as_deref()
-                .is_none_or(|head| !head.eq_ignore_ascii_case(owner));
-            ReviewRow {
-                pr,
-                badge: pr_badge(pr),
-                head_label: match (&pr.head_owner, fork) {
-                    (Some(head), true) => format!("{head}:{}", pr.head_branch),
-                    _ => pr.head_branch.clone(),
-                },
-                can_rerun: can_rerun(pr),
-            }
-        })
-        .collect()
+/// Forks show the owner with the branch to disambiguate identical names.
+pub fn review_head(pr: &PrSummary, owner: &str) -> String {
+    match &pr.head_owner {
+        Some(head) if !head.eq_ignore_ascii_case(owner) => format!("{head}:{}", pr.head_branch),
+        _ => pr.head_branch.clone(),
+    }
 }
 
 /// The re-run answer as one plain line. Empty on both sides is the honest
@@ -533,6 +496,7 @@ pub fn rerun_summary(report: &CiRerunReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiji_forge::{ChecksRollup, PrState};
 
     #[test]
     fn the_stack_box_reads_the_plan_and_a_click_holds_against_the_setting() {
@@ -705,20 +669,8 @@ mod tests {
         pr
     }
 
-    fn state(prs: Vec<PrSummary>) -> RepoPrState {
-        RepoPrState {
-            report: jiji_forge::PrStateReport {
-                prs,
-                truncated: false,
-            },
-            by_branch: Default::default(),
-        }
-    }
-
     fn row_of(pr: PrSummary) -> (String, bool) {
-        let prs = state(vec![pr]);
-        let rows = review_rows(Some(&prs), Some("o"));
-        (rows[0].head_label.clone(), rows[0].can_rerun)
+        (review_head(&pr, "o"), crate::logic::menu::can_rerun(&pr))
     }
 
     #[test]
@@ -750,22 +702,6 @@ mod tests {
             pr.state = PrState::Merged;
             pr.checks = ChecksRollup::Failing;
         }));
-    }
-
-    #[test]
-    fn every_reported_pr_is_a_row_once_the_state_and_the_repo_are_known() {
-        let prs = state(vec![
-            watcher(|_| {}),
-            watcher(|pr| {
-                pr.number = 7;
-                pr.head_owner = Some("fork-owner".into());
-            }),
-        ]);
-        let rows = review_rows(Some(&prs), Some("o"));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1].head_label, "fork-owner:watcher-fix");
-        assert!(review_rows(None, Some("o")).is_empty());
-        assert!(review_rows(Some(&prs), None).is_empty());
     }
 
     #[test]

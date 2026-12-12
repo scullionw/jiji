@@ -831,7 +831,7 @@ impl WorkbenchView {
             pr_chip = pr_chip.child(div().text_color(t.tone(glyph.tone)).child(glyph.glyph));
         }
         out.push(pr_chip.child("↗").into_any_element());
-        if pr.state == jiji_forge::PrState::Open && pr.checks == jiji_forge::ChecksRollup::Failing {
+        if crate::logic::menu::can_rerun(pr) {
             // A failing PR offers the way back to green: ask GitHub
             // Actions to re-run only the failed jobs.
             let number = pr.number;
