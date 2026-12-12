@@ -509,13 +509,15 @@ fn watch(
             AutoLandPhase::Stopped => println!("  stopped"),
         }
     };
+    let config = jiji_forge::AutoLandConfig::for_watch(&_lock, head)?;
+    drop(_lock);
     let final_state = jiji_forge::run_autoland(
         &repo,
         initial,
         &vcs,
         &forge_side,
         &forge_side,
-        &jiji_forge::AutoLandConfig::default(),
+        &config,
         &stop,
         &mut publish,
     );

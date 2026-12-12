@@ -158,6 +158,7 @@ impl Host {
         let stop = Arc::new(StopSignal::new());
         let detached = Arc::new(AtomicBool::new(false));
         let head_bookmark = initial.head_bookmark.clone();
+        let config = AutoLandConfig::for_watch(&lock, &head_bookmark)?;
         let records =
             AutoLandRecord::publish(&record_path, repo_path, &initial).map_err(store_error)?;
         // Deliver all phases in order on the same channel, including a
@@ -167,6 +168,7 @@ impl Host {
             Some((repo_path, &head_bookmark)),
         )));
 
+        drop(lock);
         let thread = {
             let host = Arc::clone(self);
             let stop = Arc::clone(&stop);
@@ -174,7 +176,6 @@ impl Host {
             let repo_path = repo_path.to_owned();
             let head_bookmark = head_bookmark.to_owned();
             std::thread::spawn(move || {
-                let _lock = lock;
                 let vcs = host.vcs(&repo_path);
                 let forge = client.land(&repo);
                 let prs = OpenPrs {
@@ -214,7 +215,7 @@ impl Host {
                     &vcs,
                     &*forge,
                     &prs,
-                    &AutoLandConfig::default(),
+                    &config,
                     &stop,
                     &mut publish,
                 );

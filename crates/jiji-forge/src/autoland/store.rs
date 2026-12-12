@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +19,13 @@ fn lock_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// The CLI and desktop watch share this guard across sibling workspaces.
-/// Keep the original lock name so existing CLI writers still exclude us.
-pub struct MutationLock(File);
+/// Repository-wide writer shared by CLI and Desktop, including sibling
+/// workspaces. The OS releases the lock when its last handle closes.
+#[derive(Debug)]
+pub struct MutationLock {
+    dir: PathBuf,
+    _file: File,
+}
 
 impl MutationLock {
     pub fn acquire(workspace: &Path) -> Result<Self, ForgeError> {
@@ -31,26 +35,56 @@ impl MutationLock {
     }
 
     pub fn in_dir(dir: &Path) -> Result<Self, ForgeError> {
+        Self::try_writer(dir)?.ok_or_else(|| {
+            ForgeError::WorkflowLock(format!(
+                "Another Jiji workflow owns {}.",
+                dir.join("cli.lock").display()
+            ))
+        })
+    }
+
+    pub(super) fn try_writer(dir: &Path) -> Result<Option<Self>, ForgeError> {
         let path = dir.join("cli.lock");
         let file = fs::create_dir_all(dir)
             .and_then(|()| lock_file(&path))
             .map_err(|e| {
                 ForgeError::WorkflowLock(format!("Cannot open {}. {e}", path.display()))
             })?;
-        file.try_lock().map_err(|e| {
-            ForgeError::WorkflowLock(format!(
-                "Another Jiji workflow owns {}, or the lock is unavailable. {e}",
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self {
+                dir: dir.to_owned(),
+                _file: file,
+            })),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(err) => Err(ForgeError::WorkflowLock(format!(
+                "Cannot lock {}. {err}",
                 path.display()
-            ))
+            ))),
+        }
+    }
+
+    // Claim a head before releasing the startup writer. Two watches must
+    // never drive the same branch, even from different workspaces.
+    pub(super) fn claim(&self, head: &str) -> Result<WatchLock, ForgeError> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        head.hash(&mut key);
+        let path = self.dir.join(format!("watch-{:016x}.lock", key.finish()));
+        let file = lock_file(&path).map_err(|e| ForgeError::WorkflowLock(e.to_string()))?;
+        file.try_lock().map_err(|err| {
+            ForgeError::WorkflowLock(format!("Cannot start another watch for {head}. {err}"))
         })?;
-        Ok(Self(file))
+        Ok(WatchLock {
+            dir: self.dir.clone(),
+            _file: file,
+        })
     }
 }
 
-impl Drop for MutationLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+#[derive(Debug)]
+pub(super) struct WatchLock {
+    pub dir: PathBuf,
+    _file: File,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

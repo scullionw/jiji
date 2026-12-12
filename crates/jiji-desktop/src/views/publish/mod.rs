@@ -2841,7 +2841,9 @@ mod tests {
                     && matches!(job.record.state.phase, AutoLandPhase::Waiting { .. })
             })
         });
-        assert!(lock().is_err());
+        let writer = lock().expect("a waiting watch releases the repository");
+        assert!(jiji_forge::AutoLandConfig::for_watch(&writer, "diff-virtualization").is_err());
+        drop(writer);
         assert_eq!(fixture.take_asked(), ["auto-merge #41 by squash"]);
         bench.publish.read_with(cx, |view, cx| {
             assert!(view.job_active(cx));

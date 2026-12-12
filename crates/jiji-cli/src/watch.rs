@@ -80,7 +80,7 @@ fn initial_state(
 }
 
 pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
-    let _lock = if args.land.write.dry_run {
+    let writer = if args.land.write.dry_run {
         None
     } else {
         Some(MutationLock::acquire(&vcs.path)?)
@@ -114,6 +114,10 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         )?;
         return Ok(exit);
     }
+    let config = AutoLandConfig::for_watch(
+        writer.as_ref().expect("a live watch holds the writer"),
+        &head,
+    )?;
     let stop = Arc::new(StopSignal::new());
     #[cfg(unix)]
     let signal_handle = {
@@ -156,6 +160,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
     };
     // Fail before the engine starts if persistence cannot save the job.
     publish(&initial);
+    drop(writer);
     let side = forge.land_side();
     let final_state = run_autoland(
         &forge.repo,
@@ -163,7 +168,7 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         vcs,
         &side,
         &side,
-        &AutoLandConfig::default(),
+        &config,
         &stop,
         &mut publish,
     );

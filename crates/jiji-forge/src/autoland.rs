@@ -118,8 +118,9 @@ impl StopSignal {
 /// The job's pacing and patience. Defaults follow jjpr's watch loop: a
 /// 30-second poll and a budget of 10 consecutive failures before the job
 /// parks itself.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct AutoLandConfig {
+    owner: Option<store::WatchLock>,
     pub poll_interval: Duration,
     pub max_consecutive_errors: u32,
 }
@@ -127,9 +128,20 @@ pub struct AutoLandConfig {
 impl Default for AutoLandConfig {
     fn default() -> Self {
         Self {
+            owner: None,
             poll_interval: Duration::from_secs(30),
             max_consecutive_errors: 10,
         }
+    }
+}
+
+impl AutoLandConfig {
+    /// Own this stack through waits, taking the writer only during each poll.
+    pub fn for_watch(writer: &MutationLock, head: &str) -> Result<Self, ForgeError> {
+        Ok(Self {
+            owner: Some(writer.claim(head)?),
+            ..Self::default()
+        })
     }
 }
 
@@ -403,6 +415,26 @@ fn poll_once(
     let retry = |err: ForgeError, errors: &mut u32| match err {
         ForgeError::RateLimited(seconds) => Step::Cooldown(seconds),
         _ => transient(config, errors, err.to_string()),
+    };
+
+    // Read and act under one guard. A competing manual command defers
+    // the whole poll, without spending the watch's network error budget.
+    let _writer = match &config.owner {
+        None => None,
+        Some(owner) => match MutationLock::try_writer(&owner.dir) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                return Step::Wait(AutoLandPhase::Waiting {
+                    attention: false,
+                    reasons: vec!["Waiting for another Jiji workflow to finish".into()],
+                })
+            }
+            Err(err) => {
+                return Step::End(AutoLandPhase::Failed {
+                    message: err.to_string(),
+                })
+            }
+        },
     };
 
     // Open-PR state first: it advances test scripts and is the one fact
@@ -1211,7 +1243,7 @@ mod tests {
     fn test_config() -> AutoLandConfig {
         AutoLandConfig {
             poll_interval: Duration::ZERO,
-            max_consecutive_errors: 10,
+            ..Default::default()
         }
     }
 
@@ -1849,6 +1881,42 @@ mod tests {
                 .any(|r| r.contains("Jiji merges a GitHub stack itself")),
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn a_watch_owns_its_head_but_yields_the_writer_between_rounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = || MutationLock::in_dir(dir.path());
+        let mut writer = Some(lock().unwrap());
+        let claim = |head| AutoLandConfig::for_watch(writer.as_ref().unwrap(), head);
+        let mut config = claim("auth").unwrap();
+        assert!(claim("auth").is_err());
+        assert!(claim("other").is_ok());
+        config.poll_interval = Duration::ZERO;
+        config.max_consecutive_errors = 1;
+
+        let sim = ready_stack();
+        let mut waited = false;
+        let end = run_autoland(
+            &forge_repo(),
+            AutoLandState::queued("auth", forge_repo()),
+            &sim,
+            &sim,
+            &sim,
+            &config,
+            &StopSignal::new(),
+            &mut |s| match s.phase {
+                AutoLandPhase::Waiting { .. } => {
+                    assert_eq!(sim.poll.get(), 0);
+                    writer.take();
+                    waited = true;
+                }
+                AutoLandPhase::Round => assert!(lock().is_err()),
+                _ => assert!(lock().is_ok()),
+            },
+        );
+        assert!(waited);
+        assert_eq!(end.phase, AutoLandPhase::Done);
     }
 
     #[test]
