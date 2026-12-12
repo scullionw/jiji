@@ -4508,6 +4508,44 @@ fn a_merge_someone_else_made_below_unpublished_work_is_reconciled_with_a_warning
             && s.status == SubmitStepStatus::Done));
 }
 
+#[test]
+fn a_held_copy_disappearing_at_fetch_does_not_lose_a_rebase_root() {
+    let mut before = land_snapshot();
+    let root = &mut before.nodes[0];
+    root.id = root.commit_id.clone();
+    root.is_divergent = true;
+    root.old_copies_held = true;
+    before.bookmarks[2].target = root.id.clone();
+    let prs = pr_state(
+        vec![open_pr(1, "auth", "main"), open_pr(7, "profile", "auth")],
+        false,
+    );
+    let mut forge = StubLandForge::default();
+    forge.states.insert(1, ready_state());
+    forge.states.insert(
+        7,
+        PrLandState {
+            base_branch: "auth".into(),
+            ..ready_state()
+        },
+    );
+    let plan = plan_land(
+        &before,
+        &prs,
+        &forge_repo(),
+        "profile",
+        &forge,
+        &at_plan(),
+        &opts(),
+    )
+    .unwrap();
+    let vcs = StubVcs::new(post_fetch_snapshot());
+    let outcome = execute_land(&plan, &vcs, &forge).unwrap();
+    assert!(vcs.calls.borrow().iter().any(|c| c == "rebase:b1"));
+    assert_eq!(plan.segments[1].change_ids, ["b1"]);
+    assert!(!outcome.failed, "{:?}", outcome.steps);
+}
+
 /// Seen on the sandbox: the stack was reordered and published after
 /// someone else had built on it, and Land's own fetch then brought
 /// their branch, with the old commits of the stack's changes under

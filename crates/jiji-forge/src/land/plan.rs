@@ -431,6 +431,16 @@ fn push_blockers<'a>(
     blockers
 }
 
+// A fetched branch may start or stop holding an older copy. Refer to
+// our change across that fetch, but keep exact ids for true divergence.
+fn planned_id(node: &GraphNode) -> String {
+    if node.old_copies_held {
+        node.change_id.clone()
+    } else {
+        node.id.clone()
+    }
+}
+
 /// Build the landing plan for the stack under `head_bookmark`.
 ///
 /// Bottom-up, jjpr's walk: segments whose PR GitHub already merged are
@@ -538,7 +548,7 @@ pub fn plan_land(
     let mut unpublished: Option<(&str, Option<String>)> = None;
     let mut bottom_resolved = true;
     for (index, raw) in raw_segments.iter().enumerate() {
-        let change_ids: Vec<String> = raw.nodes.iter().map(|n| n.id.clone()).collect();
+        let change_ids: Vec<String> = raw.nodes.iter().map(|n| planned_id(n)).collect();
         let open_pr = prs.by_branch.get(raw.bookmark).cloned();
         if !bottom_resolved {
             placed.push(PlacedSegment {
@@ -1414,7 +1424,7 @@ fn reconcile_actions(
             .map(|n| n.commit_id.clone())
             .collect();
         actions.push(LandAction::RebaseOntoTrunk {
-            root_change: child.id.clone(),
+            root_change: planned_id(child),
             moves: subtree_sizes.get(child.id.as_str()).copied().unwrap_or(1),
             off,
         });

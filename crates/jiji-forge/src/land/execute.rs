@@ -807,54 +807,32 @@ fn run_land_step(
             root_change, off, ..
         } => {
             let snapshot = vcs.snapshot().map_err(|err| err.to_string())?;
-            // The root by the id it answers to now. A change that
-            // answers to its commit ids has more than one commit since
-            // the plan was made: the fetch brought a second copy.
-            let root_now: String;
-            let root_change: &String = if snapshot.nodes.iter().any(|n| n.id == *root_change) {
-                root_change
-            } else {
-                let copies: Vec<&GraphNode> = snapshot
+            // A fetch can add or remove old copies held by other branches.
+            // Address the user's copy by its current, unambiguous node id.
+            let Some(root) = snapshot.nodes.iter().find(|n| {
+                n.id == *root_change || (n.change_id == *root_change && n.old_copies_held)
+            }) else {
+                let copies: Vec<_> = snapshot
                     .nodes
                     .iter()
                     .filter(|n| n.change_id == *root_change)
+                    .map(|n| n.commit_id.as_str())
                     .collect();
-                match copies.as_slice() {
-                    [] => {
-                        return Ok(format!(
-                            "{root_change} is already gone — nothing left to rebase"
-                        ))
-                    }
-                    // One commit of it is here, and every other is what
-                    // someone else's branch keeps of an earlier version:
-                    // the fetch brought their branch, built before this
-                    // change was rewritten and published. Those copies
-                    // are not the user's to abandon, and this one is the
-                    // change. (The old copies stay in view for as long as
-                    // their branch keeps them: nothing here moves it.)
-                    [only] if !only.diverged_here() => {
-                        root_now = only.id.clone();
-                        &root_now
-                    }
-                    // GitHub rebased its own copy after a merge in its
-                    // stack, while the one here had changes GitHub did
-                    // not have.
-                    _ => {
-                        return Err(format!(
-                            "{root_change} exists more than once here now ({}): the fetch \
-                             brought a copy GitHub rebased, and the one here had changes \
-                             GitHub did not have. Nothing was rebased or pushed — abandon the \
-                             copy you do not want, point its bookmark at the other, and land \
-                             again",
-                            copies
-                                .iter()
-                                .map(|n| n.commit_id.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
-                    }
+                if copies.is_empty() {
+                    return Ok(format!(
+                        "{root_change} is already gone — nothing left to rebase"
+                    ));
                 }
+                return Err(format!(
+                    "{root_change} exists more than once here now ({}): the fetch \
+                     brought a copy GitHub rebased, and the one here had changes \
+                     GitHub did not have. Nothing was rebased or pushed — abandon the \
+                     copy you do not want, point its bookmark at the other, and land \
+                     again",
+                    copies.join(", ")
+                ));
             };
+            let root_change = &root.id;
             // This rebase replays what is left of the stack onto trunk
             // one change at a time, and the pull requests then land what
             // it made. That has to end where one merge of the stack's tip
