@@ -233,6 +233,20 @@ fn mock_op_timestamp(index: usize) -> String {
     format!("2026-06-10T13:{:02}:00Z", (index + 1).min(59))
 }
 
+/// Static diffs let us count touched files, but not validate hunk
+/// coordinates. None means the selection covers every file in full.
+fn selected_files(id: &str, selection: &[SplitSelection]) -> Result<Option<String>, BackendError> {
+    let files = fixture_files(id);
+    let count = |partial| files.iter().filter(|(path,_)| selection.iter().any(|s| s.path==*path && s.hunks.is_some()==partial)).count();
+    let (whole,partial) = (count(false),count(true));
+    if whole + partial == 0 {
+        return Err(BackendError::MutationFailed(format!(
+            "none of the selected files change anything in {id}"
+        )));
+    }
+    Ok((whole != files.len()).then(|| crate::jj::files_phrase(whole, partial)))
+}
+
 /// Validates a mutation against the overlaid snapshot — mirroring the real
 /// backend's refusals — and produces the breadcrumb it will record.
 /// `operation_id: None` marks a no-op that should not be remembered.
@@ -388,50 +402,11 @@ pub fn mutation_outcome(
         MockMutation::Split { id, selection, .. } => {
             let node = find(id)?;
             require_mutable(node)?;
-            // The change's own diff decides what a selection can cover.
-            // Mutation-created nodes have no fixture files, so they refuse
-            // as "nothing selected" — same as the real backend on an empty
-            // change. Hunk entries count as partially kept: their file
-            // still leaves its unchosen hunks with the remainder, so only
-            // an all-whole-files selection can cover everything (the hunk
-            // coordinates themselves are not validated — fixture diffs are
-            // static, a documented mock approximation).
-            let files: Vec<String> = mock_change_detail(id)
-                .map(|detail| detail.files.into_iter().map(|f| f.path).collect())
-                .unwrap_or_default();
-            let whole = files
-                .iter()
-                .filter(|f| {
-                    selection
-                        .iter()
-                        .any(|s| s.path == **f && s.hunks.is_none())
-                })
-                .count();
-            let partial = files
-                .iter()
-                .filter(|f| {
-                    selection
-                        .iter()
-                        .any(|s| s.path == **f && s.hunks.is_some())
-                })
-                .count();
-            if whole + partial == 0 {
-                return Err(BackendError::MutationFailed(format!(
-                    "none of the selected files change anything in {id}"
-                )));
-            }
-            if whole == files.len() {
+            let Some(kept) = selected_files(id, selection)? else {
                 return Err(BackendError::MutationFailed(format!(
                     "the selection covers every change in {id}; \
                      there would be nothing left to split off"
                 )));
-            }
-            let kept = match (whole, partial) {
-                (w, 0) => format!("{w} file{}", if w == 1 { "" } else { "s" }),
-                (0, p) => format!("parts of {p} file{}", if p == 1 { "" } else { "s" }),
-                (w, p) => {
-                    format!("{w} file{} and parts of {p} more", if w == 1 { "" } else { "s" })
-                }
             };
             let new_id = mock_new_change_id(index);
             Ok(recorded(
@@ -449,36 +424,7 @@ pub fn mutation_outcome(
             }
             let dest = find(destination)?;
             require_mutable(dest)?;
-            // The counting mirrors Split's: fixture files decide what a
-            // selection can cover, hunk entries count as partially moved
-            // (their unchosen hunks stay behind), and hunk coordinates go
-            // unvalidated — fixture diffs are static, the documented mock
-            // approximation.
-            let files: Vec<String> = mock_change_detail(id)
-                .map(|detail| detail.files.into_iter().map(|f| f.path).collect())
-                .unwrap_or_default();
-            let whole = files
-                .iter()
-                .filter(|f| {
-                    selection
-                        .iter()
-                        .any(|s| s.path == **f && s.hunks.is_none())
-                })
-                .count();
-            let partial = files
-                .iter()
-                .filter(|f| {
-                    selection
-                        .iter()
-                        .any(|s| s.path == **f && s.hunks.is_some())
-                })
-                .count();
-            if whole + partial == 0 {
-                return Err(BackendError::MutationFailed(format!(
-                    "none of the selected files change anything in {id}"
-                )));
-            }
-            if whole == files.len() {
+            let Some(moved) = selected_files(id, selection)? else {
                 // The full squash: the emptied source is abandoned and the
                 // selection follows the destination.
                 return Ok(recorded(
@@ -488,13 +434,6 @@ pub fn mutation_outcome(
                     ),
                     destination,
                 ));
-            }
-            let moved = match (whole, partial) {
-                (w, 0) => format!("{w} file{}", if w == 1 { "" } else { "s" }),
-                (0, p) => format!("parts of {p} file{}", if p == 1 { "" } else { "s" }),
-                (w, p) => {
-                    format!("{w} file{} and parts of {p} more", if w == 1 { "" } else { "s" })
-                }
             };
             Ok(recorded(format!("Moved {moved} from {id} into {destination}"), id))
         }
@@ -1388,14 +1327,7 @@ pub fn apply_mutation(
             // way. A full move abandons the emptied source like the real
             // backend: children reparent onto its parents, bookmarks land
             // on its first parent, and an emptied working copy respawns.
-            let full = mock_change_detail(id).is_some_and(|detail| {
-                !detail.files.is_empty()
-                    && detail.files.iter().all(|f| {
-                        selection
-                            .iter()
-                            .any(|s| s.path == f.path && s.hunks.is_none())
-                    })
-            });
+            let full = matches!(selected_files(id, selection), Ok(None));
             let dest_commit = match snapshot.nodes.iter_mut().find(|n| n.id == *destination) {
                 Some(dest) => {
                     dest.is_empty = false;
@@ -3342,8 +3274,28 @@ pub fn mock_file_annotation(
 }
 
 pub fn mock_change_detail(change_id: &str) -> Option<ChangeDetail> {
+    let files = fixture_files(change_id);
+    if files.is_empty() {
+        return None;
+    }
+    Some(ChangeDetail {
+        id: change_id.to_owned(),
+        files: files
+            .iter()
+            .map(|(path, status)| ChangedFile {
+                path: (*path).to_owned(),
+                status: *status,
+                renamed_from: None,
+                has_conflict: is_mock_conflicted(change_id, path),
+            })
+            .collect(),
+        truncated: false,
+    })
+}
+
+fn fixture_files(change_id: &str) -> &'static [(&'static str, FileStatus)] {
     use FileStatus::*;
-    let files: &[(&str, FileStatus)] = match change_id {
+    match change_id {
         "ktpqsmxw" => &[
             ("src/lib/components/diff/DiffViewport.svelte", Modified),
             ("src/lib/styles/tokens.css", Modified),
@@ -3377,21 +3329,8 @@ pub fn mock_change_detail(change_id: &str) -> Option<ChangeDetail> {
         ],
         "b41c77d0" | "e93d5a12" => &[("src/lib/state/watcher.ts", Modified)],
         "uvkmrtpz" => &[("CHANGELOG.md", Modified), ("package.json", Modified)],
-        _ => return None,
-    };
-    Some(ChangeDetail {
-        id: change_id.to_owned(),
-        files: files
-            .iter()
-            .map(|(path, status)| ChangedFile {
-                path: (*path).to_owned(),
-                status: *status,
-                renamed_from: None,
-                has_conflict: is_mock_conflicted(change_id, path),
-            })
-            .collect(),
-        truncated: false,
-    })
+        _ => &[],
+    }
 }
 
 fn seg(text: &str, changed: bool) -> DiffSegment {

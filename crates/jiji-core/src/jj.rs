@@ -6751,7 +6751,7 @@ fn splice_hunks(
 
 /// How selections read in outcome summaries: "2 files", "parts of 1 file",
 /// "1 file and parts of 2 more".
-fn files_phrase(whole: usize, partial: usize) -> String {
+pub(crate) fn files_phrase(whole: usize, partial: usize) -> String {
     match (whole, partial) {
         (w, 0) => format!("{w} file{}", if w == 1 { "" } else { "s" }),
         (0, p) => format!("parts of {p} file{}", if p == 1 { "" } else { "s" }),
