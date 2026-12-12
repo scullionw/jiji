@@ -1505,7 +1505,7 @@ pub fn apply_mutation(
             );
         }
         MockMutation::CreateBookmark { name, target } => {
-            let entry = local_bookmark_entry(snapshot, name, target);
+            let entry = bookmark_entry(&snapshot.nodes, name, target, SyncState::LocalOnly);
             snapshot.bookmarks.push(entry);
             let mut commit = String::new();
             if let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *target) {
@@ -1936,7 +1936,7 @@ pub fn apply_mutation(
                     parent_count: 1,
                 },
             );
-            let entry = local_bookmark_entry(snapshot, bookmark, &new_id);
+            let entry = bookmark_entry(&snapshot.nodes, bookmark, &new_id, SyncState::LocalOnly);
             snapshot.bookmarks.push(entry);
             snapshot.workstreams.push(WorkstreamSummary {
                 id: format!("ws-{new_id}"),
@@ -2298,19 +2298,17 @@ fn wc_moved_effect() -> OpEffect {
     }
 }
 
-/// A fresh local-only bookmark entry, its target metadata filled from the
-/// node when the graph draws it (replayed bookmarks always point at drawn
-/// nodes; the fallback keeps a missing one harmless).
-fn local_bookmark_entry(snapshot: &RepoSnapshot, name: &str, target: &str) -> BookmarkState {
-    let node = snapshot.nodes.iter().find(|n| n.id == target);
+/// Derive the fixture and replayed bookmark details from their target.
+fn bookmark_entry(nodes: &[GraphNode], name: &str, target: &str, sync: SyncState) -> BookmarkState {
+    let node = nodes.iter().find(|n| n.id == target);
     BookmarkState {
         name: name.to_owned(),
         target: target.to_owned(),
-        remote: None,
-        sync: SyncState::LocalOnly,
+        remote: (sync != SyncState::LocalOnly).then(|| "origin".into()),
+        sync,
         is_trunk: false,
-        is_local: true,
-        tracked: false,
+        is_local: sync != SyncState::RemoteOnly,
+        tracked: !matches!(sync, SyncState::LocalOnly | SyncState::RemoteOnly),
         is_merged: false,
         target_description: node.map(|n| n.description.clone()).unwrap_or_default(),
         target_author: node.map(|n| n.author.clone()).unwrap_or_default(),
@@ -2663,145 +2661,39 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
         },
     ];
 
+    use SyncState::{Ahead, LocalOnly, RemoteOnly, Synced};
+    let bookmark = |name, target, sync| bookmark_entry(&nodes, name, target, sync);
     let bookmarks = vec![
         BookmarkState {
-            name: "main".into(),
-            target: "uvkmrtpz".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::Synced,
             is_trunk: true,
-            is_local: true,
-            tracked: true,
-            is_merged: false,
-            target_description: "release: cut 0.41 changelog".into(),
-            target_author: "maintainers".into(),
-            target_timestamp: "2026-06-09T16:40:00Z".into(),
-            remote_has_unmerged: false,
+            ..bookmark("main", "uvkmrtpz", Synced)
         },
+        bookmark("diff-virtualization", "lwnouzpy", LocalOnly),
+        bookmark("conflict-inbox", "qvlxnsry", Ahead),
+        // The intermediate PR of a two-segment stack.
+        bookmark("diff-model", "nzpwlxvr", Ahead),
+        // The first candidate, as on a real conflicted bookmark.
+        bookmark("watcher-fix", "b41c77d0", LocalOnly),
         BookmarkState {
-            name: "diff-virtualization".into(),
-            target: "lwnouzpy".into(),
-            remote: None,
-            sync: SyncState::LocalOnly,
-            is_trunk: false,
-            is_local: true,
-            tracked: false,
-            is_merged: false,
-            target_description: "feat: virtualize multi-file diff rendering".into(),
-            target_author: "lauf".into(),
-            target_timestamp: "2026-06-10T11:47:00Z".into(),
-            remote_has_unmerged: false,
-        },
-        BookmarkState {
-            name: "conflict-inbox".into(),
-            target: "qvlxnsry".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::Ahead,
-            is_trunk: false,
-            is_local: true,
-            tracked: true,
-            is_merged: false,
-            target_description: "feat: conflict inbox empty states".into(),
-            target_author: "lauf".into(),
-            target_timestamp: "2026-06-08T17:30:00Z".into(),
-            remote_has_unmerged: false,
-        },
-        // Mid-stack bookmark under diff-virtualization, so the publish
-        // flow has a two-segment stack to plan (push, PR-per-segment,
-        // base retargeting) on fabricated data.
-        BookmarkState {
-            name: "diff-model".into(),
-            target: "nzpwlxvr".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::Ahead,
-            is_trunk: false,
-            is_local: true,
-            tracked: true,
-            is_merged: false,
-            target_description: "feat: sticky file headers in the diff surface".into(),
-            target_author: "lauf".into(),
-            target_timestamp: "2026-06-09T19:12:00Z".into(),
-            remote_has_unmerged: false,
-        },
-        // Conflicted: points at the first candidate, like the real
-        // backend's state for a bookmark whose ref resolved to multiple
-        // targets (the conflict item below carries all candidates).
-        BookmarkState {
-            name: "watcher-fix".into(),
-            target: "b41c77d0".into(),
-            remote: None,
-            sync: SyncState::LocalOnly,
-            is_trunk: false,
-            is_local: true,
-            tracked: false,
-            is_merged: false,
-            target_description: "fix: debounce watcher restarts".into(),
-            target_author: "lauf".into(),
-            target_timestamp: "2026-06-09T18:26:00Z".into(),
-            remote_has_unmerged: false,
-        },
-        // A local bookmark whose work already landed — it sits on trunk
-        // itself, so the bookmarks manager offers it as cleanup.
-        BookmarkState {
-            name: "swatch-hover-fix".into(),
-            target: "uvkmrtpz".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::Synced,
-            is_trunk: false,
-            is_local: true,
-            tracked: true,
             is_merged: true,
-            target_description: "release: cut 0.41 changelog".into(),
-            target_author: "maintainers".into(),
-            target_timestamp: "2026-06-09T16:40:00Z".into(),
-            remote_has_unmerged: false,
+            ..bookmark("swatch-hover-fix", "uvkmrtpz", Synced)
         },
-        // Remote branches with no local bookmark — what a fetch leaves
-        // behind for work jj never tracked: two teammates mid-flight and
-        // one long-landed leftover ripe for cleanup. The teammates'
-        // targets are deliberately not in the graph (the default view
-        // hides other people's work; the Team lens draws it).
+        // Teammates outside the default graph need explicit metadata.
         BookmarkState {
-            name: "alice/palette-icons".into(),
-            target: "yqosuwnv".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::RemoteOnly,
-            is_trunk: false,
-            is_local: false,
-            tracked: false,
-            is_merged: false,
             target_description: "feat: icon set for the palette rows".into(),
             target_author: "alice".into(),
             target_timestamp: "2026-06-10T07:52:00Z".into(),
-            remote_has_unmerged: false,
+            ..bookmark("alice/palette-icons", "yqosuwnv", RemoteOnly)
         },
         BookmarkState {
-            name: "bob/watcher-bench".into(),
-            target: "wmxvpkte".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::RemoteOnly,
-            is_trunk: false,
-            is_local: false,
-            tracked: false,
-            is_merged: false,
             target_description: "perf: benchmark harness for watcher restarts".into(),
             target_author: "bob".into(),
             target_timestamp: "2026-05-28T13:10:00Z".into(),
-            remote_has_unmerged: false,
+            ..bookmark("bob/watcher-bench", "wmxvpkte", RemoteOnly)
         },
         BookmarkState {
-            name: "graph-spike".into(),
-            target: "uvkmrtpz".into(),
-            remote: Some("origin".into()),
-            sync: SyncState::RemoteOnly,
-            is_trunk: false,
-            is_local: false,
-            tracked: false,
             is_merged: true,
-            target_description: "release: cut 0.41 changelog".into(),
-            target_author: "maintainers".into(),
-            target_timestamp: "2026-06-09T16:40:00Z".into(),
-            remote_has_unmerged: false,
+            ..bookmark("graph-spike", "uvkmrtpz", RemoteOnly)
         },
     ];
 
