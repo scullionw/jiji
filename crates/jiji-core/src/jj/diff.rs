@@ -382,7 +382,7 @@ fn file_diff_content(
         return Ok(FileDiffContent::TooLarge);
     }
 
-    let raw_hunks = line_hunks(&left.content.contents, &right.content.contents, mode);
+    let raw_hunks = hunks::line_hunks(&left.content.contents, &right.content.contents, mode);
 
     // Hunk labels come from the side that still has content: the new
     // side, except for deletions.
