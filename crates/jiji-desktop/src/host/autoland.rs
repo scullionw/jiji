@@ -2,8 +2,7 @@
 //! preserving the last nonterminal state for an explicit resume.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, Weak};
 
 use jiji_forge::{
     read_autoland_records, run_autoland, AutoLandConfig, AutoLandPhase, AutoLandRecord,
@@ -18,65 +17,81 @@ pub enum Watch {
     Resume(Box<AutoLandRecord>),
 }
 
-/// The active job's handles.
 struct Job {
-    stop: Arc<StopSignal>,
-    thread: JoinHandle<()>,
+    stop: StopSignal,
     repo_path: String,
     head_bookmark: String,
-    /// Set when the job is stopped because its repo's tab closed: terminal
-    /// publishes after this stay off the record.
-    detached: Arc<AtomicBool>,
+    detached: AtomicBool,
+}
+
+impl Job {
+    fn persist(&self, phase: &AutoLandPhase) -> bool {
+        // Closing a tab interrupts a wait. A round that actually finished
+        // still needs its verdict on disk.
+        !matches!(phase, AutoLandPhase::Stopped) || !self.detached.load(Ordering::SeqCst)
+    }
 }
 
 pub struct AutoLandHost {
-    job: Mutex<Option<Job>>,
+    job: Mutex<Weak<Job>>,
 }
 
 impl AutoLandHost {
     pub fn new() -> Self {
         Self {
-            job: Mutex::new(None),
+            job: Mutex::default(),
         }
     }
 
-    /// Detach the live job driving `repo_path` (its tab is closing). Jobs
-    /// for other repos are left alone.
+    // The starter and then the worker own the job. A failed start frees
+    // the slot automatically. Focus and Stop never wait on disk or a fetch.
+    fn reserve(&self, path: &str, head: &str) -> HostResult<Arc<Job>> {
+        let mut slot = self.job.lock().expect("auto-land job lock poisoned");
+        if let Some(job) = slot.upgrade() {
+            return Err(CommandError::new(
+                "autoland_running",
+                format!(
+                    "Auto-land is watching “{}”. Stop it before queueing another stack.",
+                    job.head_bookmark
+                ),
+            ));
+        }
+        let job = Arc::new(Job {
+            stop: StopSignal::new(),
+            repo_path: path.into(),
+            head_bookmark: head.into(),
+            detached: AtomicBool::new(false),
+        });
+        *slot = Arc::downgrade(&job);
+        Ok(job)
+    }
+
+    fn active(&self) -> Option<Arc<Job>> {
+        self.job
+            .lock()
+            .expect("auto-land job lock poisoned")
+            .upgrade()
+    }
+
     pub fn detach_for(&self, repo_path: &str) {
-        if let Some(job) = self
-            .job
-            .lock()
-            .expect("auto-land job lock poisoned")
-            .as_ref()
-        {
-            if job.repo_path == repo_path {
-                job.detached.store(true, Ordering::SeqCst);
-                job.stop.stop();
-            }
+        if let Some(job) = self.active().filter(|j| j.repo_path == repo_path) {
+            job.detached.store(true, Ordering::SeqCst);
+            job.stop.stop();
         }
     }
 
-    /// Ask the active job to poll now instead of waiting out the rest of
-    /// its interval — called when the window regains focus.
     pub fn poke_active(&self) {
-        if let Some(job) = self
-            .job
-            .lock()
-            .expect("auto-land job lock poisoned")
-            .as_ref()
-        {
-            if !job.thread.is_finished() {
-                job.stop.nudge();
-            }
+        if let Some(job) = self.active() {
+            job.stop.nudge();
         }
     }
 
     fn statuses(&self, records: Vec<AutoLandRecord>) -> Vec<AutoLandStatus> {
-        let slot = self.job.lock().expect("auto-land job lock poisoned");
-        let live = slot.as_ref().filter(|job| !job.thread.is_finished());
         statuses(
             records,
-            live.map(|job| (job.repo_path.as_str(), job.head_bookmark.as_str())),
+            self.active()
+                .as_deref()
+                .map(|job| (job.repo_path.as_str(), job.head_bookmark.as_str())),
         )
     }
 }
@@ -113,23 +128,11 @@ impl Host {
     }
 
     pub fn autoland_start(self: &Arc<Self>, repo_path: &str, request: Watch) -> HostResult<()> {
-        let mut slot = self
-            .autoland
-            .job
-            .lock()
-            .expect("auto-land job lock poisoned");
-        if let Some(job) = slot.as_ref() {
-            if !job.thread.is_finished() {
-                let running = job.head_bookmark.clone();
-                return Err(CommandError::new(
-                    "autoland_running",
-                    format!(
-                        "An auto-land job for \u{201c}{running}\u{201d} is already running — \
-                         stop it before queueing another stack"
-                    ),
-                ));
-            }
-        }
+        let head = match &request {
+            Watch::Queue(plan) => &plan.head_bookmark,
+            Watch::Resume(record) => &record.state.head_bookmark,
+        };
+        let job = self.autoland.reserve(repo_path, head)?;
         let lock = self.autoland_lock(repo_path)?;
         let record_path = self.autoland_path();
         let mut initial = match request {
@@ -155,78 +158,60 @@ impl Host {
 
         let (repo, client) = self.forge_client(repo_path)?;
         initial.pin_repo(&repo)?;
-        let stop = Arc::new(StopSignal::new());
-        let detached = Arc::new(AtomicBool::new(false));
-        let head_bookmark = initial.head_bookmark.clone();
-        let config = AutoLandConfig::for_watch(&lock, &head_bookmark)?;
+        let config = AutoLandConfig::for_watch(&lock, &job.head_bookmark)?;
         let records =
             AutoLandRecord::publish(&record_path, repo_path, &initial).map_err(store_error)?;
         // Deliver all phases in order on the same channel, including a
         // first round that finishes before the start request returns.
-        self.emit(HostEvent::AutoLand(statuses(
-            records,
-            Some((repo_path, &head_bookmark)),
-        )));
+        self.emit(HostEvent::AutoLand(self.autoland.statuses(records)));
 
         drop(lock);
-        let thread = {
-            let host = Arc::clone(self);
-            let stop = Arc::clone(&stop);
-            let detached = Arc::clone(&detached);
-            let repo_path = repo_path.to_owned();
-            let head_bookmark = head_bookmark.to_owned();
-            std::thread::spawn(move || {
-                let vcs = host.vcs(&repo_path);
-                let forge = client.land(&repo);
-                let prs = OpenPrs {
-                    client: &*client,
-                    repo: &repo,
+        let host = Arc::clone(self);
+        std::thread::spawn(move || {
+            let repo_path = &job.repo_path;
+            let vcs = host.vcs(repo_path);
+            let forge = client.land(&repo);
+            let prs = OpenPrs {
+                client: &*client,
+                repo: &repo,
+            };
+            let mut failed = false;
+            let mut publish = |state: &AutoLandState| {
+                if failed {
+                    return;
+                }
+                let terminal = state.phase.is_terminal();
+                let save = if !job.persist(&state.phase) {
+                    read_autoland_records(&record_path)
+                } else {
+                    AutoLandRecord::publish(&record_path, repo_path, state)
                 };
-                let mut failed = false;
-                let mut publish = |state: &AutoLandState| {
-                    if failed {
-                        return;
+                let records = match save {
+                    Ok(records) => records,
+                    Err(err) => {
+                        failed = true;
+                        job.stop.stop();
+                        host.emit(HostEvent::AutoLandError(
+                            repo_path.clone(),
+                            store_error(err),
+                        ));
+                        read_autoland_records(&record_path).unwrap_or_default()
                     }
-                    let terminal = state.phase.is_terminal();
-                    let save = if terminal && detached.load(Ordering::SeqCst) {
-                        read_autoland_records(&record_path)
-                    } else {
-                        AutoLandRecord::publish(&record_path, &repo_path, state)
-                    };
-                    let records = match save {
-                        Ok(records) => records,
-                        Err(err) => {
-                            failed = true;
-                            stop.stop();
-                            host.emit(HostEvent::AutoLandError(
-                                repo_path.clone(),
-                                store_error(err),
-                            ));
-                            read_autoland_records(&record_path).unwrap_or_default()
-                        }
-                    };
-                    let live = (!terminal && !failed)
-                        .then_some((repo_path.as_str(), head_bookmark.as_str()));
-                    host.emit(HostEvent::AutoLand(statuses(records, live)));
                 };
-                run_autoland(
-                    &repo,
-                    initial,
-                    &vcs,
-                    &*forge,
-                    &prs,
-                    &config,
-                    &stop,
-                    &mut publish,
-                );
-            })
-        };
-        *slot = Some(Job {
-            stop,
-            thread,
-            repo_path: repo_path.to_owned(),
-            head_bookmark,
-            detached,
+                let live = (!terminal && !failed)
+                    .then_some((repo_path.as_str(), job.head_bookmark.as_str()));
+                host.emit(HostEvent::AutoLand(statuses(records, live)));
+            };
+            run_autoland(
+                &repo,
+                initial,
+                &vcs,
+                &*forge,
+                &prs,
+                &config,
+                &job.stop,
+                &mut publish,
+            );
         });
         Ok(())
     }
@@ -234,13 +219,7 @@ impl Host {
     /// Ask the active job to stop. The definitive `stopped` phase arrives
     /// on the event once the job actually winds down.
     pub fn autoland_stop(&self) {
-        if let Some(job) = self
-            .autoland
-            .job
-            .lock()
-            .expect("auto-land job lock poisoned")
-            .as_ref()
-        {
+        if let Some(job) = self.autoland.active() {
             job.stop.stop();
         }
     }
@@ -255,4 +234,23 @@ impl Host {
         let records = record.dismiss(&self.autoland_path()).map_err(store_error)?;
         Ok(self.autoland.statuses(records))
     }
+}
+
+#[test]
+fn closing_a_tab_only_suppresses_the_interrupted_stop() {
+    let host = AutoLandHost::new();
+    let job = host.reserve("repo", "head").unwrap();
+    assert!(host.reserve("other", "branch").is_err());
+    host.detach_for("other");
+    assert!(!job.stop.is_stopped());
+    assert!(job.persist(&AutoLandPhase::Stopped));
+    host.detach_for("repo");
+    assert!(job.stop.is_stopped());
+    assert!(!job.persist(&AutoLandPhase::Stopped));
+    assert!(job.persist(&AutoLandPhase::Done));
+    assert!(job.persist(&AutoLandPhase::Failed {
+        message: "error".into()
+    }));
+    drop(job);
+    assert!(host.reserve("other", "branch").is_ok());
 }
