@@ -7,14 +7,14 @@ use std::thread::JoinHandle;
 
 use jiji_forge::{
     read_autoland_records, run_autoland, AutoLandConfig, AutoLandPhase, AutoLandRecord,
-    AutoLandState, AutoLandStatus, LandOptions, MutationLock, StopSignal,
+    AutoLandState, AutoLandStatus, LandPlan, MutationLock, StopSignal,
 };
 
-use super::forge::OpenPrs;
+use super::forge::{OpenPrs, Preview};
 use super::{CommandError, Host, HostEvent, HostResult};
 
 pub enum Watch {
-    Queue(String, LandOptions),
+    Queue(Box<Preview<LandPlan>>),
     Resume(Box<AutoLandRecord>),
 }
 
@@ -130,17 +130,10 @@ impl Host {
                 ));
             }
         }
-        // Build the forge context up front so connection problems refuse
-        // the queueing instead of parking a just-started job.
         let lock = self.autoland_lock(repo_path)?;
-        let (repo, client) = self.forge_client(repo_path)?;
-
         let record_path = self.autoland_path();
         let mut initial = match request {
-            Watch::Queue(head, options) => AutoLandState {
-                options,
-                ..AutoLandState::queued(&head)
-            },
+            Watch::Queue(preview) => preview.queued(self, repo_path)?,
             Watch::Resume(saved) => {
                 // A CLI watch may have changed the job or enabled bypass since
                 // the user read the card. Never substitute its new rules.
@@ -155,10 +148,12 @@ impl Host {
                         "The saved job changed. Check its latest progress before resuming.",
                     ));
                 }
+                self.refresh_snapshot(repo_path)?;
                 AutoLandState::resumed(saved.state)
             }
         };
 
+        let (repo, client) = self.forge_client(repo_path)?;
         initial.pin_repo(&repo)?;
         let stop = Arc::new(StopSignal::new());
         let detached = Arc::new(AtomicBool::new(false));

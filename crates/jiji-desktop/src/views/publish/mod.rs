@@ -605,12 +605,9 @@ impl PublishView {
 
     // ── Auto-land ──
 
-    /// Queue the planned stack for auto-land: the supervised job takes
-    /// over from here — its card replaces the manual plan flow, and
-    /// re-deriving plans is its whole point, so the confirmed plan object
-    /// is not sent.
+    /// Queue only the stack and rules the user saw. Later rounds replan.
     fn queue_autoland(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(head)) = (&self.land.plan, self.land_for.clone()) else {
+        let Some(plan) = &self.land.plan else {
             return;
         };
         if self.queueing || self.landing || !crate::logic::autoland::can_queue(plan) {
@@ -619,10 +616,10 @@ impl PublishView {
         self.queueing = true;
         self.queue_error = None;
         cx.notify();
-        let options = self.land_options();
-        let task = self.app.update(cx, |model, cx| {
-            model.start_autoland(Watch::Queue(head, options), cx)
-        });
+        let request = Watch::Queue(Box::new(plan.clone()));
+        let task = self
+            .app
+            .update(cx, |model, cx| model.start_autoland(request, cx));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1436,6 +1433,21 @@ mod tests {
     }
 
     impl Bench {
+        fn outside_edit(&self, cx: &TestAppContext) {
+            self.model.read_with(cx, |model, _| {
+                let repo = model.snapshot().unwrap();
+                model
+                    .host
+                    .backend()
+                    .describe(
+                        Path::new(&repo.repo_path),
+                        &repo.working_copy,
+                        "Outside edit",
+                    )
+                    .unwrap();
+            });
+        }
+
         fn land(&self, cx: &TestAppContext) -> jiji_forge::LandPlan {
             self.publish
                 .read_with(cx, |view, _| (**view.land.expect_plan()).clone())
@@ -2725,18 +2737,7 @@ mod tests {
             .publish
             .update(cx, |view, cx| view.ask_take_over(52, cx));
         cx.run_until_parked();
-        bench.model.read_with(cx, |model, _| {
-            let repo = model.snapshot().unwrap();
-            model
-                .host
-                .backend()
-                .describe(
-                    Path::new(&repo.repo_path),
-                    &repo.working_copy,
-                    "Outside edit",
-                )
-                .unwrap();
-        });
+        bench.outside_edit(cx);
         expect_stale_takeover(&bench, "The repository", cx);
         let _ = std::fs::remove_dir_all(bench.dir);
     }
@@ -2829,6 +2830,25 @@ mod tests {
                 plan.warnings
             );
         });
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
+    #[gpui::test]
+    fn a_changed_stack_cannot_be_queued_from_an_old_preview(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-stale-queue", &fixture, true, cx);
+        bench.outside_edit(cx);
+        bench.publish.update(cx, |view, cx| view.queue_autoland(cx));
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view, _| {
+            assert!(view
+                .queue_error
+                .as_deref()
+                .unwrap()
+                .contains("repository changed"));
+        });
+        assert!(fixture.take_asked().is_empty());
+        assert!(!bench.dir.join("data/autoland.json").exists());
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 
