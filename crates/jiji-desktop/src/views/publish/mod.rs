@@ -1361,8 +1361,7 @@ impl Render for PublishView {
             root = root.child(
                 self.notice(
                     "notice-truncated",
-                    "Showing the 100 most recently updated pull requests. Older stacks may be \
-                 incomplete."
+                    "The list of open pull requests is incomplete. Refresh to try again."
                         .to_owned(),
                     false,
                     None,

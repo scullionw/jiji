@@ -1378,9 +1378,8 @@ fn landed_head_plan(
         )));
     } else if prs.report.truncated {
         blockers.push(LandBlocker::needs_user(format!(
-            "\u{201c}{head_bookmark}\u{201d} landed (#{}), but GitHub answered only the 100 \
-             most recently updated open pull requests, so Jiji cannot tell whether one is \
-             based on it, and does not delete a branch that may have one",
+            "\u{201c}{head_bookmark}\u{201d} landed (#{}), but the list of open pull requests is incomplete. \
+             Jiji cannot tell whether one is based on it, and does not delete a branch that may have one",
             merged.number
         )));
     }
@@ -1571,8 +1570,7 @@ pub fn plan_land(
     let mut blockers: Vec<LandBlocker> = Vec::new();
     if prs.report.truncated {
         warnings.push(
-            "GitHub answered only the 100 most recently updated open PRs; a stack \
-             PR past that may read as missing"
+            "The list of open pull requests is incomplete. A stack PR may appear to be missing."
                 .to_owned(),
         );
     }

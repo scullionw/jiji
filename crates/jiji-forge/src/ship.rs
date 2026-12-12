@@ -629,7 +629,7 @@ pub fn plan_ship(
         });
         if prs.report.truncated && published {
             blockers.push(
-                "GitHub answered only the 100 most recently updated open pull requests, so \
+                "The list of open pull requests is incomplete, so \
                  Ship cannot tell which are open for this work or rest on it. It would leave \
                  the ones it does not see as they are, and it does not dissolve a GitHub stack \
                  it cannot see whole \u{2014} land the stack instead"
@@ -2597,7 +2597,7 @@ mod tests {
         );
     }
 
-    /// GitHub answers a hundred open pull requests at most. Past that, a
+    /// An incomplete listing can omit a
     /// pull request of the shipped work can be missing from the answer
     /// (it would be left open, as every upper one used to be), and so can
     /// someone else's on a shipped branch. Ship does not guess: published
@@ -2614,7 +2614,7 @@ mod tests {
         assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
         assert!(
             plan.blockers[0].starts_with(
-                "GitHub answered only the 100 most recently updated open pull requests, so \
+                "The list of open pull requests is incomplete, so \
                  Ship cannot tell which are open for this work or rest on it"
             ),
             "{:?}",

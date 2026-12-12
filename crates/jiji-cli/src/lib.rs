@@ -389,7 +389,7 @@ fn snapshot_warnings(snapshot: &RepoSnapshot, forge: Option<&ForgeContext>) -> V
     }
     if forge.is_some_and(|f| f.prs.report.truncated) {
         warnings.push(
-            "GitHub returned its 100 most recently updated PRs; older stacks may be incomplete."
+            "The list of open pull requests is incomplete. Refresh to try again."
                 .into(),
         );
     }

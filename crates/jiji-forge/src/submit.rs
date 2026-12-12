@@ -340,16 +340,6 @@ pub struct ExistingComment {
 /// keeps plan tests network-free.
 pub trait StackCommentSource {
     fn stack_comment(&self, number: u64) -> Result<Option<ExistingComment>, ForgeError>;
-
-    /// Every open pull request whose base is `base`. The planner asks
-    /// this only when the batched open-PR list was cut short, for each
-    /// branch of the stack it publishes: a pull request based on a
-    /// pushed branch can be closed by the push, so none of them may be
-    /// missing from what the plan is made of. A source that knows no
-    /// more than the list answers nothing.
-    fn open_prs_based_on(&self, _base: &str) -> Result<Vec<PrSummary>, ForgeError> {
-        Ok(Vec::new())
-    }
 }
 
 /// The forge side of executing a plan; implemented by [`RepoForge`] over
@@ -390,11 +380,6 @@ pub struct RepoForge<'a> {
 }
 
 impl StackCommentSource for RepoForge<'_> {
-    fn open_prs_based_on(&self, base: &str) -> Result<Vec<PrSummary>, ForgeError> {
-        self.client
-            .open_prs_based_on(&self.repo.owner, &self.repo.name, base)
-    }
-
     fn stack_comment(&self, number: u64) -> Result<Option<ExistingComment>, ForgeError> {
         let comments = self
             .client
@@ -720,34 +705,14 @@ pub fn plan_submit(
     pr_template: Option<&PrTemplate>,
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
-    // GitHub's batched list holds at most the hundred most recently
-    // updated open pull requests. One it left out can still be closed by
-    // this publish, and that takes its base being a branch the publish
-    // pushes: a branch of this stack. So when the list was cut short,
-    // GitHub is asked for the pull requests based on each of them, and
-    // the plan is made of the list with those added. Added before
-    // anything is planned: a pull request of the stack itself that the
-    // list left out has to be known as that segment's, or the plan would
-    // push around it and try to open it a second time.
-    let completed = if prs.report.truncated {
-        let (first_look, _) = planned_segments(snapshot, prs, head)?;
-        let mut report = prs.report.clone();
-        for seg in first_look.iter().filter(|seg| seg.create_at.is_none()) {
-            for pr in comments.open_prs_based_on(&seg.name)? {
-                if !report.prs.iter().any(|known| known.number == pr.number) {
-                    report.prs.push(pr);
-                }
-            }
-        }
-        Some(RepoPrState::new(report, &repo.owner))
-    } else {
-        None
-    };
-    // The rebuilt index prefers the newest PR on each branch. Pin any
-    // takeover to its recorded PR only after all results are in.
-    let chosen = crate::takeover::for_plans(
-        completed.as_ref().unwrap_or(prs), snapshot, Some(&repo.remote),
-    );
+    // Only a complete list can find both a PR based on trunk and every
+    // dependent that moving its branch could close.
+    if prs.report.truncated {
+        return Err(ForgeError::Plan(
+            "The list of open pull requests is incomplete. Refresh and try again.".into(),
+        ));
+    }
+    let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
     let prs = chosen.as_ref();
     let (planned, mut warnings) = planned_segments(snapshot, prs, head)?;
     let head_bookmark = planned
@@ -771,13 +736,6 @@ pub fn plan_submit(
     // created) — the stack the comment describes. Bottom-up.
     let mut live: Vec<(String, Option<PrSummary>)> = Vec::new();
     let mut effective_base = snapshot.trunk_bookmark.clone();
-    if prs.report.truncated {
-        warnings.push(
-            "GitHub answered only the 100 most recently updated open PRs; an existing \
-             PR past that may be missed and recreated"
-                .to_owned(),
-        );
-    }
     for seg in &planned {
         let name = seg.name.as_str();
         // The derived top segment has no bookmark yet — it reads as
@@ -1269,46 +1227,6 @@ pub fn plan_submit(
         !creates.is_empty(),
         &mut warnings,
     );
-    // Dissolving a stack to link it again takes knowing all of it. With
-    // the list cut short, a member can be missing even after the lookups
-    // above (the bottom one is based on trunk, and one past the published
-    // head is based on a branch this publish does not touch). The plan
-    // would then dissolve the stack over a pull request it believes it
-    // has to open, or link it again without one it never saw. Asked for
-    // outright (`--no-stack`), a dissolve takes the same knowledge for
-    // another reason: every member leaves the stack with it, and one the
-    // list does not show may be someone else's pull request, which the
-    // plan could not name.
-    if prs.report.truncated {
-        for action in &unstacks {
-            let SubmitAction::Unstack { stack, .. } = action else {
-                continue;
-            };
-            if !sees_whole_stack(&prs.report.prs, *stack) {
-                let seen: Vec<u64> = prs
-                    .report
-                    .prs
-                    .iter()
-                    .filter(|pr| pr.stack.as_ref().is_some_and(|s| s.number == *stack))
-                    .map(|pr| pr.number)
-                    .collect();
-                blockers.push(format!(
-                    "GitHub answered only the 100 most recently updated open pull requests, \
-                     and they are not all of GitHub stack {stack}: Jiji sees only {}. It does \
-                     not dissolve a stack it cannot see whole, because it could not {}. A \
-                     comment on the pull requests it does not see brings them into the list \
-                     \u{2014} then publish again",
-                    crate::land::number_list(seen.into_iter()),
-                    if options.stack == StackLink::Unlink {
-                        "say whose pull requests leave it"
-                    } else {
-                        "put it back together"
-                    }
-                ));
-            }
-        }
-    }
-
     let mut parked: Vec<SubmitAction> = Vec::new();
     let mut retargets: Vec<SubmitAction> = Vec::new();
     for (number, bookmark, base) in slid {
@@ -3221,7 +3139,7 @@ mod tests {
         let mut snap = stack_snapshot();
         snap.nodes[1].is_empty = true; // a2
         snap.nodes[2].is_empty = true; // a1 — auth's whole segment empty
-        let prs = pr_state(vec![], true);
+        let prs = pr_state(vec![], false);
         let plan = plan_submit(&snap, &prs, &forge_repo(), &by_bookmark("profile"), &NoComments, None, &SubmitOptions::default()).unwrap();
 
         // auth neither pushes nor gets a PR, but profile still bases on it.
@@ -3241,11 +3159,6 @@ mod tests {
             "auth"
         );
         assert!(plan.warnings.iter().any(|w| w.contains("empty")), "{:?}", plan.warnings);
-        assert!(
-            plan.warnings.iter().any(|w| w.contains("100 most recently")),
-            "truncation warned: {:?}",
-            plan.warnings
-        );
     }
 
     /// A merge that went cleanly is empty too, and Publish skips it by the
@@ -4131,16 +4044,6 @@ mod tests {
     impl StackCommentSource for ModelGitHub<'_> {
         fn stack_comment(&self, _number: u64) -> Result<Option<ExistingComment>, ForgeError> {
             Ok(None)
-        }
-
-        fn open_prs_based_on(&self, base: &str) -> Result<Vec<PrSummary>, ForgeError> {
-            self.log.borrow_mut().push(format!("list open on {base}"));
-            Ok(model_prs(self)
-                .report
-                .prs
-                .into_iter()
-                .filter(|pr| pr.base_branch == base)
-                .collect())
         }
     }
 
@@ -5382,147 +5285,37 @@ mod tests {
     }
 
     #[test]
-    fn a_list_cut_short_is_completed_for_the_branches_a_publish_moves() {
-        // GitHub's batched answer holds a hundred pull requests at most.
-        // Here it was cut short and lacks #7, which is based on the
-        // branch this publish moves.
+    fn a_partial_listing_never_plans_a_push_or_dissolves_a_stack() {
         let local = slid_snapshot();
         let github = slid_github(&local);
-        let cut_short = pr_state(
-            model_prs(&github)
-                .report
-                .prs
-                .into_iter()
-                .filter(|pr| pr.number != 7)
-                .collect(),
-            true,
-        );
-        let plan = plan_submit(
-            &local,
-            &cut_short,
-            &forge_repo(),
-            &by_bookmark("lower"),
-            &github,
-            None,
-            &SubmitOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(github.log.borrow().as_slice(), ["list open on lower"]);
-        assert!(
-            plan.blockers.iter().any(|b| b.contains("GitHub would close #7 as merged")),
-            "{:?}",
-            plan.blockers
-        );
-        // A complete list is not asked about again.
-        github.log.borrow_mut().clear();
-        plan_on(&local, &github, "lower", StackLink::Follow);
+        let mut partial = model_prs(&github).report;
+        partial.prs.retain(|pr| pr.number != 7);
+        partial.truncated = true;
+        let partial = RepoPrState::new(partial, "o");
+        for stack in [StackLink::Follow, StackLink::Unlink] {
+            let result = plan_submit(
+                &local,
+                &partial,
+                &forge_repo(),
+                &by_bookmark("lower"),
+                &github,
+                None,
+                &SubmitOptions { stack },
+            );
+            assert!(
+                matches!(result, Err(ForgeError::Plan(reason)) if reason.contains("incomplete"))
+            );
+        }
         assert!(github.log.borrow().is_empty());
 
-        // The lookups go by base, so they cannot find a pull request that
-        // is based on trunk. When that one is the bottom of a GitHub stack
-        // the list also left out, the plan sees the stack's upper half
-        // only, takes "lower" for unpublished, and would dissolve the
-        // stack to rebuild it around a pull request it cannot open. It
-        // stops there: nothing here needed a new shape.
-        let synced = snapshot(
-            vec![
-                node("r1", "r", NodeKind::WorkingCopy, &["q1"], &["upper"]),
-                node("q1", "q", NodeKind::Mutable, &["p1"], &["lower"]),
-                node("p1", "p", NodeKind::Mutable, &["m"], &[]),
-                node("m", "release", NodeKind::Immutable, &[], &["main"]),
-            ],
-            vec![
-                bookmark("main", "m", SyncState::Synced, true),
-                bookmark("lower", "q1", SyncState::Synced, false),
-                bookmark("upper", "r1", SyncState::Synced, false),
-            ],
-        );
-        let stacked = ModelGitHub::new(
-            &synced,
-            &[("main", "m"), ("lower", "q1"), ("upper", "r1")],
-            &[(1, "lower", "main"), (7, "upper", "lower")],
-        )
-        .stacked(&[1, 7]);
-        // With the whole list, an unchanged stack is left as it is.
-        let reshapes = |plan: &SubmitPlan| {
-            plan.actions.iter().any(|a| {
-                matches!(
-                    a,
-                    SubmitAction::Unstack { .. }
-                        | SubmitAction::LinkStack { .. }
-                        | SubmitAction::CreatePr { .. }
-                )
-            })
-        };
-        let plan = plan_on(&synced, &stacked, "upper", StackLink::Follow);
-        assert!(plan.blockers.is_empty() && !reshapes(&plan), "{:?}", plan.actions);
-        // Cut short, without either pull request.
-        let neither = pr_state(Vec::new(), true);
-        let plan = plan_submit(
-            &synced,
-            &neither,
-            &forge_repo(),
-            &by_bookmark("upper"),
-            &stacked,
-            None,
-            &SubmitOptions::default(),
-        )
-        .unwrap();
-        assert!(
-            plan.blockers.iter().any(|b| b.contains("are not all of GitHub stack 90")
-                && b.contains("Jiji sees only #7")
-                && b.contains("does not dissolve a stack it cannot see whole")),
-            "{:?} {:?}",
-            plan.blockers,
-            plan.actions
-        );
-        // Asked for outright, a dissolve needs the whole stack in view
-        // as well: every member leaves it, and one the list does not
-        // show may be someone else's, which the plan could not name.
-        let plan = plan_submit(
-            &synced,
-            &neither,
-            &forge_repo(),
-            &by_bookmark("upper"),
-            &stacked,
-            None,
-            &SubmitOptions { stack: StackLink::Unlink },
-        )
-        .unwrap();
-        assert!(
-            plan.blockers.iter().any(|b| b.contains("Jiji sees only #7")
-                && b.contains(
-                    "does not dissolve a stack it cannot see whole, because it could not say \
-                     whose pull requests leave it"
-                )),
-            "{:?}",
-            plan.blockers
-        );
-
-        // Published whole, #7 is one of the stack's own pull requests, and
-        // the list still lacks it. The plan has to know it all the same:
-        // park it for the push, and not open "upper" a second time.
-        let github = slid_github(&local);
-        let plan = plan_submit(
-            &local,
-            &cut_short,
-            &forge_repo(),
-            &by_bookmark("upper"),
-            &github,
-            None,
-            &SubmitOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            github.log.borrow().as_slice(),
-            ["list open on lower", "list open on upper"]
-        );
+        // Once all pages are in, the dependent is known. Publishing up
+        // through it parks it for the push and doesn't recreate it.
+        let plan = plan_on(&local, &github, "upper", StackLink::Follow);
         assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
-        assert!(
-            !plan.actions.iter().any(|a| matches!(a, SubmitAction::CreatePr { .. })),
-            "{:?}",
-            plan.actions
-        );
+        assert!(!plan
+            .actions
+            .iter()
+            .any(|a| matches!(a, SubmitAction::CreatePr { .. })));
         assert_eq!(
             retargets_and_pushes(&plan),
             ["retarget #7->main", "push lower", "push upper", "retarget #7->lower"]
@@ -5855,9 +5648,12 @@ mod tests {
         );
         assert_eq!(about_taking_over(&plan).len(), 1, "{:?}", plan.warnings);
 
-        let mut partial = with_another.clone();
-        partial.report.truncated = true;
-        let completed = plan_through(&snap, &partial, "their-fix", StackLink::Follow);
+        // The pinned PR may be on the last page, well behind other PRs on its head.
+        let mut many = with_another.report.clone();
+        many.prs
+            .splice(1..1, (100..200).map(|n| open_pr(n, "other", "main")));
+        let full = RepoPrState::new(many, "o");
+        let completed = plan_through(&snap, &full, "their-fix", StackLink::Follow);
         assert_eq!(completed.segments, plan.segments);
         assert_eq!(completed.actions, plan.actions);
 
