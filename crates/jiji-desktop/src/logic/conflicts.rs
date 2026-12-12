@@ -210,6 +210,7 @@ mod tests {
             node_id: node_id.map(str::to_owned),
             paths: vec![],
             more_paths: 0,
+            inherited: Default::default(),
             targets: vec![],
             workspace: None,
         }

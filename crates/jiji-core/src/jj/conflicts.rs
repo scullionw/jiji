@@ -5,6 +5,83 @@ use super::*;
 use jj_lib::backend::FileId;
 use jj_lib::files::{merge_hunks, MergeOptions, MergeResult};
 
+/// Conflicted paths listed per item, capped like `OperationItem` effects.
+const MAX_CONFLICT_PATHS: usize = 20;
+
+pub(super) fn inbox(
+    mutable_commits: &[Commit],
+    wc_commit_id: Option<&CommitId>,
+    change_ids: &HashMap<CommitId, String>,
+) -> Vec<ConflictItem> {
+    // The snapshot is child-first. Visit parents first and retain only the
+    // entries shown, without opening any more trees or reading file bytes.
+    let mut seen: HashMap<_, (MergedTreeValue, String)> = HashMap::new();
+    let mut items: Vec<_> = mutable_commits
+        .iter()
+        .rev()
+        .filter(|commit| commit.has_conflict())
+        .map(|commit| {
+            let short_id = change_ids.get(commit.id()).cloned();
+            let is_wc = Some(commit.id()) == wc_commit_id;
+            let summary = if is_wc {
+                "The working copy has unresolved file conflicts".to_owned()
+            } else {
+                let label = commit.description().lines().next().unwrap_or("").trim();
+                if label.is_empty() {
+                    format!(
+                        "Change {} has unresolved file conflicts",
+                        short_id.as_deref().unwrap_or("?")
+                    )
+                } else {
+                    format!("\u{201c}{label}\u{201d} has unresolved file conflicts")
+                }
+            };
+            // The tree's own unresolved entries (`jj resolve --list`), not
+            // the parent-relative diff: a child inherits its parent's
+            // conflict in files the child never touched.
+            let mut paths = Vec::new();
+            let mut more_paths = 0u32;
+            let mut inherited = std::collections::BTreeMap::new();
+            for (path, value) in blocking_iter(commit.tree().conflicts()) {
+                if paths.len() == MAX_CONFLICT_PATHS {
+                    more_paths += 1;
+                    continue;
+                }
+                let file = path.as_internal_file_string().to_owned();
+                if let (Ok(value), Some(id)) = (value, &short_id) {
+                    // Follow an uninterrupted single-parent chain with
+                    // identical terms. A merge can introduce a new conflict.
+                    let parent = match commit.parent_ids() {
+                        [p] => seen.get(&(p, path.clone())),
+                        _ => None,
+                    };
+                    let origin = if let Some((_, source)) = parent.filter(|(v, _)| *v == value) {
+                        inherited.insert(file.clone(), source.clone());
+                        source
+                    } else {
+                        id
+                    };
+                    seen.insert((commit.id(), path), (value, origin.clone()));
+                }
+                paths.push(file);
+            }
+            ConflictItem {
+                id: format!("file-{}", short_id.as_deref().unwrap_or("?")),
+                kind: ConflictKind::File,
+                summary,
+                node_id: short_id,
+                paths,
+                more_paths,
+                inherited,
+                targets: Vec::new(),
+                workspace: None,
+            }
+        })
+        .collect();
+    items.reverse();
+    items
+}
+
 type FileIds = Merge<Option<FileId>>;
 
 pub(super) struct Conflict<'a> {

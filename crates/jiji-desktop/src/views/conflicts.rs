@@ -254,6 +254,20 @@ impl ConflictsView {
                                 ),
                         )
                         .child(div().flex_1());
+                    if let Some(origin) = item.inherited.get(path) {
+                        let (origin, file) = (origin.clone(), path.clone());
+                        line = line.child(
+                            div().font_family(crate::theme::FONT_UI).child(btn(
+                                SharedString::from(format!("source-{}-{index}", item.id)),
+                                format!("Inherited from {origin}"),
+                            )
+                            .small()
+                            .tooltip("Open the earlier conflict. Resolving it there can fix dependent changes too.")
+                            .on_click(move |_, _, cx| app(cx).update(cx, |model, cx| {
+                                model.reveal_file(origin.clone(), Some(file.clone()), cx);
+                            }))),
+                        );
+                    }
                     let Some(change) = node.map(|node| node.id.clone()) else {
                         paths = paths.child(line);
                         continue;

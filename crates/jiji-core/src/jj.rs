@@ -3974,7 +3974,7 @@ fn build_snapshot(
         &change_ids,
     );
 
-    let mut conflicts = file_conflicts(&mutable_commits, &wc_commit_id, &change_ids);
+    let mut conflicts = conflicts::inbox(&mutable_commits, wc_commit_id.as_ref(), &change_ids);
     let bookmarks = build_bookmarks(repo_ref, &trunk, &mut conflicts, &mut change_ids)?;
     let operations = operations.build(repo)?;
 
@@ -3998,6 +3998,7 @@ fn build_snapshot(
             node_id: wc_commit_id.as_ref().and_then(|id| change_ids.get(id).cloned()),
             paths: Vec::new(),
             more_paths: 0,
+            inherited: Default::default(),
             targets: Vec::new(),
             workspace: Some(current_name.clone()),
         });
@@ -7260,59 +7261,6 @@ fn title_from_bookmark(name: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => spaced,
     }
-}
-
-/// Conflicted paths listed per item, capped like `OperationItem` effects.
-const MAX_CONFLICT_PATHS: usize = 20;
-
-fn file_conflicts(
-    mutable_commits: &[Commit],
-    wc_commit_id: &Option<CommitId>,
-    change_ids: &HashMap<CommitId, String>,
-) -> Vec<ConflictItem> {
-    mutable_commits
-        .iter()
-        .filter(|commit| commit.has_conflict())
-        .map(|commit| {
-            let short_id = change_ids.get(commit.id()).cloned();
-            let is_wc = Some(commit.id()) == wc_commit_id.as_ref();
-            let summary = if is_wc {
-                "The working copy has unresolved file conflicts".to_owned()
-            } else {
-                let label = commit.description().lines().next().unwrap_or("").trim();
-                if label.is_empty() {
-                    format!(
-                        "Change {} has unresolved file conflicts",
-                        short_id.as_deref().unwrap_or("?")
-                    )
-                } else {
-                    format!("\u{201c}{label}\u{201d} has unresolved file conflicts")
-                }
-            };
-            // The tree's own unresolved entries (`jj resolve --list`), not
-            // the parent-relative diff: a child inherits its parent's
-            // conflict in files the child never touched.
-            let mut paths = Vec::new();
-            let mut more_paths = 0u32;
-            for (path, _value) in blocking_iter(commit.tree().conflicts()) {
-                if paths.len() < MAX_CONFLICT_PATHS {
-                    paths.push(path.as_internal_file_string().to_owned());
-                } else {
-                    more_paths += 1;
-                }
-            }
-            ConflictItem {
-                id: format!("file-{}", short_id.as_deref().unwrap_or("?")),
-                kind: ConflictKind::File,
-                summary,
-                node_id: short_id,
-                paths,
-                more_paths,
-                targets: Vec::new(),
-                workspace: None,
-            }
-        })
-        .collect()
 }
 
 fn build_bookmarks(
@@ -12836,51 +12784,8 @@ mod tests {
     #[test]
     fn conflicted_changes_list_their_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = test_settings();
-        let (_workspace, repo) =
-            pollster::block_on(Workspace::init_simple(&settings, dir.path(), DEFAULT)).unwrap();
-        let store = repo.store().clone();
-        let root_commit_id = store.root_commit_id().clone();
-        let mut tx = repo.start_transaction();
-        let base = write_commit_with_tree(
-            &mut tx,
-            vec![root_commit_id],
-            "base: shared notes",
-            file_tree(&store, &[("notes.txt", "base\n")]),
-        );
-        tx.repo_mut()
-            .set_local_bookmark_target(RefName::new("main"), RefTarget::normal(base.id().clone()));
-        let _ours = write_commit_with_tree(
-            &mut tx,
-            vec![base.id().clone()],
-            "feat: ours",
-            file_tree(&store, &[("notes.txt", "ours\n")]),
-        );
-        let theirs = write_commit_with_tree(
-            &mut tx,
-            vec![base.id().clone()],
-            "feat: theirs",
-            file_tree(&store, &[("notes.txt", "theirs\n")]),
-        );
-        write_commit_with_tree(
-            &mut tx,
-            vec![theirs.id().clone()],
-            "docs: readme only",
-            file_tree(&store, &[("notes.txt", "theirs\n"), ("README.md", "hi\n")]),
-        );
-        pollster::block_on(tx.commit("set up conflicting siblings")).unwrap();
-
         let backend = test_backend();
-        let before = backend.open(dir.path()).unwrap();
-        assert!(before.conflicts.is_empty());
-        let ours_id = node_by_description(&before, "feat: ours").id.clone();
-        let theirs_id = node_by_description(&before, "feat: theirs").id.clone();
-        let child_id = node_by_description(&before, "docs: readme only").id.clone();
-
-        // Both sides rewrote notes.txt, so rebasing one onto the other
-        // records the conflict first-class instead of blocking.
-        backend.rebase_change(dir.path(), &theirs_id, &ours_id).unwrap();
-
+        let (ours_id, theirs_id, child_id) = build_conflicted_repo(dir.path(), &backend);
         let after = backend.open(dir.path()).unwrap();
         let by_node = |id: &str| {
             after
@@ -12900,6 +12805,8 @@ mod tests {
         // so the diff appends the file as a conflict-section entry.
         let child_item = by_node(&child_id);
         assert_eq!(child_item.paths, vec!["notes.txt"]);
+        assert!(theirs_item.inherited.is_empty());
+        assert_eq!(child_item.inherited["notes.txt"], theirs_id);
         let child_diff = backend.change_diff(dir.path(), &child_id).unwrap();
         let appended = child_diff.files.iter().find(|f| f.path == "notes.txt").unwrap();
         assert!(appended.has_conflict);
@@ -19149,6 +19056,7 @@ mod tests {
         pollster::block_on(tx.commit("set up conflicting siblings")).unwrap();
 
         let before = backend.open(root).unwrap();
+        assert!(before.conflicts.is_empty());
         let ours_id = node_by_description(&before, "feat: ours").id.clone();
         let theirs_id = node_by_description(&before, "feat: theirs").id.clone();
         let child_id = node_by_description(&before, "docs: readme only").id.clone();
@@ -19163,7 +19071,8 @@ mod tests {
         let root = dir.path();
         let backend = test_backend();
         let text = |side: &str| format!("{side}\r\n{}end {side}", "common\r\n".repeat(10));
-        let (_, id, _) = conflicting_notes(root, &backend, &text("base"), &text("a"), &text("b"));
+        let (_, id, child) =
+            conflicting_notes(root, &backend, &text("base"), &text("a"), &text("b"));
         backend.edit_change(root, &id).unwrap();
         let revision = || {
             let diff = backend.change_diff(root, &id).unwrap();
@@ -19181,6 +19090,15 @@ mod tests {
             backend.resolve_regions(root, &id, "notes.txt", key, choices)
         };
         let before = revision();
+        // A partial resolution in a child changes its conflict even when
+        // both commits still have a conflict at that path.
+        backend
+            .resolve_regions(root, &child, "notes.txt", &before, &[Some(Both), None])
+            .unwrap();
+        let partial = backend.open(root).unwrap();
+        assert_eq!(partial.conflicts.len(), 2);
+        assert!(partial.conflicts.iter().all(|c| c.inherited.is_empty()));
+        backend.undo(root).unwrap();
         let original = read();
         let operations = || backend.open(root).unwrap().operations.len();
         let count = operations();

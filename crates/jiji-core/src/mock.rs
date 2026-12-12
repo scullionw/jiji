@@ -3166,6 +3166,7 @@ fn mock_conflicts() -> Vec<ConflictItem> {
         node_id: Some(node.into()),
         paths: paths.iter().map(|p| p.to_string()).collect(),
         more_paths: 0,
+        inherited: Default::default(),
         targets: Vec::new(),
         workspace: None,
     };
@@ -3190,6 +3191,7 @@ fn mock_conflicts() -> Vec<ConflictItem> {
             node_id: Some("qvlxnsry".into()),
             paths: Vec::new(),
             more_paths: 0,
+            inherited: Default::default(),
             targets: Vec::new(),
             workspace: Some("review".into()),
         },

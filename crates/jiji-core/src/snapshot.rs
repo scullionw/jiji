@@ -385,6 +385,9 @@ pub struct ConflictItem {
     pub paths: Vec<String>,
     /// Count of conflicted paths dropped past the per-item cap.
     pub more_paths: u32,
+    /// Path to the earliest known change carrying this exact conflict.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inherited: std::collections::BTreeMap<String, String>,
     /// Change ids a conflicted bookmark resolved to (bookmark conflicts
     /// only): the candidates the user can repoint it at.
     pub targets: Vec<String>,
@@ -405,6 +408,7 @@ impl ConflictItem {
             node_id: None,
             paths: Vec::new(),
             more_paths: 0,
+            inherited: Default::default(),
             targets,
             workspace: None,
         }
