@@ -230,7 +230,17 @@ impl Host {
     }
 
     pub fn autoland_dismiss(&self, record: &AutoLandRecord) -> HostResult<Vec<AutoLandStatus>> {
-        let _lock = self.autoland_lock(&record.repo_path)?;
+        // A finished card only needs the store's exact-record check. An
+        // interrupted one could still be running in the CLI between polls.
+        let _watch = if record.state.phase.is_terminal() {
+            None
+        } else {
+            let lock = self.autoland_lock(&record.repo_path)?;
+            Some(AutoLandConfig::for_watch(
+                &lock,
+                &record.state.head_bookmark,
+            )?)
+        };
         let records = record.dismiss(&self.autoland_path()).map_err(store_error)?;
         Ok(self.autoland.statuses(records))
     }

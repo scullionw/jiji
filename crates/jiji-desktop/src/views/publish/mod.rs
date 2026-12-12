@@ -2882,6 +2882,7 @@ mod tests {
                 .any(|job| !job.live && job.record.state.phase == AutoLandPhase::Stopped)
         });
         let stopped = jobs(&bench, cx);
+        let _writer = lock().unwrap();
         bench
             .model
             .update(cx, |model, cx| model.dismiss_autoland(&stopped[0], cx));
@@ -2924,6 +2925,21 @@ mod tests {
         let interrupted = jobs(&bench, cx);
         assert_eq!(interrupted.len(), 1);
         assert!(crate::logic::autoland::saved_watch(&interrupted[0]));
+
+        // The CLI can still own this card even when it has yielded the writer.
+        {
+            let writer = jiji_forge::MutationLock::in_dir(&bench.dir.join("data")).unwrap();
+            let _watch =
+                jiji_forge::AutoLandConfig::for_watch(&writer, &state.head_bookmark).unwrap();
+            drop(writer);
+            bench.model.read_with(cx, |m, _| {
+                assert!(m.host.autoland_dismiss(&interrupted[0].record).is_err());
+            });
+            assert_eq!(
+                jiji_forge::read_autoland_records(&records).unwrap().len(),
+                1
+            );
+        }
 
         // The CLI stops with new rules while the old card is still on screen.
         state.options.bypass = false;
