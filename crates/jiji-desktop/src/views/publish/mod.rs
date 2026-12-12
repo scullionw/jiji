@@ -1897,6 +1897,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_cli_writer_blocks_desktop_landing_before_any_remote_action(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-busy", &fixture, true, cx);
+        let _cli = jiji_forge::MutationLock::in_dir(&bench.dir.join("data")).unwrap();
+        bench.publish.read_with(cx, |view, cx| {
+            let plan = view.land.expect_plan();
+            let model = view.app.read(cx);
+            let path = model.repo_path().unwrap();
+            let err = model
+                .host
+                .land_stack(&path, &plan.head_bookmark, plan)
+                .unwrap_err();
+            assert!(err.message.contains("Another Jiji workflow"));
+            assert!(model.host.rerun_failed_ci(&path, 41).is_err());
+        });
+        assert!(fixture.take_asked().is_empty());
+    }
+
+    #[gpui::test]
     fn landing_merges_on_github_then_tidies_the_stack_here(cx: &mut TestAppContext) {
         let fixture = Fixture::mock_stack();
         let bench = bench("publish-land", &fixture, true, cx);

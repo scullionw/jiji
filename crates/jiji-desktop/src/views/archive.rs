@@ -82,6 +82,7 @@ impl Panel {
         let job = app
             .read(cx)
             .bg(cx, move |host| -> crate::host::HostResult<_> {
+                let _lock = apply.then(|| host.workflow_lock(&repo)).transpose()?;
                 let path = Path::new(&repo);
                 let entries = match &action {
                     None => host.backend().hidden(path)?,
@@ -296,6 +297,7 @@ fn unhide_restores_the_group_without_switching_the_working_copy(cx: &mut gpui::T
     let tip = save("draft", cx);
     backend.create_bookmark(root, "topic", &tip).unwrap();
     save("draft", cx);
+    model.read_with(cx, |m, _| m.host.open_repo(&repo).unwrap());
     let window = cx.add_window(crate::shell::Shell::new);
     let open = |kind, cx: &mut gpui::TestAppContext| {
         model.update(cx, |m, cx| m.send_intent(UiIntent::Show(kind), cx));

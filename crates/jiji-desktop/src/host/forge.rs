@@ -488,6 +488,7 @@ impl Host {
         head: &SubmitHead,
         plan: &Preview<SubmitPlan>,
     ) -> HostResult<SubmitOutcome> {
+        let _lock = self.workflow_lock(repo_path)?;
         let snapshot = plan.refresh(self, repo_path, "publish")?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let template = self.pr_template(repo_path);
@@ -515,6 +516,7 @@ impl Host {
         expected: &ForgeRepo,
         plan: &ReadinessPlan,
     ) -> HostResult<()> {
+        let _lock = self.workflow_lock(path)?;
         let (repo, client) = self.forge_client(path)?;
         if repo != *expected {
             return Err(plan_stale("The GitHub repository", "change review status"));
@@ -591,6 +593,7 @@ impl Host {
         repo_path: &str,
         plan: &Preview<TakeOverPlan>,
     ) -> HostResult<TakeOverOutcome> {
+        let _lock = self.workflow_lock(repo_path)?;
         let verb = if plan.giving_back {
             "give it back"
         } else {
@@ -613,6 +616,7 @@ impl Host {
     /// re-fetched first so the re-run targets the head GitHub currently
     /// has.
     pub fn rerun_failed_ci(&self, repo_path: &str, number: u64) -> HostResult<CiRerunReport> {
+        let _lock = self.workflow_lock(repo_path)?;
         let (repo, client) = self.forge_client(repo_path)?;
         let pr = client.pr(&repo, number)?;
         client
@@ -666,6 +670,7 @@ impl Host {
         head_bookmark: &str,
         plan: &Preview<LandPlan>,
     ) -> HostResult<LandOutcome> {
+        let _lock = self.workflow_lock(repo_path)?;
         let snapshot = plan.refresh(self, repo_path, "land")?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let forge = client.land(&repo);
@@ -733,6 +738,7 @@ impl Host {
         repo_path: &str,
         preview: &Preview<ShipPlan>,
     ) -> HostResult<ShipOutcome> {
+        let _lock = self.workflow_lock(repo_path)?;
         let snapshot = preview.refresh(self, repo_path, "ship")?;
         let repo = &preview.repo;
         let side = self.ship_side(repo.as_ref())?;

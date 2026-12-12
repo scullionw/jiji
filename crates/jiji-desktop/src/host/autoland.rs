@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use jiji_forge::{
     read_autoland_records, run_autoland, AutoLandConfig, AutoLandPhase, AutoLandRecord,
-    AutoLandState, AutoLandStatus, LandPlan, MutationLock, StopSignal,
+    AutoLandState, AutoLandStatus, LandPlan, StopSignal,
 };
 
 use super::forge::{OpenPrs, Preview};
@@ -115,25 +115,13 @@ fn store_error(err: std::io::Error) -> CommandError {
 }
 
 impl Host {
-    fn autoland_lock(&self, path: &str) -> HostResult<MutationLock> {
-        self.require_open(path)?;
-        // The demo backend never writes into a real workspace.
-        Ok(
-            if self.snapshot_for(path).is_some_and(|s| s.backend == "mock") {
-                MutationLock::in_dir(&self.data_dir)?
-            } else {
-                MutationLock::acquire(std::path::Path::new(path))?
-            },
-        )
-    }
-
     pub fn autoland_start(self: &Arc<Self>, repo_path: &str, request: Watch) -> HostResult<()> {
         let head = match &request {
             Watch::Queue(plan) => &plan.head_bookmark,
             Watch::Resume(record) => &record.state.head_bookmark,
         };
         let job = self.autoland.reserve(repo_path, head)?;
-        let lock = self.autoland_lock(repo_path)?;
+        let lock = self.workflow_lock(repo_path)?;
         let record_path = self.autoland_path();
         let mut initial = match request {
             Watch::Queue(preview) => preview.queued(self, repo_path)?,
@@ -235,7 +223,7 @@ impl Host {
         let _watch = if record.state.phase.is_terminal() {
             None
         } else {
-            let lock = self.autoland_lock(&record.repo_path)?;
+            let lock = self.workflow_lock(&record.repo_path)?;
             Some(AutoLandConfig::for_watch(
                 &lock,
                 &record.state.head_bookmark,

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use jiji_core::snapshot::{MutationOutcome, SnapshotView};
 use jiji_core::{BackendError, JjBackend, MockBackend, RepoBackend, RepoSnapshot, RepoWatcher};
-use jiji_forge::AutoLandStatus;
+use jiji_forge::{AutoLandStatus, MutationLock};
 
 use self::autoland::AutoLandHost;
 use self::forge::{Forge, ForgeState};
@@ -374,15 +374,9 @@ impl Host {
     /// Refuse repo-scoped work on a repo that is not open: a command
     /// arriving for a closed tab is a routing bug, and refusing keeps it
     /// visible.
-    pub(crate) fn require_open(&self, path: &str) -> HostResult<()> {
-        if self.sessions().contains_key(path) {
-            Ok(())
-        } else {
-            Err(CommandError::new(
-                "no_repo_open",
-                "This repository is not open",
-            ))
-        }
+    pub(crate) fn require_open(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
+        self.snapshot_for(path)
+            .ok_or_else(|| CommandError::new("no_repo_open", "This repository is not open"))
     }
 
     /// The first of `candidates` existing as a text file in the trunk
@@ -398,6 +392,17 @@ impl Host {
                 log::warn!("could not probe trunk for a PR template: {err}");
                 None
             })
+    }
+
+    /// Serialize manual stack writes with CLI commands and watch rounds,
+    /// including writes from another workspace of this repository.
+    pub(crate) fn workflow_lock(&self, path: &str) -> HostResult<MutationLock> {
+        let snapshot = self.require_open(path)?;
+        Ok(if snapshot.backend == "mock" {
+            MutationLock::in_dir(&self.data_dir)?
+        } else {
+            MutationLock::acquire(Path::new(path))?
+        })
     }
 
     /// The shape every write shares: run the backend mutation against its
