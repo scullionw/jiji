@@ -137,15 +137,12 @@ fn ref_effects<'a>(
     moved: &str,
     diff: impl Iterator<Item = (String, (&'a RefTarget, &'a RefTarget))>,
 ) {
-    let keys = |target: &RefTarget| {
-        target
-            .present_adds()
-            .map(|id| change_key(store, id))
-            .collect::<BTreeSet<_>>()
-    };
+    let key = |target: &RefTarget| target.as_normal().map(|id| change_key(store, id));
     let mut deleted = Vec::new();
     for (name, (before, after)) in diff {
-        let verb = if before.is_absent() {
+        let verb = if !after.is_resolved() {
+            "conflicted"
+        } else if before.is_absent() {
             "created"
         } else if after.is_absent() {
             deleted.push(OpEffect {
@@ -153,11 +150,9 @@ fn ref_effects<'a>(
                 label: format!("{name} deleted"),
             });
             continue;
-        } else if before.present_adds().eq(after.present_adds()) {
-            continue;
-        } else if after.present_adds().nth(1).is_some() {
-            "conflicted"
-        } else if keys(before) != keys(after) {
+        } else if !before.is_resolved() {
+            "resolved"
+        } else if key(before) != key(after) {
             moved
         } else {
             continue; // Same change rewritten in place.

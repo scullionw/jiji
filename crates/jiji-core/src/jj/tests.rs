@@ -888,9 +888,23 @@ fn operations_carry_user_and_effects() {
         .block_on()
         .set_description("second change, described")
         .write();
-    pollster::block_on(rewritten).unwrap();
+    let rewritten = pollster::block_on(rewritten).unwrap();
     pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
-    pollster::block_on(tx.commit("describe the change")).unwrap();
+    let repo = pollster::block_on(tx.commit("describe the change")).unwrap();
+
+    // Modify/delete has one present target, even on both sides of the operation.
+    let mut tx = repo.start_transaction();
+    tx.repo_mut().set_local_bookmark_target(
+        RefName::new("main"),
+        RefTarget::from_legacy_form([first.id().clone()], [rewritten.id().clone()]),
+    );
+    let repo = tx.commit("modify or delete").block_on().unwrap();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut().set_local_bookmark_target(
+        RefName::new("main"),
+        RefTarget::normal(rewritten.id().clone()),
+    );
+    tx.commit("keep the change").block_on().unwrap();
 
     let snapshot = backend.open(dir.path()).unwrap();
     assert_eq!(
@@ -924,6 +938,8 @@ fn operations_carry_user_and_effects() {
     // copy still point at the same change.
     let describe = find("describe the change");
     assert!(describe.effects.is_empty(), "got {:?}", describe.effects);
+    assert_eq!(find("modify or delete").effects[0].label, "main conflicted");
+    assert_eq!(find("keep the change").effects[0].label, "main resolved");
 }
 
 #[test]
