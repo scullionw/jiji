@@ -648,6 +648,7 @@ impl WorkbenchView {
                 .aria_label("Change graph")
                 .a11y(|node| node.set_multiselectable())
                 .key_context("GraphPane")
+                .on_key_down(cx.listener(Self::graph_key))
                 .track_focus(&self.graph_focus)
                 .relative()
                 .flex_1()
@@ -663,6 +664,44 @@ impl WorkbenchView {
                 )
                 .child(scrollbar("graph-scrollbar", &self.scroll)),
         )
+    }
+
+    fn graph_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = self.app.read(cx);
+        if event.is_held
+            || event.keystroke.modifiers.modified()
+            || !self.graph_focus.is_focused(window)
+            || self.header.tray != super::header::Tray::None
+            || app.palette_open
+            || app.menu.is_some()
+            || app.ui().selected_range.is_some()
+        {
+            return;
+        }
+        let Some(node) = app
+            .ui()
+            .selected_node
+            .as_deref()
+            .and_then(|id| super::find_node(&self.snapshot, id))
+        else {
+            return;
+        };
+        let action = crate::logic::menu::change_actions(&self.snapshot, node)
+            .into_iter()
+            .find(|item| {
+                item.shortcut
+                    .is_some_and(|key| key.eq_ignore_ascii_case(&event.keystroke.key))
+            })
+            .and_then(|item| item.action);
+        if let Some(action) = action {
+            self.app.update(cx, |app, cx| app.run_action(action, cx));
+            cx.stop_propagation();
+        }
     }
 
     // ── The lens picker ──

@@ -85,15 +85,16 @@ impl PaletteItem {
         icon: IconName,
         action: PaletteAction,
     ) -> Self {
+        let id = id.into();
         Self {
-            id: id.into(),
+            shortcut: super::menu::change_shortcut(&id).map(str::to_owned),
+            id,
             group,
             title: title.into(),
             hint: None,
             keywords: "",
             icon: Some(icon),
             glyph: None,
-            shortcut: None,
             danger: false,
             secondary: false,
             action,

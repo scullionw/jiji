@@ -20,7 +20,9 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
 
 - **Read history.** A dense graph of your stacks on trunk, lenses for
   your work, your team's bookmarks, or any revset, and a keyboard-driven
-  command palette.
+  command palette. With the graph focused, press `D` to describe, `N` for a new
+  child, `E` to edit, `M` to merge, `B` to bookmark, `R` to rebase, `X` to split,
+  `S` to squash, `A` to abandon or `V` for evolution.
 - **Review diffs.** Unified or split, with syntax highlighting, expandable
   context, soft wrap, a read-only view that ignores whitespace, a file
   tree, combined diffs across a stack, a change's evolution

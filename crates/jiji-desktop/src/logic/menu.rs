@@ -113,13 +113,30 @@ pub struct MenuItem {
 
 pub type MenuSection = Vec<MenuItem>;
 
+/// Bare keys in the focused graph. The menu and palette show the same bindings.
+pub fn change_shortcut(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "change.describe" => "D",
+        "change.new" => "N",
+        "change.merge" => "M",
+        "change.edit" => "E",
+        "change.bookmark" => "B",
+        "change.rebase" => "R",
+        "change.split" => "X",
+        "change.squash" => "S",
+        "change.abandon" => "A",
+        "change.evolog" => "V",
+        _ => return None,
+    })
+}
+
 impl MenuItem {
     fn new(id: &'static str, label: impl Into<String>, icon: IconName, action: MenuAction) -> Self {
         Self {
             id,
             label: label.into(),
             icon: Some(icon),
-            shortcut: None,
+            shortcut: change_shortcut(id),
             danger: false,
             disabled: false,
             strong: false,
@@ -459,15 +476,7 @@ fn editable_menu(
     spelling
 }
 
-#[allow(clippy::too_many_arguments)]
-fn change_menu(
-    snapshot: &RepoSnapshot,
-    node: &GraphNode,
-    compare_trunk: bool,
-    compare_base: bool,
-    land_bookmark: Option<&str>,
-    shippable: bool,
-) -> Vec<MenuSection> {
+pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection {
     let avail = action_availability(snapshot, node);
     let id = || node.id.clone();
     let intent = |intent: UiIntent| MenuAction::Intent(intent);
@@ -583,6 +592,26 @@ fn change_menu(
         );
     }
 
+    change.push(MenuItem::new(
+        "change.evolog",
+        "Show Evolution",
+        IconName::Operations,
+        intent(UiIntent::Evolog),
+    ));
+    change
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_menu(
+    snapshot: &RepoSnapshot,
+    node: &GraphNode,
+    compare_trunk: bool,
+    compare_base: bool,
+    land_bookmark: Option<&str>,
+    shippable: bool,
+) -> Vec<MenuSection> {
+    let change = change_actions(snapshot, node);
+    let intent = MenuAction::Intent;
     let compare = |mode: Option<CompareMode>| intent(UiIntent::Compare(mode));
     let mut compare_children = vec![MenuItem::plain(
         "change.compare.parent",
@@ -636,7 +665,9 @@ fn change_menu(
             "change.ship",
             "Ship to Trunk…",
             IconName::Publish,
-            intent(UiIntent::Ship { head: id() }),
+            intent(UiIntent::Ship {
+                head: node.id.clone(),
+            }),
         ));
     }
 
@@ -1627,6 +1658,7 @@ mod tests {
                     "change.squash",
                     "change.absorb",
                     "change.abandon",
+                    "change.evolog",
                 ],
                 vec!["change.compare"],
                 vec![
@@ -1684,7 +1716,8 @@ mod tests {
                 "change.workspace",
                 "change.duplicate",
                 "change.revert",
-                "change.bookmark"
+                "change.bookmark",
+                "change.evolog",
             ]
         );
     }

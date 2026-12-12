@@ -2164,17 +2164,23 @@ mod tests {
         let (dir, model, window) = mock_workbench("keyboard-typing", cx);
         let keys = window.into();
         let view = workbench(window, cx);
+        let graph = view.read_with(cx, |view, _| view.graph_focus.clone());
         window
-            .update(cx, |_, window, cx| {
-                view.update(cx, |view, cx| view.open_editor(window, cx))
-            })
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
             .unwrap();
+        crate::testing::press(keys, "a", cx);
+        use super::header::{Confirm, Tray};
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.header.tray, Tray::Confirm(Confirm::Abandon))
+        });
+        assert!(model.read_with(cx, |m, _| m.ui().last_mutation.is_none()));
+        crate::testing::press(keys, "escape d", cx);
         let selected = |cx: &mut TestAppContext| {
             model.read_with(cx, |model, _| model.ui().selected_node.clone())
         };
         let before = selected(cx);
         // The workbench's bare keys, Space and the arrows are text here.
-        crate::testing::press(keys, "j k g w space left right", cx);
+        crate::testing::press(keys, "j k g w a n x space left right", cx);
         cx.simulate_input(keys, "@");
         let (text, mode, editing) = view.read_with(cx, |view, cx| {
             (
@@ -2183,7 +2189,7 @@ mod tests {
                 view.header.tray.clone(),
             )
         });
-        assert_eq!(text, "jkgw @");
+        assert_eq!(text, "jkgwanx @");
         assert_eq!(mode, crate::app::WorkbenchMode::Graph);
         assert_eq!(editing, super::header::Tray::Edit);
         assert_eq!(selected(cx), before);
