@@ -131,11 +131,10 @@ impl JjBackend {
                     "this archive is visible again; unhide it before hiding a new version",
                 ));
             }
-            let affected = git.affected(&entry.git_roots)?;
+            let affected = git.checked_affected(&entry.git_roots, &HashMap::new(), false)?;
             if affected.iter().any(|id| visible.contains(id)) {
                 return Err(failed("an archived version or descendant is visible in jj again; resolve it before hiding"));
             }
-            git.check_refs(&affected, &HashMap::new(), false)?;
             if !dry_run {
                 // Preserve any newer obsolete descendants too, before deleting refs.
                 let pack = git.protect(&affected)?;
@@ -240,7 +239,6 @@ impl JjBackend {
             }
         }
         let roots: Vec<_> = roots.into_iter().collect();
-        let affected = git.affected(&roots)?;
         // Snapshotting can move jj bookmarks before their Git refs have been
         // exported. Permit those exact old Git targets, too: finish_mutation
         // will delete/rebase them using jj's recorded export state.
@@ -258,11 +256,8 @@ impl JjBackend {
                 }
             }
         }
-        git.check_refs(
-            &affected,
-            &moving_refs,
-            is_colocated(&workspace, repo.store()),
-        )?;
+        let affected =
+            git.checked_affected(&roots, &moving_refs, is_colocated(&workspace, repo.store()))?;
         let mut entry = HiddenEntry {
             id: head.change_id().reverse_hex(),
             changes: commits
@@ -305,14 +300,13 @@ impl JjBackend {
         .map_err(mutation_err)?;
         let new_repo = finish_mutation(&mut workspace, &repo, tx, "hide changes with jiji".into())?;
         // Failed exports or concurrent writers must never become false success.
-        let remaining = git.affected(&entry.git_roots)?;
+        let remaining = git.checked_affected(&entry.git_roots, &HashMap::new(), false)?;
         let visible = visible_ids(new_repo.as_ref())?;
         if remaining.iter().any(|id| visible.contains(id)) {
             return Err(failed(
                 "some hidden work is still visible in jj; the recovery archive has been kept",
             ));
         }
-        git.check_refs(&remaining, &HashMap::new(), false)?;
         if !remaining.is_subset(&affected) {
             entry.pack = Some(git.protect(&remaining)?);
             *archive.entries.last_mut().unwrap() = entry.clone();
@@ -422,7 +416,7 @@ impl JjBackend {
         // too, so they reappear in Git's --all view.
         let git = HiddenGit::new(&workspace, &repo)?;
         git.restore_keep_refs(&entry.changes)?;
-        let restored_refs: HashMap<_, _> = git.refs()?.into_iter().collect();
+        let restored_refs: HashMap<_, _> = git.refs(&[])?.into_iter().collect();
         for bookmark in &entry.bookmarks {
             if restored_refs.get(&format!("refs/heads/{}", bookmark.name))
                 != Some(&bookmark.commit_id)
@@ -623,8 +617,46 @@ impl HiddenGit {
 
     /// Git's graph includes obsolete descendants that jj's visible revsets
     /// omit. Walk parent-first so a ref to *any* descendant is recognized.
-    fn affected(&self, roots: &[String]) -> Result<HashSet<String>, BackendError> {
-        let graph = self.run(&["rev-list", "--all", "--reflog", "--topo-order", "--parents"])?;
+    fn checked_affected(
+        &self,
+        roots: &[String],
+        moving: &HashMap<String, String>,
+        move_head: bool,
+    ) -> Result<HashSet<String>, BackendError> {
+        // --all can miss a peer's private refs. Seed the walk with the
+        // same tips we check, even when reflogs are off.
+        let here = self.repo.git_dir().canonicalize().map_err(mutation_err)?;
+        let mut heads = Vec::new();
+        let mut refs = self.refs(&[])?;
+        let mut tips = Vec::new();
+        for tree in self.repo.worktrees_including_main().map_err(mutation_err)? {
+            let repo = tree.map_err(mutation_err)?;
+            let current = repo.git_dir().canonicalize().map_err(mutation_err)? == here;
+            if let Some(id) = repo
+                .head()
+                .map_err(mutation_err)?
+                .try_into_peeled_id()
+                .map_err(mutation_err)?
+            {
+                let id = id.to_string();
+                tips.push(id.clone());
+                if !current || !move_head {
+                    heads.push((id, repo.workdir().unwrap_or(repo.git_dir()).to_owned()));
+                }
+            }
+            if !current {
+                let git = Self {
+                    options: self.options.clone(),
+                    repo,
+                };
+                let private = git.refs(&["refs/worktree", "refs/bisect", "refs/rewritten"])?;
+                tips.extend(private.iter().map(|(_, id)| id.clone()));
+                refs.extend(private);
+            }
+        }
+        let mut args = vec!["rev-list", "--all", "--reflog", "--topo-order", "--parents"];
+        args.extend(tips.iter().map(String::as_str));
+        let graph = self.run(&args)?;
         let mut affected: HashSet<_> = roots.iter().cloned().collect();
         for line in graph.lines().rev() {
             let mut parts = line.split_whitespace();
@@ -634,14 +666,34 @@ impl HiddenGit {
                 }
             }
         }
+        for (id, path) in heads {
+            if affected.contains(&id) {
+                return Err(failed(format!(
+                    "Git HEAD at {} exposes this work. Move that checkout before hiding.",
+                    path.display()
+                )));
+            }
+        }
+        for (name, id) in refs {
+            if affected.contains(&id)
+                && !name.starts_with("refs/jj/keep/")
+                && moving.get(&name) != Some(&id)
+            {
+                return Err(failed(format!(
+                    "Git ref {name} exposes this work; remove or move that ref before hiding"
+                )));
+            }
+        }
         Ok(affected)
     }
 
-    fn refs(&self) -> Result<Vec<(String, String)>, BackendError> {
-        let refs = self.run(&[
+    fn refs(&self, patterns: &[&str]) -> Result<Vec<(String, String)>, BackendError> {
+        let mut args = vec![
             "for-each-ref",
             "--format=%(refname) %(objectname) %(objecttype)",
-        ])?;
+        ];
+        args.extend(patterns);
+        let refs = self.run(&args)?;
         let mut result = Vec::new();
         for line in refs.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
@@ -659,46 +711,6 @@ impl HiddenGit {
             }
         }
         Ok(result)
-    }
-
-    fn check_refs(
-        &self,
-        affected: &HashSet<String>,
-        moving: &HashMap<String, String>,
-        move_head: bool,
-    ) -> Result<(), BackendError> {
-        // Each checkout has its own HEAD and private refs, even when
-        // detached or absent from jj. Only this workspace will move.
-        let here = self.repo.git_dir().canonicalize().map_err(mutation_err)?;
-        for tree in self.repo.worktrees_including_main().map_err(mutation_err)? {
-            let repo = tree.map_err(mutation_err)?;
-            let head = repo.head().map_err(mutation_err)?;
-            if head
-                .id()
-                .is_some_and(|id| affected.contains(&id.to_string()))
-                && !(move_head && repo.git_dir().canonicalize().map_err(mutation_err)? == here)
-            {
-                let path = repo.workdir().unwrap_or(repo.git_dir()).display();
-                return Err(failed(format!(
-                    "Git HEAD at {path} exposes this work. Move that checkout before hiding."
-                )));
-            }
-            let git = Self {
-                options: self.options.clone(),
-                repo,
-            };
-            for (name, id) in git.refs()? {
-                if affected.contains(&id)
-                    && !name.starts_with("refs/jj/keep/")
-                    && moving.get(&name) != Some(&id)
-                {
-                    return Err(failed(format!(
-                        "Git ref {name} exposes this work; remove or move that ref before hiding"
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Stream the complete closure to a protected pack, without creating refs.
@@ -746,8 +758,8 @@ impl HiddenGit {
 
     fn remove_keep_refs(&self, affected: &HashSet<String>) -> Result<(), BackendError> {
         let mut commands = String::from("start\n");
-        for (name, id) in self.refs()? {
-            if name.starts_with("refs/jj/keep/") && affected.contains(&id) {
+        for (name, id) in self.refs(&["refs/jj/keep/"])? {
+            if affected.contains(&id) {
                 commands.push_str(&format!("delete {name} {id}\n"));
             }
         }

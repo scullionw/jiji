@@ -326,10 +326,28 @@ fn linked_git_heads_and_private_refs_are_checked_before_hiding() {
     let id = t.change("idea", "proposal");
     let (_, repo) = t.backend.load_repo_at_head(t.path()).unwrap();
     let oid = resolve_change_commit(&repo, &id).unwrap().id().hex();
+    // Neither Git-only descendant is in jj, on a branch, or in a reflog.
+    t.git(&["config", "core.logAllRefUpdates", "false"]);
+    let child = |msg| {
+        t.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit-tree",
+            &format!("{oid}^{{tree}}"),
+            "-p",
+            &oid,
+            "-m",
+            msg,
+        ])
+        .trim()
+        .to_owned()
+    };
     let dir = tempfile::tempdir().unwrap();
     let peer = dir.path().join("git peer");
     let path = peer.to_str().unwrap();
-    t.git(&["worktree", "add", "--detach", path, &oid]);
+    t.git(&["worktree", "add", "--detach", path, &child("head")]);
     let refuses = |why: &str| {
         let err = t.backend.hide(t.path(), &id, false, false).unwrap_err();
         assert!(err.to_string().contains(why), "{err}");
@@ -338,9 +356,10 @@ fn linked_git_heads_and_private_refs_are_checked_before_hiding() {
     };
     refuses("Git HEAD");
     t.git(&["-C", path, "checkout", "--detach", "main"]);
-    t.git(&["-C", path, "update-ref", "refs/worktree/pin", &oid]);
-    refuses("refs/worktree/pin");
-    t.git(&["-C", path, "update-ref", "-d", "refs/worktree/pin"]);
+    let pin = "refs/worktree/pin";
+    t.git(&["-C", path, "update-ref", pin, &child("private")]);
+    refuses(pin);
+    t.git(&["-C", path, "update-ref", "-d", pin]);
     t.backend.hide(t.path(), &id, false, false).unwrap();
     assert!(!t.git(&["-C", path, "rev-list", "--all"]).contains(&oid));
     t.backend.unhide(t.path(), &id, false).unwrap();
