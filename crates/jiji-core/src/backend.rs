@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::snapshot::{
-    ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
+    AbsorbPreview, AbsorbTarget, ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
     HistorySearch, LandedCheck, MetadataEdit, MutationOutcome, NewMergeRequest, RebasePreview, RebaseRequest, RegionChoice, RepoSnapshot, SnapshotView,
     SplitHunk, SplitSelection, TipCheck,
 };
@@ -1070,15 +1070,27 @@ pub trait RepoBackend: Send + Sync {
     fn revert_change(&self, path: &Path, change_id: &str)
         -> Result<MutationOutcome, BackendError>;
 
+    fn preview_absorb(
+        &self,
+        path: &Path,
+        change_id: &str,
+        operation: &str,
+    ) -> Result<AbsorbPreview, BackendError>;
+
     /// Sink a change's hunks into the mutable ancestors whose diffs last
     /// touched those lines (`jj absorb`). Hunks no ancestor claims stay
     /// put; the source is abandoned when everything absorbs away and
     /// nothing else names it. Refuses (rather than records nothing) when
     /// no hunk has a destination, so the surface can explain why.
-    fn absorb_change(
+    fn absorb_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
+        self.absorb_at_operation(path, change_id, None)
+    }
+
+    fn absorb_at_operation(
         &self,
         path: &Path,
         change_id: &str,
+        preview: Option<&AbsorbPreview>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Update a stale working copy to the repo's current state (`jj
@@ -1502,9 +1514,47 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn absorb_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
+    fn preview_absorb(
+        &self,
+        path: &Path,
+        change_id: &str,
+        operation: &str,
+    ) -> Result<AbsorbPreview, BackendError> {
+        let snapshot = self.overlaid_snapshot(path)?;
+        let parent = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == change_id)
+            .and_then(|n| n.parents.first())
+            .and_then(|id| snapshot.nodes.iter().find(|n| &n.id == id && n.kind != crate::snapshot::NodeKind::Immutable))
+            .ok_or_else(|| BackendError::MutationFailed("No mutable ancestor owns these lines.".into()))?;
+        Ok(AbsorbPreview {
+            operation: operation.into(),
+            targets: vec![AbsorbTarget {
+                id: parent.id.clone(),
+                summary: parent.description.clone(),
+                file_labels: self
+                    .change_detail(path, change_id)?
+                    .files
+                    .into_iter()
+                    .map(|f| f.path)
+                    .collect(),
+                more: 0,
+            }],
+            remaining: Vec::new(),
+            more: 0,
+        })
+    }
+
+    fn absorb_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        preview: Option<&AbsorbPreview>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.mutate_at(
             path,
+            preview.map(|p| p.operation.as_str()),
             crate::mock::MockMutation::Absorb {
                 id: change_id.to_owned(),
             },

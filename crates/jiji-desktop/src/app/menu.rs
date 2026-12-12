@@ -363,9 +363,6 @@ impl AppModel {
             MenuAction::Revert(id) => {
                 self.mutate_quiet(cx, move |backend, path| backend.revert_change(path, &id))
             }
-            MenuAction::Absorb(id) => {
-                self.mutate_quiet(cx, move |backend, path| backend.absorb_change(path, &id))
-            }
             MenuAction::Intent(intent) => self.send_intent(intent, cx),
             MenuAction::Palette => self.toggle_palette(cx),
             MenuAction::Refresh => self.refresh_snapshot(cx),

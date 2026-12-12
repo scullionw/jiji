@@ -59,6 +59,7 @@ pub(super) enum Tray {
     Compare,
     Confirm(Confirm),
     Rebase,
+    Absorb,
     /// New Merge Change: the selected change and the parents picked.
     Merge,
     Split,
@@ -85,6 +86,7 @@ pub(super) struct HeaderState {
     rename: Entity<TextInput>,
     rebase_mode: RebaseMode,
     rebase_check: Option<trays::RebaseCheck>,
+    absorb: Option<trays::AbsorbCheck>,
     /// The current row of the open destination list: the picked
     /// destination of a rebase or a move-into, and where the list's keys
     /// are.
@@ -167,6 +169,7 @@ impl HeaderState {
             rename: cx.new(|cx| TextInput::new(window, cx).label("Bookmark name")),
             rebase_mode: RebaseMode::Stack,
             rebase_check: None,
+            absorb: None,
             dest: None,
             dest_hover: None,
             multi: false,
@@ -251,6 +254,7 @@ impl WorkbenchView {
         header.error = None;
         header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
+        header.absorb = None;
         header.dest = None;
         header.dest_hover = None;
         header.multi = false;
@@ -397,6 +401,7 @@ impl WorkbenchView {
         self.keep_open_draft(cx);
         self.header.tray = Tray::None;
         self.header.rebase_check = None;
+        self.header.absorb = None;
         self.header.error = None;
         self.header.dest_hover = None;
         window.focus(&self.focus, cx);
@@ -432,6 +437,7 @@ impl WorkbenchView {
         header.parents.clear();
         header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
+        header.absorb = None;
         header.split = Rc::default();
         header.select_all_files = false;
         header.filter.update(cx, |input, cx| input.set_text("", cx));
@@ -773,6 +779,7 @@ impl WorkbenchView {
             Tray::Edit if command => self.save_description(window, cx),
             Tray::Confirm(confirm) if command => self.run_confirmed(confirm, window, cx),
             Tray::Rebase => self.submit_rebase(window, cx),
+            Tray::Absorb if command => self.submit_absorb(window, cx),
             Tray::Merge => self.submit_merge(window, cx),
             Tray::Compare => {
                 if let Some(dest) = self.current_dest(cx) {
@@ -981,6 +988,10 @@ impl WorkbenchView {
                 }
                 cx.notify();
             }
+            UiIntent::Absorb if avail.split && self.header.tray != Tray::Absorb => {
+                self.toggle_tray(Tray::Absorb, window, cx);
+                self.check_absorb(id, cx);
+            }
             UiIntent::Squash
                 if avail.squash && self.header.tray != Tray::Confirm(Confirm::Squash) =>
             {
@@ -1059,8 +1070,12 @@ impl WorkbenchView {
                 };
                 Some((with_descendants(&parent.id).into_iter().collect(), Vec::new()))
             }
-            Tray::Confirm(Confirm::Abandon) => {
-                Some((with_descendants(&node.id).into_iter().collect(), Vec::new()))
+            Tray::Confirm(Confirm::Abandon) | Tray::Absorb => {
+                let targets = self
+                    .absorb_preview()
+                    .map(|plan| plan.targets.iter().map(|t| t.id.clone()).collect())
+                    .unwrap_or_default();
+                Some((with_descendants(&node.id).into_iter().collect(), targets))
             }
             Tray::Split => {
                 let mut ids = with_descendants(&node.id);
@@ -1290,6 +1305,7 @@ impl WorkbenchView {
             Tray::Compare => Some(self.render_compare_tray(&snapshot, node, window, cx)),
             Tray::Confirm(confirm) => self.render_confirm_tray(&snapshot, node, confirm, cx),
             Tray::Rebase => Some(self.render_rebase_tray(&snapshot, node, window, cx)),
+            Tray::Absorb => Some(self.render_absorb_tray(node, cx)),
             Tray::Merge => self.render_merge_tray(&snapshot, window, cx),
             Tray::Split => Some(self.render_split_tray(&snapshot, node, window, cx)),
             Tray::Bookmark => Some(self.render_bookmark_tray(&snapshot, node, window, cx)),

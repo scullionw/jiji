@@ -158,6 +158,26 @@ pub struct TakeOverRequest<'a> {
     pub head: Option<&'a str>,
 }
 
+/// jj may send distinct hunks of the same file to several ancestors.
+#[derive(Debug, Clone)]
+pub struct AbsorbTarget {
+    pub id: String,
+    pub summary: String,
+    /// Files, with line numbers on the old side when several changes take edits.
+    pub file_labels: Vec<String>,
+    pub more: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct AbsorbPreview {
+    pub operation: String,
+    pub targets: Vec<AbsorbTarget>,
+    /// Files that differ from the combined selections. A file may be
+    /// partially absorbed, so it can also appear under a target.
+    pub remaining: Vec<String>,
+    pub more: u32,
+}
+
 /// One metadata rewrite. Separating a divergent copy is pinned to the
 /// operation in which the user compared the copies.
 #[derive(Clone, Copy)]

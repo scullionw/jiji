@@ -2124,11 +2124,8 @@ pub fn apply_mutation(
             }
             push_op(snapshot, index, format!("revert commit {commit}"), vec![]);
         }
-        MockMutation::Absorb { id } => {
-            // Fixture diffs are static, so the absorbed hunks keep
-            // rendering in both places — a documented mock approximation.
-            let commit = commit_of_node(snapshot, id);
-            let _ = commit;
+        MockMutation::Absorb { .. } => {
+            // Fixture diffs are static. Record only the operation.
             push_op(
                 snapshot,
                 index,

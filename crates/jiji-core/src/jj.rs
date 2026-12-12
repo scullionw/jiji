@@ -50,7 +50,7 @@ use jj_lib::revset::{
     self, ResolvedRevsetExpression, RevsetAliasesMap, RevsetDiagnostics, RevsetExpression,
     RevsetExtensions, RevsetParseContext, RevsetWorkspaceContext, SymbolResolver,
 };
-use jj_lib::absorb::{absorb_hunks, split_hunks_to_trees, AbsorbSource};
+use jj_lib::absorb::{absorb_hunks, split_hunks_to_trees, AbsorbSource, SelectedTrees};
 use jj_lib::annotate::FileAnnotator;
 use jj_lib::rewrite::{
     duplicate_commits_onto_parents, merge_commit_trees, move_commits, rebase_to_dest_parent, restore_tree,
@@ -123,8 +123,8 @@ const MAX_CHANGED_FILES: usize = 1000;
 /// bodies; anything bigger than this is not a document worth inlining.
 const MAX_TRUNK_TEXT_FILE_BYTES: u64 = 100 * 1024;
 
-/// How many paths a failed landing check names; the rest are counted.
-const MAX_LANDED_CHECK_PATHS: usize = 12;
+/// Paths named by a landing check or an absorb destination. Count the rest.
+const MAX_PREVIEW_PATHS: usize = 12;
 /// Per-side file size limit for content diffs; larger files render as a
 /// "too large" placeholder instead of hunks.
 const MAX_DIFF_FILE_BYTES: usize = 1 << 20;
@@ -1455,39 +1455,86 @@ impl RepoBackend for JjBackend {
         })
     }
 
-    fn absorb_change(
+    fn preview_absorb(
         &self,
         path: &Path,
         change_id: &str,
+        operation: &str,
+    ) -> Result<AbsorbPreview, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        check_operation(&repo, Some(operation), "absorb plan")?;
+        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
+        let base = commit
+            .parent_tree(repo.index())
+            .block_on()
+            .map_err(snapshot_err)?;
+        let (_, selected) = plan_absorb(&workspace, &repo, commit.clone(), change_id)?;
+        let mut claimed = base.clone();
+        let mut targets = Vec::new();
+        let mut selections: Vec<_> = selected.target_commits.into_iter().collect();
+        selections.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let multiple = selections.len() > 1;
+        for (id, builder) in selections {
+            let dest = repo.store().get_commit(&id).map_err(snapshot_err)?;
+            // Each selected tree starts at the source's parent, independently
+            // of all the others. Combine their patches to expose leftovers.
+            let tree = builder.write_tree().block_on().map_err(snapshot_err)?;
+            let (mut file_labels, more) = differing_paths(&base, &tree);
+            if multiple {
+                for name in &mut file_labels {
+                    if let Some(lines) = absorb_lines(&base, &tree, name) {
+                        name.push_str(&lines);
+                    }
+                }
+            }
+            claimed = reapply(&claimed, &base, &tree)?;
+            targets.push(AbsorbTarget {
+                id: display_id(repo.as_ref(), &dest),
+                summary: dest
+                    .description()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                file_labels,
+                more,
+            });
+        }
+        targets.sort_by(|a, b| a.id.cmp(&b.id));
+        let (remaining, more) = differing_paths(&claimed, &commit.tree());
+        Ok(AbsorbPreview {
+            operation: operation.to_owned(),
+            targets,
+            remaining,
+            more,
+        })
+    }
+
+    fn absorb_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        preview: Option<&AbsorbPreview>,
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
+        check_operation(&repo, preview.map(|p| p.operation.as_str()), "absorb plan")?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-
-        let source = pollster::block_on(AbsorbSource::from_commit(repo.as_ref(), commit.clone()))
-            .map_err(snapshot_err)?;
-        // Destinations: the source's mutable ancestors — the CLI's default
-        // (`mutable() & ::<source>-`). The file annotation decides which
-        // of them each hunk actually lands in.
-        let immutable_heads = immutable_heads_expression(&workspace, repo.as_ref())?;
-        let immutable = immutable_heads.union(&RevsetExpression::root()).ancestors();
-        let this = RevsetExpression::commits(vec![commit.id().clone()]);
-        let destinations = this.ancestors().minus(&immutable).minus(&this);
-        let selected = pollster::block_on(split_hunks_to_trees(
-            repo.as_ref(),
-            &source,
-            &destinations,
-            &EverythingMatcher,
-        ))
-        .map_err(mutation_err)?;
-        if selected.target_commits.is_empty() {
-            return Err(BackendError::MutationFailed(format!(
-                "nothing in {change_id} could be absorbed — no mutable ancestor's diff \
-                 touches the same lines"
-            )));
+        let (source, selected) = plan_absorb(&workspace, &repo, commit, change_id)?;
+        // The immutable heads configuration can change without a jj operation.
+        if let Some(plan) = preview {
+            let mut ids = selected
+                .target_commits
+                .keys()
+                .map(|id| display_id_of(repo.as_ref(), id))
+                .collect::<Result<Vec<_>, _>>()?;
+            ids.sort();
+            if ids.iter().ne(plan.targets.iter().map(|t| &t.id)) {
+                return Err(BackendError::MutationFailed(
+                    "The destinations changed. Preview Absorb again.".into(),
+                ));
+            }
         }
-
         let destination_count = selected.target_commits.len();
         let mut tx = repo.start_transaction();
         let stats =
@@ -1499,14 +1546,18 @@ impl RepoBackend for JjBackend {
             tx,
             format!("absorb changes into {destination_count} commits"),
         )?;
-        let leftovers = stats.rewritten_source.is_some();
+        let kept = stats.rewritten_source.is_some();
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
             summary: format!(
                 "Absorbed changes from {change_id} into {destination_count} ancestor \
                  change{}{}",
                 if destination_count == 1 { "" } else { "s" },
-                if leftovers { " — unclaimed hunks stayed put" } else { "" },
+                if kept {
+                    " — kept the source change"
+                } else {
+                    ""
+                },
             ),
             // The rewritten source keeps the selection when it survives;
             // a fully absorbed source is abandoned and the selection
@@ -5278,6 +5329,70 @@ fn entry_status(
     }
 }
 
+/// Distinguish two destinations taking edits from the same file. Coordinates
+/// refer to the original (left) side, shared by every partial tree.
+fn absorb_lines(base: &MergedTree, tree: &MergedTree, name: &str) -> Option<String> {
+    let path = RepoPath::from_internal_string(name).ok()?;
+    let read = |tree: &MergedTree| {
+        let value = tree.path_value(path).block_on().ok()?;
+        let (_, bytes) = split_file_side(tree, path, value).block_on().ok()?;
+        (bytes.len() <= MAX_DIFF_FILE_BYTES && !bytes.contains(&0)).then_some(bytes)
+    };
+    let (old, new) = (read(base)?, read(tree)?);
+    let mut line = 1;
+    let mut labels = Vec::new();
+    for part in ContentDiff::by_line([&old, &new]).hunks() {
+        let n = part.contents[0].split_inclusive(|b| *b == b'\n').count();
+        if part.kind == DiffHunkKind::Different {
+            if labels.len() == 3 {
+                labels.push("…".to_owned());
+                break;
+            }
+            labels.push(match n {
+                0 => format!("before L{line}"),
+                1 => format!("L{line}"),
+                _ => format!("L{line}–{}", line + n - 1),
+            });
+        }
+        line += n;
+    }
+    (!labels.is_empty()).then(|| format!(" ({})", labels.join(", ")))
+}
+
+fn plan_absorb(
+    workspace: &Workspace,
+    repo: &Arc<ReadonlyRepo>,
+    commit: Commit,
+    change_id: &str,
+) -> Result<(AbsorbSource, SelectedTrees), BackendError> {
+    check_mutable(workspace, repo.as_ref(), &commit, change_id)?;
+
+    // Destinations: the source's mutable ancestors — the CLI's default
+    // (`mutable() & ::<source>-`). The file annotation decides which
+    // of them each hunk actually lands in.
+    let immutable_heads = immutable_heads_expression(workspace, repo.as_ref())?;
+    let immutable = immutable_heads.union(&RevsetExpression::root()).ancestors();
+    let this = RevsetExpression::commits(vec![commit.id().clone()]);
+    let destinations = this.ancestors().minus(&immutable).minus(&this);
+    let source = pollster::block_on(AbsorbSource::from_commit(repo.as_ref(), commit))
+        .map_err(snapshot_err)?;
+    let selected = pollster::block_on(split_hunks_to_trees(
+        repo.as_ref(),
+        &source,
+        &destinations,
+        &EverythingMatcher,
+    ))
+    .map_err(mutation_err)?;
+    if selected.target_commits.is_empty() {
+        return Err(BackendError::MutationFailed(format!(
+            "nothing in {change_id} could be absorbed — no mutable ancestor's diff \
+             touches the same lines"
+        )));
+    }
+
+    Ok((source, selected))
+}
+
 fn build_change_detail(
     repo: &Arc<ReadonlyRepo>,
     change_id: &str,
@@ -6804,7 +6919,7 @@ fn differing_paths(a: &MergedTree, b: &MergedTree) -> (Vec<String>, u32) {
         let mut stream = a.diff(b, &EverythingMatcher);
         pollster::block_on(async {
             while let Some(entry) = stream.next().await {
-                if paths.len() < MAX_LANDED_CHECK_PATHS {
+                if paths.len() < MAX_PREVIEW_PATHS {
                     paths.push(entry.path.as_internal_file_string().to_owned());
                 } else {
                     more += 1;
@@ -10862,6 +10977,10 @@ mod tests {
         let base_tree = file_tree(&store, &[("a.txt", "one\ntwo\nthree\n")]);
         let base = write_commit_with_tree(&mut tx, vec![root_commit_id], "feat: base work", base_tree);
         let wc_tree = file_tree(&store, &[("a.txt", "one\nTWO\nthree\n")]);
+        assert_eq!(
+            absorb_lines(&base.tree(), &wc_tree, "a.txt").as_deref(),
+            Some(" (L2)")
+        );
         let wc = write_commit_with_tree(&mut tx, vec![base.id().clone()], "", wc_tree);
         pollster::block_on(tx.repo_mut().edit(WorkspaceName::DEFAULT.to_owned(), &wc)).unwrap();
         pollster::block_on(tx.repo_mut().rebase_descendants()).unwrap();
@@ -10873,7 +10992,19 @@ mod tests {
         let wc_id = before.working_copy.clone();
         let base_id = node_by_description(&before, "feat: base work").id.clone();
 
-        let outcome = backend.absorb_change(dir.path(), &wc_id).unwrap();
+        let op = &before.operations[0].id;
+        let plan = backend.preview_absorb(dir.path(), &wc_id, op).unwrap();
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].id, base_id);
+        assert_eq!(plan.targets[0].file_labels, ["a.txt"]);
+        assert!(plan.remaining.is_empty());
+        assert_eq!(
+            backend.open(dir.path()).unwrap().operations,
+            before.operations
+        );
+        let outcome = backend
+            .absorb_at_operation(dir.path(), &wc_id, Some(&plan))
+            .unwrap();
         assert!(outcome.summary.contains("Absorbed changes"));
         assert!(outcome.operation_id.is_some());
 
@@ -10885,6 +11016,22 @@ mod tests {
         assert_eq!(paths, vec!["a.txt"]);
         let wc_node = after.nodes.iter().find(|n| n.id == after.working_copy).unwrap();
         assert!(wc_node.is_empty);
+        backend.undo(dir.path()).unwrap();
+        std::fs::write(dir.path().join("new"), "unclaimed").unwrap();
+        assert!(backend
+            .absorb_at_operation(dir.path(), &wc_id, Some(&plan))
+            .is_err());
+        let refreshed = backend.open(dir.path()).unwrap();
+        let partial = backend
+            .preview_absorb(dir.path(), &wc_id, &refreshed.operations[0].id)
+            .unwrap();
+        assert_eq!(partial.remaining, ["new"]);
+        backend
+            .absorb_at_operation(dir.path(), &wc_id, Some(&partial))
+            .unwrap();
+        let remaining = backend.change_detail(dir.path(), &wc_id).unwrap().files;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].path, "new");
         assert_workspace_fresh(dir.path());
     }
 

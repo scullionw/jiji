@@ -349,6 +349,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                 .hint(at.clone())
                 .keywords("squash into amend hunks jj squash --into"),
             );
+            items.push(
+                item(
+                    "change.absorb",
+                    "Change",
+                    "Absorb into ancestors…",
+                    IconName::Squash,
+                    intent(UiIntent::Absorb),
+                )
+                .hint(at.clone())
+                .keywords("fixup amend hunks ownership jj absorb"),
+            );
         }
         if avail.squash {
             items.push(
@@ -1368,6 +1379,7 @@ mod tests {
             "change.rebase",
             "change.split",
             "change.squash",
+            "change.absorb",
             "change.revert",
             "change.evolog",
             "change.abandon",
@@ -1405,6 +1417,7 @@ mod tests {
             "change.rebase",
             "change.split",
             "change.squash",
+            "change.absorb",
             "change.abandon",
         ] {
             assert!(!has(&items, id), "{id} offered");

@@ -4,7 +4,8 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Window};
 use jiji_core::snapshot::{
-    BookmarkState, GraphNode, NodeKind, RebaseMode, RebasePreview, RebaseRequest, RepoSnapshot,
+    AbsorbPreview, BookmarkState, GraphNode, NodeKind, RebaseMode, RebasePreview, RebaseRequest,
+    RepoSnapshot,
 };
 
 use super::panel::LIST_MAX_H;
@@ -25,11 +26,14 @@ use crate::ui::{
 };
 use crate::views::workbench::WorkbenchView;
 
-pub(super) struct RebaseCheck {
-    key: (String, RebaseRequest),
-    answer: Option<Result<Option<RebasePreview>, String>>,
+pub(super) struct PlanCheck<Q, A> {
+    key: (String, Q),
+    answer: Option<Result<A, String>>,
     _task: gpui::Task<()>,
 }
+
+pub(super) type AbsorbCheck = PlanCheck<String, AbsorbPreview>;
+pub(super) type RebaseCheck = PlanCheck<RebaseRequest, Option<RebasePreview>>;
 
 impl WorkbenchView {
     pub(super) fn render_editor(
@@ -669,48 +673,169 @@ impl WorkbenchView {
         )
     }
 
-    /// Only check a settled choice. Replacing or closing the plan drops
-    /// the task, so scrubbing the list cannot publish an old answer.
+    /// Closing a tray or changing its inputs drops the task as well.
+    fn start_check<Q, A>(
+        &mut self,
+        key: (String, Q),
+        slot: fn(&mut super::HeaderState) -> &mut Option<PlanCheck<Q, A>>,
+        delay: u64,
+        run: fn(
+            &dyn jiji_core::RepoBackend,
+            &std::path::Path,
+            &str,
+            &Q,
+        ) -> Result<A, jiji_core::BackendError>,
+        cx: &mut Context<Self>,
+    ) where
+        Q: Clone + Send + 'static,
+        A: Send + 'static,
+    {
+        let (op, request) = key.clone();
+        let repo = self.snapshot.repo_path.clone();
+        let host = self.app.read(cx).host.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if delay > 0 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(delay))
+                    .await;
+            }
+            let answer = cx
+                .background_spawn(async move {
+                    run(host.backend(), std::path::Path::new(&repo), &op, &request)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(check) = slot(&mut this.header) {
+                    check.answer = Some(answer);
+                    cx.notify();
+                }
+            });
+        });
+        *slot(&mut self.header) = Some(PlanCheck {
+            key,
+            answer: None,
+            _task: task,
+        });
+    }
+
+    pub(super) fn check_absorb(&mut self, id: String, cx: &mut Context<Self>) {
+        self.start_check(
+            (self.op_id(), id),
+            |h| &mut h.absorb,
+            0,
+            |backend, path, op, id| backend.preview_absorb(path, id, op),
+            cx,
+        );
+    }
+
+    pub(in crate::views::workbench) fn absorb_preview(&self) -> Option<&AbsorbPreview> {
+        self.header.absorb.as_ref()?.answer.as_ref()?.as_ref().ok()
+    }
+
+    pub(super) fn submit_absorb(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self.absorb_preview().cloned() else { return };
+        self.mutate_node(window, cx, move |backend, path, id| {
+            backend.absorb_at_operation(path, id, Some(&plan))
+        });
+    }
+
+    pub(super) fn render_absorb_tray(
+        &self,
+        node: &GraphNode,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let acting = self.header.acting;
+        let mut items = Vec::new();
+        let paths = |names: &[String], more| {
+            let mut list = names.join(", ");
+            if more > 0 {
+                list.push_str(&format!(" and {more} more"));
+            }
+            list
+        };
+        match self.header.absorb.as_ref().and_then(|c| c.answer.as_ref()) {
+            None => items.push((
+                "Finding the ancestors that last edited these lines…".into(),
+                false,
+            )),
+            Some(Err(error)) => items.push((error.clone(), true)),
+            Some(Ok(plan)) => {
+                for target in &plan.targets {
+                    items.push((
+                        format!(
+                            "**{}** {} ← {}",
+                            short_id(&target.id, 8),
+                            title_or_none(&target.summary),
+                            paths(&target.file_labels, target.more)
+                        ),
+                        false,
+                    ));
+                }
+                if !plan.remaining.is_empty() {
+                    items.push((
+                        format!("Edits stay here in {}.", paths(&plan.remaining, plan.more)),
+                        true,
+                    ));
+                } else if node.description.is_empty() {
+                    items.push(("jj drops this change if it becomes empty.".into(), false));
+                }
+                items.push((
+                    "Dependent changes rebase with their ancestors.".into(),
+                    false,
+                ));
+            }
+        }
+        let ready = self.absorb_preview().is_some();
+        let confirm = btn("confirm-go", if acting { "Absorbing…" } else { "Absorb" })
+            .primary()
+            .disabled(acting || !ready)
+            .on_click(cx.listener(|this, _, window, cx| this.submit_absorb(window, cx)));
+        self.tray(false, "Confirm absorb", cx)
+            .child(self.tray_title(
+                &format!("Absorb **{}** into ancestors", short_id(&node.id, 8)),
+                title_or_none(&node.description).to_owned(),
+                cx,
+            ))
+            .child(
+                div()
+                    .id("absorb-effects")
+                    .max_h(px(175.))
+                    .scroll_y()
+                    .child(self.consequences(items, cx)),
+            )
+            .child(self.confirm_row(
+                if ready {
+                    "⌘↵ to confirm".into()
+                } else {
+                    String::new()
+                },
+                vec![self.cancel_button("Cancel", cx), confirm.into_any_element()],
+                cx,
+            ))
+            .into_any_element()
+    }
+
     fn check_rebase(&mut self, destinations: &[String], cx: &mut Context<Self>) {
         if destinations.is_empty() {
             self.header.rebase_check = None;
             return;
         }
         let key = (self.op_id(), self.header.rebase_request(destinations));
-        if self
+        if !self
             .header
             .rebase_check
             .as_ref()
             .is_some_and(|c| c.key == key)
         {
-            return;
+            self.start_check(
+                key,
+                |h| &mut h.rebase_check,
+                160,
+                |backend, path, op, request| backend.preview_rebase(path, op, request),
+                cx,
+            );
         }
-        let (op, request) = key.clone();
-        let repo = self.snapshot.repo_path.clone();
-        let host = self.app.read(cx).host.clone();
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(160))
-                .await;
-            let answer = cx
-                .background_spawn(async move {
-                    host.backend()
-                        .preview_rebase(std::path::Path::new(&repo), &op, &request)
-                        .map_err(|err| err.to_string())
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(check) = &mut this.header.rebase_check {
-                    check.answer = Some(answer);
-                    cx.notify();
-                }
-            });
-        });
-        self.header.rebase_check = Some(RebaseCheck {
-            key,
-            answer: None,
-            _task: task,
-        });
     }
 
     // Insertion can rewrite other stacks that are invisible in this graph.

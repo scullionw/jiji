@@ -4,7 +4,7 @@
 
 use jiji_core::snapshot::{
     BookmarkState, DiffHunk, DiffLineKind, FileDiff, FileDiffContent, FileStatus, GraphNode,
-    NodeKind, RepoSnapshot, SplitHunk,
+    RepoSnapshot, SplitHunk,
 };
 use jiji_forge::{ChecksRollup, PrState, PrSummary};
 
@@ -44,7 +44,6 @@ pub enum MenuAction {
     Edit(String),
     Duplicate(String),
     Revert(String),
-    Absorb(String),
     Intent(UiIntent),
     Palette,
     Refresh,
@@ -573,12 +572,12 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
             intent(UiIntent::Squash),
         ));
     }
-    if node.kind != NodeKind::Immutable && !node.is_empty {
+    if avail.split {
         change.push(MenuItem::new(
             "change.absorb",
-            "Absorb into Ancestors",
+            "Absorb into Ancestors…",
             IconName::Squash,
-            MenuAction::Absorb(id()),
+            intent(UiIntent::Absorb),
         ));
     }
     if avail.abandon {
@@ -1240,7 +1239,7 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::snapshot::{DiffLine, DiffSegment};
+    use jiji_core::snapshot::{DiffLine, DiffSegment, NodeKind};
     use jiji_core::{MockBackend, RepoBackend};
 
     fn snapshot() -> RepoSnapshot {

@@ -346,7 +346,7 @@ impl WorkbenchView {
                 self.view_menu.saved = model.store.saved_views(&snapshot.repo_path);
             }
             // A confirmation describes one operation's files and bookmarks.
-            if matches!(self.header.tray, header::Tray::Confirm(_))
+            if matches!(self.header.tray, header::Tray::Confirm(_) | header::Tray::Absorb)
                 && snapshot.operations.first().map(|op| &op.id)
                     != self.snapshot.operations.first().map(|op| &op.id)
             {
@@ -1068,6 +1068,33 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn absorb_does_nothing_until_confirmed(cx: &mut TestAppContext) {
+        let (dir, model, window) = mock_workbench("absorb", cx);
+        let view = workbench(window, cx);
+        let open = |cx: &mut TestAppContext| {
+            model.update(cx, |m, cx| m.send_intent(crate::app::UiIntent::Absorb, cx));
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |v, _| v.absorb_preview().is_some()));
+        };
+        open(cx);
+        crate::testing::press(window.into(), "escape", cx);
+        assert!(model.read_with(cx, |m, _| m.ui().last_mutation.is_none()));
+        open(cx);
+        crate::testing::press(window.into(), "cmd-enter", cx);
+        model.read_with(cx, |m, _| {
+            assert!(m
+                .ui()
+                .last_mutation
+                .as_ref()
+                .unwrap()
+                .outcome
+                .summary
+                .starts_with("Absorbed"));
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

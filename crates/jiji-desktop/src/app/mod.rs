@@ -126,6 +126,7 @@ pub enum UiIntent {
         pick: Option<crate::logic::split::Preselect>,
     },
     Squash,
+    Absorb,
     Abandon,
     /// With a mode the comparison applies directly; without one the
     /// compare panel opens for picking.
