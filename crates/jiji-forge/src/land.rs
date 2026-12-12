@@ -10063,16 +10063,11 @@ mod tests {
         // again: the refusal says where the other copy most likely is
         // from.
         snap.nodes[2].old_copies_held = false;
-        snap.conflicts.push(jiji_core::snapshot::ConflictItem {
-            id: "bookmark-their-top".into(),
-            kind: jiji_core::snapshot::ConflictKind::Bookmark,
-            summary: "conflicted".into(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        snap.conflicts
+            .push(jiji_core::snapshot::ConflictItem::bookmark(
+                "their-top",
+                vec![],
+            ));
         assert!(
             blockers(&snap)[0].ends_with(
                 "Resolve the divergence first. The other copy may be an earlier one that came \

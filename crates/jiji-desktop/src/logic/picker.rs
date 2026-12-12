@@ -278,16 +278,10 @@ mod tests {
             ],
             vec![local("main", "other")],
         );
-        snapshot.conflicts.push(ConflictItem {
-            id: "bookmark-main".into(),
-            kind: jiji_core::snapshot::ConflictKind::Bookmark,
-            summary: String::new(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec!["other".into(), "ahead".into()],
-            workspace: None,
-        });
+        snapshot.conflicts.push(ConflictItem::bookmark(
+            "main",
+            vec!["other".into(), "ahead".into()],
+        ));
         assert_eq!(
             texts(&row_labels(&snapshot, &snapshot.nodes[0])),
             [("main", true, false)]

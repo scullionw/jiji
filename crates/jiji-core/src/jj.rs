@@ -7428,19 +7428,7 @@ fn build_bookmarks(
                 .present_adds()
                 .map(|id| node_id_for(repo, id, change_ids))
                 .collect::<Result<Vec<_>, _>>()?;
-            conflicts.push(ConflictItem {
-                id: format!("bookmark-{}", name.as_str()),
-                kind: ConflictKind::Bookmark,
-                summary: format!(
-                    "Bookmark \u{201c}{}\u{201d} resolved to multiple targets and needs to be repointed",
-                    name.as_str()
-                ),
-                node_id: None,
-                paths: Vec::new(),
-                more_paths: 0,
-                targets,
-                workspace: None,
-            });
+            conflicts.push(ConflictItem::bookmark(name.as_str(), targets));
         }
         let Some(local_id) = local_target.present_adds().next() else {
             continue;

@@ -308,11 +308,7 @@ pub fn mutation_outcome(
                     .iter()
                     .find(|b| b.is_local && b.name == *name)
                     .ok_or_else(|| BackendError::BookmarkMissing(name.clone()))?;
-                if snapshot
-                    .conflicts
-                    .iter()
-                    .any(|c| c.bookmark_name() == Some(name.as_str()))
-                {
+                if snapshot.bookmark_conflicted(name) {
                     return refused(format!(
                         "bookmark \u{201c}{name}\u{201d} is conflicted; repoint it before \
                          moving it onto a merge"
@@ -562,12 +558,7 @@ pub fn mutation_outcome(
         MockMutation::MoveBookmark { name, target } => {
             let bookmark = find_bookmark(snapshot, name)?;
             find(target)?;
-            if bookmark.target == *target
-                && !snapshot
-                    .conflicts
-                    .iter()
-                    .any(|c| c.bookmark_name() == Some(name.as_str()))
-            {
+            if bookmark.target == *target && !snapshot.bookmark_conflicted(name) {
                 return Ok(MutationOutcome {
                     operation_id: None,
                     summary: format!("{name} already points at {target}"),
@@ -765,11 +756,7 @@ pub fn mutation_outcome(
                     }
                     return Err(BackendError::BookmarkMissing(name.clone()));
                 }
-                if snapshot
-                    .conflicts
-                    .iter()
-                    .any(|c| c.bookmark_name() == Some(name.as_str()))
-                {
+                if snapshot.bookmark_conflicted(name) {
                     return Err(BackendError::MutationFailed(format!(
                         "Bookmark \u{201c}{name}\u{201d} is conflicted; repoint it \
                          before pushing"
@@ -3195,16 +3182,7 @@ fn mock_conflicts() -> Vec<ConflictItem> {
             "pmwzqkvt",
             &["src/lib/components/conflicts/ConflictList.svelte"],
         ),
-        ConflictItem {
-            id: "bookmark-watcher-fix".into(),
-            kind: ConflictKind::Bookmark,
-            summary: "Bookmark \u{201c}watcher-fix\u{201d} resolved to multiple targets and needs to be repointed".into(),
-            node_id: None,
-            paths: Vec::new(),
-            more_paths: 0,
-            targets: vec!["b41c77d0".into(), "e93d5a12".into()],
-            workspace: None,
-        },
+        ConflictItem::bookmark("watcher-fix", vec!["b41c77d0".into(), "e93d5a12".into()]),
         ConflictItem {
             id: "workspace-review".into(),
             kind: ConflictKind::StaleWorkspace,

@@ -304,11 +304,7 @@ pub fn plan_ship(
             trunk.name, trunk.name
         ));
     }
-    if snapshot
-        .conflicts
-        .iter()
-        .any(|c| c.id == format!("bookmark-{}", trunk.name))
-    {
+    if snapshot.bookmark_conflicted(&trunk.name) {
         blockers.push(format!(
             "bookmark \u{201c}{}\u{201d} is conflicted; repoint it before shipping",
             trunk.name
@@ -1319,7 +1315,7 @@ fn run_ship_step(
 mod tests {
     use super::*;
     use crate::pr::{PrState, PrStateReport, PrSummary};
-    use jiji_core::snapshot::{BookmarkState, ConflictItem, ConflictKind, NodeKind};
+    use jiji_core::snapshot::{BookmarkState, ConflictItem, NodeKind};
     use std::cell::RefCell;
 
     fn node(
@@ -1592,16 +1588,7 @@ mod tests {
     #[test]
     fn a_conflicted_trunk_bookmark_blocks() {
         let mut snap = stack_on_trunk();
-        snap.conflicts.push(ConflictItem {
-            id: "bookmark-main".into(),
-            kind: ConflictKind::Bookmark,
-            summary: "main is conflicted".into(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        snap.conflicts.push(ConflictItem::bookmark("main", vec![]));
         let plan = plan_ship(&snap, None, "origin", "b2").unwrap();
         assert!(
             plan.blockers.iter().any(|b| b.contains("conflicted")),

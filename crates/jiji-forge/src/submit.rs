@@ -794,12 +794,7 @@ pub fn plan_submit(
 
         let needs_push = state.is_none_or(|s| s.sync != SyncState::Synced || s.remote.is_none());
         if needs_push {
-            if state.is_some()
-                && snapshot
-                    .conflicts
-                    .iter()
-                    .any(|c| c.id == format!("bookmark-{name}"))
-            {
+            if state.is_some() && snapshot.bookmark_conflicted(name) {
                 // For a branch that was taken over, a conflict is what a
                 // fetch leaves when its author pushed to it again.
                 blockers.push(match &taken_over {
@@ -2143,7 +2138,7 @@ mod tests {
     use crate::pr::{ChecksRollup, PrState, PrStateReport, ReviewDecision, StackSeat};
     use crate::reconcile::{extract_managed_body, fingerprint, stored_body_fp, wrap_managed_body};
     use crate::remote::ForgeProvider;
-    use jiji_core::snapshot::{BookmarkState, ConflictItem, ConflictKind, NodeKind};
+    use jiji_core::snapshot::{BookmarkState, ConflictItem, NodeKind};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -3270,16 +3265,8 @@ mod tests {
     #[test]
     fn conflicted_bookmarks_block_and_bad_targets_refuse() {
         let mut snap = stack_snapshot();
-        snap.conflicts.push(ConflictItem {
-            id: "bookmark-profile".into(),
-            kind: ConflictKind::Bookmark,
-            summary: "conflicted".into(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        snap.conflicts
+            .push(ConflictItem::bookmark("profile", vec![]));
         let prs = pr_state(vec![], false);
         let plan = plan_submit(&snap, &prs, &forge_repo(), &by_bookmark("profile"), &NoComments, None, &SubmitOptions::default()).unwrap();
         assert!(
@@ -5476,16 +5463,8 @@ mod tests {
     #[test]
     fn a_conflicted_taken_over_bookmark_says_its_author_pushed_again() {
         let (mut snap, prs) = pair_with_taken_over(SyncState::Diverged);
-        snap.conflicts.push(ConflictItem {
-            id: "bookmark-their-fix".into(),
-            kind: ConflictKind::Bookmark,
-            summary: "conflicted".into(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        snap.conflicts
+            .push(ConflictItem::bookmark("their-fix", vec![]));
         let plan = plan_through(&snap, &prs, "their-fix", StackLink::Follow);
         assert_eq!(
             plan.blockers,
@@ -5701,16 +5680,7 @@ mod tests {
         snap.nodes[1].is_divergent = true;
         let plan = plan_through(&snap, &prs, "profile", StackLink::Follow);
         assert_eq!(plan.blockers, ["b1 is divergent; resolve the divergence first"]);
-        snap.conflicts.push(ConflictItem {
-            id: "bookmark-their-fix".into(),
-            kind: ConflictKind::Bookmark,
-            summary: "conflicted".into(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        snap.conflicts.push(ConflictItem::bookmark("their-fix", vec![]));
         let plan = plan_through(&snap, &prs, "profile", StackLink::Follow);
         assert_eq!(
             plan.blockers,

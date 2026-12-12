@@ -100,6 +100,12 @@ pub struct RepoSnapshot {
 }
 
 impl RepoSnapshot {
+    pub fn bookmark_conflicted(&self, name: &str) -> bool {
+        self.conflicts
+            .iter()
+            .any(|c| c.bookmark_name() == Some(name))
+    }
+
     /// A view can hide children even when the change looks like a tip.
     pub fn may_hide_descendants(&self) -> bool {
         self.truncated || !self.view.includes_all_workstreams()
@@ -389,6 +395,21 @@ pub struct ConflictItem {
 }
 
 impl ConflictItem {
+    pub fn bookmark(name: &str, targets: Vec<String>) -> Self {
+        Self {
+            id: format!("bookmark-{name}"),
+            kind: ConflictKind::Bookmark,
+            summary: format!(
+                "Bookmark “{name}” resolved to multiple targets and needs to be repointed"
+            ),
+            node_id: None,
+            paths: Vec::new(),
+            more_paths: 0,
+            targets,
+            workspace: None,
+        }
+    }
+
     pub fn bookmark_name(&self) -> Option<&str> {
         if self.kind == ConflictKind::Bookmark {
             self.id.strip_prefix("bookmark-")

@@ -168,11 +168,7 @@ pub fn movable_bookmarks<'a>(snapshot: &'a RepoSnapshot, first: &str) -> Vec<&'a
         .bookmarks
         .iter()
         .filter(|b| b.is_local && !b.is_trunk && b.target == first)
-        .filter(|b| {
-            !snapshot.conflicts.iter().any(|c| {
-                c.bookmark_name() == Some(b.name.as_str())
-            })
-        })
+        .filter(|b| !snapshot.bookmark_conflicted(&b.name))
         .collect()
 }
 
@@ -546,16 +542,10 @@ mod tests {
             sync: SyncState::RemoteOnly,
             ..tracked("theirs", "tip")
         });
-        snapshot.conflicts.push(ConflictItem {
-            id: "bookmark-torn".into(),
-            kind: jiji_core::snapshot::ConflictKind::Bookmark,
-            summary: String::new(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec!["tip".into(), "side".into()],
-            workspace: None,
-        });
+        snapshot.conflicts.push(ConflictItem::bookmark(
+            "torn",
+            vec!["tip".into(), "side".into()],
+        ));
         let names = |first: &str| -> Vec<String> {
             movable_bookmarks(&snapshot, first)
                 .iter()

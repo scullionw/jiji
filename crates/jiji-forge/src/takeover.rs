@@ -471,10 +471,7 @@ pub fn plan_give_back(
         .bookmarks
         .iter()
         .find(|b| b.is_local && b.name == branch);
-    let conflicted = snapshot
-        .conflicts
-        .iter()
-        .any(|c| c.id == format!("bookmark-{branch}"));
+    let conflicted = snapshot.bookmark_conflicted(branch);
     let differs = match here.map(|b| b.sync) {
         _ if conflicted => Some("it is conflicted: it was changed here and pushed to there"),
         Some(SyncState::Synced) => None,
@@ -717,12 +714,7 @@ pub(crate) fn came_back_with(snapshot: &RepoSnapshot) -> Option<String> {
     let named: Vec<String> = snapshot
         .taken_over
         .iter()
-        .filter(|entry| {
-            snapshot
-                .conflicts
-                .iter()
-                .any(|c| c.id == format!("bookmark-{}", entry.bookmark))
-        })
+        .filter(|entry| snapshot.bookmark_conflicted(&entry.bookmark))
         .map(|entry| format!("\u{201c}{}\u{201d} ({})", entry.bookmark, entry.by_author()))
         .collect();
     if named.is_empty() {
@@ -768,7 +760,7 @@ mod tests {
     use crate::pr::{ChecksRollup, ReviewDecision, StackSeat};
     use crate::remote::ForgeProvider;
     use jiji_core::snapshot::{
-        BookmarkState, ConflictItem, ConflictKind, GraphNode, NodeKind, SnapshotView,
+        BookmarkState, ConflictItem, GraphNode, NodeKind, SnapshotView,
     };
     use std::cell::RefCell;
 
@@ -1226,16 +1218,9 @@ mod tests {
             );
         }
         let mut conflicted = taken(SyncState::Diverged);
-        conflicted.conflicts.push(ConflictItem {
-            id: "bookmark-their-fix".into(),
-            kind: ConflictKind::Bookmark,
-            summary: String::new(),
-            node_id: None,
-            paths: vec![],
-            more_paths: 0,
-            targets: vec![],
-            workspace: None,
-        });
+        conflicted
+            .conflicts
+            .push(ConflictItem::bookmark("their-fix", vec![]));
         assert!(
             blocked(&conflicted)[0].contains(
                 "it is conflicted: it was changed here and pushed to there"
