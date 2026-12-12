@@ -54,7 +54,7 @@ use jj_lib::revset::{
 use jj_lib::absorb::{absorb_hunks, split_hunks_to_trees, AbsorbSource};
 use jj_lib::annotate::FileAnnotator;
 use jj_lib::rewrite::{
-    duplicate_commits_onto_parents, merge_commit_trees, move_commits, restore_tree,
+    duplicate_commits_onto_parents, merge_commit_trees, move_commits, rebase_to_dest_parent, restore_tree,
     squash_commits, CommitWithSelection, MoveCommitsLocation, MoveCommitsTarget, RebaseOptions,
     RebasedCommit, RewriteRefsOptions,
 };
@@ -910,7 +910,18 @@ impl RepoBackend for JjBackend {
         to_change_id: &str,
     ) -> Result<ChangeDiff, BackendError> {
         let (_workspace, repo) = self.load_repo_at_head(path)?;
-        build_compare_diff(&repo, from_change_id, to_change_id, LineCompareMode::Exact)
+        build_compare_diff(
+            &repo,
+            from_change_id,
+            to_change_id,
+            LineCompareMode::Exact,
+            Comparison::Trees,
+        )
+    }
+
+    fn interdiff(&self, path: &Path, from: &str, to: &str) -> Result<ChangeDiff, BackendError> {
+        let (_workspace, repo) = self.load_repo_at_head(path)?;
+        build_compare_diff(&repo, from, to, LineCompareMode::Exact, Comparison::Edits)
     }
 
     fn diff_at_operation(
@@ -934,7 +945,7 @@ impl RepoBackend for JjBackend {
             LineCompareMode::Exact
         };
         match from {
-            Some(from) => build_compare_diff(&repo, from, to, mode),
+            Some(from) => build_compare_diff(&repo, from, to, mode, Comparison::Workbench),
             None => build_change_diff(&repo, to, mode),
         }
     }
@@ -5433,29 +5444,51 @@ fn build_change_diff(
     )
 }
 
-/// `jj diff --from <rev> --to <rev>`: the two changes' trees compared
-/// directly, with copy records traced between those two commits.
+enum Comparison {
+    Trees,
+    Edits,
+    Workbench,
+}
+
 fn build_compare_diff(
     repo: &Arc<ReadonlyRepo>,
     from_change_id: &str,
     to_change_id: &str,
     mode: LineCompareMode,
+    comparison: Comparison,
 ) -> Result<ChangeDiff, BackendError> {
     let from = resolve_change_commit(repo, from_change_id)?;
     let to = resolve_change_commit(repo, to_change_id)?;
+    let edits = match comparison {
+        Comparison::Trees => false,
+        Comparison::Edits => true,
+        Comparison::Workbench => from.change_id() == to.change_id(),
+    };
     let mut copy_records = CopyRecords::default();
-    let stream = repo
-        .store()
-        .get_copy_records(None, from.id(), to.id())
-        .map_err(snapshot_err)?;
-    let collected: Vec<_> = pollster::block_on(stream.collect());
-    let collected: Vec<_> = collected.into_iter().collect::<Result<_, _>>().map_err(snapshot_err)?;
-    copy_records.add_records(collected);
+    let before = if edits && from.parent_ids() != to.parent_ids() {
+        // The old commit's copy records include changes to the base. They
+        // do not describe this synthetic tree.
+        pollster::block_on(rebase_to_dest_parent(repo.index(), &[from], &to))
+            .map_err(snapshot_err)?
+    } else {
+        let stream = repo
+            .store()
+            .get_copy_records(None, from.id(), to.id())
+            .map_err(snapshot_err)?;
+        let records: Vec<_> = pollster::block_on(stream.collect());
+        copy_records.add_records(
+            records
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(snapshot_err)?,
+        );
+        from.tree()
+    };
     diff_trees(
         repo,
         to_change_id.to_owned(),
         Some(from_change_id.to_owned()),
-        from.tree(),
+        before,
         to.tree(),
         copy_records,
         mode,
@@ -9053,6 +9086,48 @@ mod tests {
 
         let err = test_backend().change_diff(dir.path(), "not-a-change-id").unwrap_err();
         assert!(matches!(err, BackendError::ChangeMissing(_)));
+    }
+
+    #[test]
+    fn evolution_excludes_edits_inherited_from_a_new_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let base = build_colocated_repo(root, &backend);
+        std::fs::write(root.join("notes"), "old\n").unwrap();
+        let change = backend.refresh(root).unwrap().working_copy;
+        backend.describe(root, &change, "notes").unwrap();
+        let old = node_by_description(&backend.open(root).unwrap(), "notes")
+            .commit_id
+            .clone();
+        backend.new_change(root, &base).unwrap();
+        std::fs::write(root.join("file.txt"), "upstream\n").unwrap();
+        let upstream = backend.refresh(root).unwrap().working_copy;
+        backend.rebase_change(root, &change, &upstream).unwrap();
+        backend.edit_change(root, &change).unwrap();
+        assert!(backend
+            .interdiff(root, &old, &change)
+            .unwrap()
+            .files
+            .is_empty());
+        assert_eq!(
+            backend.compare_diff(root, &old, &change).unwrap().files[0].path,
+            "file.txt"
+        );
+
+        std::fs::write(root.join("notes"), "new\n").unwrap();
+        let after = backend.refresh(root).unwrap();
+        let new = node_by_description(&after, "notes").commit_id.clone();
+        let diff = backend.interdiff(root, &old, &new).unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "notes");
+        let op = &after.operations[0].id;
+        assert_eq!(
+            backend
+                .diff_at_operation(root, op, Some(&old), &new, false)
+                .unwrap(),
+            diff
+        );
     }
 
     #[test]

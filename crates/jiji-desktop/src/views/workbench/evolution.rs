@@ -229,7 +229,7 @@ impl WorkbenchView {
         let (from, to) = key.clone();
         let asked = self.app.read(cx).bg(cx, move |host| {
             host.backend()
-                .compare_diff(Path::new(&repo), &from, &to)
+                .interdiff(Path::new(&repo), &from, &to)
                 .map_err(CommandError::from)
                 .map(|diff| {
                     // Laid out once, here: the weight is the diff's own
@@ -895,7 +895,7 @@ impl WorkbenchView {
                             .gap(px(10.))
                             .child(
                                 div().text_size(px(TEXT_S)).text_color(t.text3).child(
-                                    "This rewrite changed no files — the description moved:",
+                                    "This rewrite changed the description and kept the same edits.",
                                 ),
                             )
                             .child(
@@ -913,9 +913,7 @@ impl WorkbenchView {
                         .child(empty_state(
                             IconName::Commit,
                             "No file changes",
-                            "Nothing differs between these versions' trees or descriptions — \
-                             this rewrite only moved the change (a rebase, or a snapshot that \
-                             touched nothing here).",
+                            "Both versions have the same edits and description after accounting for changes to their parents.",
                             None,
                             cx,
                         ))

@@ -193,8 +193,15 @@ pub trait RepoBackend: Send + Sync {
         to_change_id: &str,
     ) -> Result<ChangeDiff, BackendError>;
 
+    /// Compare edits on a common base (`jj interdiff`). Evolution uses
+    /// this even for predecessors absorbed from another change.
+    fn interdiff(&self, path: &Path, from: &str, to: &str) -> Result<ChangeDiff, BackendError> {
+        self.compare_diff(path, from, to)
+    }
+
     /// Read the diff for the snapshot that requested it. Backends with
-    /// static diff fixtures can use their ordinary reads.
+    /// static diff fixtures can use their ordinary reads. Divergent versions
+    /// of the same change are compared as edits on the selected base.
     fn diff_at_operation(
         &self,
         path: &Path,
@@ -687,7 +694,7 @@ pub trait RepoBackend: Send + Sync {
     /// annotated with the operation that recorded it when the op log still
     /// carries it. Squash-shaped rewrites list absorbed source commits in
     /// the chain too, exactly like the CLI. Read-only; per-version diffs go
-    /// through `compare_diff`, which resolves hidden commit ids.
+    /// through `interdiff`, which resolves hidden commit ids.
     fn change_evolog(&self, path: &Path, change_id: &str) -> Result<ChangeEvolog, BackendError>;
 
     /// Restore a change to one of its earlier versions: its commit is

@@ -449,6 +449,9 @@ impl WorkbenchView {
 
     pub(super) fn compare_note(&self, snapshot: &RepoSnapshot, node: &GraphNode) -> Option<String> {
         let from = resolve_compare_from(snapshot, &node.id, &self.compare)?;
+        if find_node(snapshot, &from).is_some_and(|other| other.change_id == node.change_id) {
+            return Some("Comparing the two copies’ edits on the selected copy’s parents.".into());
+        }
         match move_direction(snapshot, &from, &node.id)? {
             MoveDirection::Backwards => Some(format!(
                 "Comparing against a descendant — the diff reads in reverse: what going back to {} would undo.",
