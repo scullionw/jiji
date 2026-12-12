@@ -26,14 +26,12 @@ impl GroupKey {
     pub fn blurb(self) -> &'static str {
         match self {
             GroupKey::WorkingCopy => {
-                "These conflicts are written into the files on disk right now as marker \
-                 lines. Edit the files to resolve them — or keep working elsewhere; the \
-                 conflict stays safely recorded either way."
+                "Open a change to resolve individual regions in the diff, or edit the \
+                 conflict markers in the files on disk."
             }
             GroupKey::Commits => {
-                "A rewrite didn't apply cleanly, so jj recorded the conflict inside the \
-                 commit instead of stopping halfway. Nothing is blocked — open a change to \
-                 see the conflicted content, and edit it to resolve."
+                "Open a change to resolve individual regions in the diff. You can keep \
+                 working elsewhere while jj stores the conflict in the change."
             }
             GroupKey::Bookmarks => {
                 "The bookmark was moved to different targets by operations that don't \

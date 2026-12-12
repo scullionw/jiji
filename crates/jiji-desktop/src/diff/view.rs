@@ -23,7 +23,10 @@ use gpui::{
     ShapedLine, SharedString, StrikethroughStyle, Style, Task, TextAlign, TextRun,
     TransformationMatrix, Window,
 };
-use jiji_core::snapshot::FileStatus;
+use jiji_core::snapshot::{FileStatus, RegionChoice};
+
+mod controls;
+use controls::Controls;
 
 use crate::diff::highlight::Syn;
 use crate::diff::model::{
@@ -123,14 +126,14 @@ pub enum DiffEvent {
         target: DiffTarget,
     },
     /// A conflicted file's Resolve button was pressed.
-    Resolve(usize),
+    Resolve(usize, Vec<Option<RegionChoice>>),
 }
 
 /// The Resolve affordance on conflicted file headers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolveOffer {
     /// The merge tool's display name.
-    pub tool: SharedString,
+    pub tool: Option<SharedString>,
     /// The file currently handed to the tool, by path.
     pub waiting: Option<String>,
     /// Another conflict is with the tool; this one cannot start.
@@ -324,9 +327,7 @@ pub struct DiffSurface {
     selection: Option<Selection>,
     drag: Drag,
     thumb_hover: bool,
-    /// The file header under the pointer, and whether the pointer is on
-    /// its Resolve button.
-    header_hover: Option<(usize, bool)>,
+    header_hover: Option<usize>,
     tip: Option<HeaderTip>,
     /// The file under the pointer: the one whose sideways thumb shows.
     pointer_file: Option<usize>,
@@ -344,6 +345,8 @@ pub struct DiffSurface {
     find: Vec<FindMatch>,
     find_current: usize,
     resolve: Option<ResolveOffer>,
+    choices: HashMap<SharedString, Vec<Option<RegionChoice>>>,
+    region: Option<(usize, usize)>,
     active_file: usize,
     /// Dim the content: what is shown is being replaced.
     stale: bool,
@@ -388,6 +391,8 @@ impl DiffSurface {
             find: Vec::new(),
             find_current: 0,
             resolve: None,
+            choices: HashMap::new(),
+            region: None,
             active_file: 0,
             stale: false,
             shown_at: Instant::now(),
@@ -442,6 +447,15 @@ impl DiffSurface {
             self.active_file = 0;
             self.shown_at = Instant::now();
         }
+        self.region = None;
+        self.choices.retain(|path, picks| {
+            let old = self.doc.files.iter().find(|f| f.path == *path);
+            let new = doc.files.iter().find(|f| f.path == *path);
+            keep_position
+                && old.zip(new).is_some_and(|(a, b)| {
+                    a.revision == b.revision && b.regions as usize == picks.len()
+                })
+        });
         self.doc = doc;
         self.selection = None;
         self.drag = Drag::None;
@@ -903,17 +917,8 @@ impl DiffSurface {
         self.drop_tip(cx);
         let Some(geo) = self.geo else { return };
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
-        if let Some((file, on_resolve)) = self.header_at(x, y, window) {
-            // A header is the collapse toggle, except on its Resolve
-            // button.
-            if on_resolve {
-                let free = self.resolve.as_ref().is_some_and(|offer| !offer.disabled);
-                if free {
-                    cx.emit(DiffEvent::Resolve(file));
-                }
-            } else {
-                self.toggle_file(file, cx);
-            }
+        if let Some(file) = self.header_at(x, y) {
+            self.toggle_file(file, cx);
             return;
         }
         if x >= geo.right - THUMB_ZONE {
@@ -989,10 +994,8 @@ impl DiffSurface {
         self.clamp_scroll();
     }
 
-    /// The file header under a window point — a header row, or the one
-    /// pinned to the top edge — and whether the point is on its Resolve
-    /// button.
-    fn header_at(&self, x: f32, y: f32, window: &Window) -> Option<(usize, bool)> {
+    /// The file header under a point, including the pinned header.
+    fn header_at(&self, x: f32, y: f32) -> Option<usize> {
         let geo = self.geo?;
         if x < geo.left || x >= geo.right - THUMB_ZONE || y < geo.top || y >= geo.bottom {
             return None;
@@ -1001,40 +1004,14 @@ impl DiffSurface {
         if layout.rows.is_empty() {
             return None;
         }
-        let first = layout.row_at(self.scroll_y);
-        let pinned_file = layout.file_of(first);
-        let pinned_y =
-            geo.top + (layout.file_bottom(pinned_file) - self.scroll_y - HEADER_H).min(0.);
-        let (file, header_y) = if y < pinned_y + HEADER_H {
-            (pinned_file, pinned_y)
-        } else {
-            let row = layout.row_at(y - geo.top + self.scroll_y);
-            match layout.rows[row] {
-                Row::FileHeader { file } => {
-                    (file as usize, geo.top + layout.tops[row] - self.scroll_y)
-                }
-                _ => return None,
-            }
-        };
-        let model = self.doc.files.get(file)?;
-        let on_resolve = match (&self.resolve, self.metrics.as_ref()) {
-            (Some(offer), Some(metrics)) if model.has_conflict => {
-                let medium = Font {
-                    weight: FontWeight::MEDIUM,
-                    ..metrics.ui.clone()
-                };
-                let text = label(
-                    resolve_label(offer, model),
-                    &medium,
-                    XS,
-                    gpui::black(),
-                    window,
-                );
-                resolve_rect(&text, &geo, header_y).contains(&point(px(x), px(y)))
-            }
-            _ => false,
-        };
-        Some((file, on_resolve))
+        let pinned = layout.file_of(layout.row_at(self.scroll_y));
+        if y - geo.top < (layout.file_bottom(pinned) - self.scroll_y).min(HEADER_H) {
+            return Some(pinned);
+        }
+        match layout.rows[layout.row_at(y - geo.top + self.scroll_y)] {
+            Row::FileHeader { file } => Some(file as usize),
+            _ => None,
+        }
     }
 
     /// Right-click: say what is under the pointer and let the owner offer
@@ -1049,7 +1026,7 @@ impl DiffSurface {
             selection: self.selected_text(),
             ..DiffTarget::default()
         };
-        if let Some((file, _)) = self.header_at(x, y, window) {
+        if let Some(file) = self.header_at(x, y) {
             target.file = Some(file);
             target.path = self.doc.files.get(file).map(|f| f.path.to_string());
             target.on_header = true;
@@ -1089,11 +1066,7 @@ impl DiffSurface {
     ) {
         let held = event.pressed_button == Some(MouseButton::Left);
         let header = if inside && self.drag == Drag::None {
-            self.header_at(
-                f32::from(event.position.x),
-                f32::from(event.position.y),
-                window,
-            )
+            self.header_at(f32::from(event.position.x), f32::from(event.position.y))
         } else {
             None
         };
@@ -1101,7 +1074,7 @@ impl DiffSurface {
             self.header_hover = header;
             cx.notify();
         }
-        let resting = header.map(|(file, _)| file);
+        let resting = header;
         if resting != self.tip.as_ref().map(|tip| tip.file) {
             self.drop_tip(cx);
             self.tip = resting.map(|file| HeaderTip {
@@ -1282,18 +1255,19 @@ impl DiffSurface {
         }
     }
 
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        controls: &Controls,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let theme = theme(cx);
-        self.ensure_metrics(&theme, window);
-        let geo = self.geometry(bounds);
-        self.geo = Some(geo);
+        let Some(geo) = self.geo else { return };
         window.paint_quad(fill(bounds, theme.bg1));
         if self.layout().rows.is_empty() {
             return;
         }
-        self.tick_autoscroll(window, cx);
-        self.clamp_scroll();
-
         // Snap to device pixels so glyphs land on the same grid every frame.
         let scale = window.scale_factor();
         let scroll = (self.scroll_y * scale).round() / scale;
@@ -1316,7 +1290,7 @@ impl DiffSurface {
         // How far into their loops animated pictures are; `next_frame` is
         // how soon the first of those on screen moves on.
         let playing = self.shown_at.elapsed();
-        let resolve = self.resolve.clone();
+        let region = self.region;
         let collapsed = self.collapsed.clone();
         // Find matches on the rows about to paint, by line.
         let current_match = self.find.get(self.find_current).cloned();
@@ -1382,11 +1356,9 @@ impl DiffSurface {
             index: file,
             y,
             collapsed: collapsed.get(file).copied().unwrap_or(false),
-            hover: header_hover
-                .filter(|(hovered, _)| *hovered == file)
-                .map(|(_, on_resolve)| on_resolve),
+            hover: header_hover == Some(file),
             path_hit: path_hits.get(&file).copied(),
-            resolve: resolve.as_ref().filter(|_| files[file].has_conflict),
+            controls_left: controls.left.get(&layout.file_rows[file]).copied(),
         };
 
         // Headers that could not show their path whole this frame.
@@ -1406,7 +1378,9 @@ impl DiffSurface {
                             clipped.push(file);
                         }
                     }
-                    Row::Region { text, side } => {
+                    Row::Region {
+                        text, side, index, ..
+                    } => {
                         // A conflict region opens with its ordinal; each
                         // side is captioned with what it is measured from.
                         let height = if side.is_some() { SIDE_H } else { REGION_H };
@@ -1414,6 +1388,8 @@ impl DiffSurface {
                             rect(geo.left, y, geo.right, y + height),
                             if side.is_some() {
                                 theme.recess
+                            } else if region == Some((layout.file_of(row), *index)) {
+                                theme.accent_dim
                             } else {
                                 Theme::fade(theme.danger, 0.08)
                             },
@@ -1443,7 +1419,7 @@ impl DiffSurface {
                             cx,
                         )
                         .ok();
-                        if let Some(caption) = side {
+                        if let Some((_, caption)) = side {
                             label(caption.clone(), &metrics.ui, XS, theme.text3, window)
                                 .paint(
                                     point(px(x + f32::from(name.width) + 10.), px(y)),
@@ -2258,21 +2234,6 @@ fn paint_sign(
     .ok();
 }
 
-/// How wide a header's Resolve button is, and where it sits.
-fn resolve_rect(label: &ShapedLine, geo: &Geo, y: f32) -> Bounds<Pixels> {
-    let width = f32::from(label.width) + 16.;
-    let right = geo.right - THUMB_ZONE - 4.;
-    rect(right - width, y + 4., right, y + 4. + 22.)
-}
-
-fn resolve_label(offer: &ResolveOffer, file: &FileModel) -> String {
-    if offer.waiting.as_deref() == Some(file.path.as_ref()) {
-        format!("Waiting for {}…", offer.tool)
-    } else {
-        format!("Resolve in {}", offer.tool)
-    }
-}
-
 /// `text` cut to `room` points from its start, "…" standing in for what
 /// went: a path keeps the end that names the file. `None` when nothing
 /// but the ellipsis would fit.
@@ -2317,12 +2278,11 @@ struct HeaderPaint<'a> {
     index: usize,
     y: f32,
     collapsed: bool,
-    /// The pointer is over this header; `true` when on its Resolve button.
-    hover: Option<bool>,
+    hover: bool,
     /// The find query matched this file's path; `true` for the current
     /// match.
     path_hit: Option<bool>,
-    resolve: Option<&'a ResolveOffer>,
+    controls_left: Option<f32>,
 }
 
 impl HeaderPaint<'_> {
@@ -2337,7 +2297,7 @@ impl HeaderPaint<'_> {
     ) -> bool {
         let (file, y) = (self.file, self.y);
         let height = HEADER_H - 1.;
-        let fill_color = if self.hover.is_some() {
+        let fill_color = if self.hover {
             Theme::blend(theme.text1, 0.03, theme.file_head)
         } else {
             theme.file_head
@@ -2356,46 +2316,9 @@ impl HeaderPaint<'_> {
             ..metrics.ui.clone()
         };
 
-        // The right end first — the Resolve button, then +N −M and the
-        // diffstat to its left, all clear of the scroll thumb — so the path
-        // knows how much of the line is its own.
-        let mut right = geo.right - THUMB_ZONE - 4.;
-        if let Some(offer) = self.resolve {
-            let waiting = offer.waiting.as_deref() == Some(file.path.as_ref());
-            let hot = waiting || (self.hover == Some(true) && !offer.disabled);
-            let mut color = if hot {
-                theme.accent_strong
-            } else {
-                theme.text1
-            };
-            if offer.disabled && !waiting {
-                color = Theme::fade(color, 0.55);
-            }
-            let text = label(resolve_label(offer, file), &medium, XS, color, window);
-            let button = resolve_rect(&text, geo, y);
-            window.paint_quad(quad(
-                button,
-                px(4.),
-                if hot { theme.accent_dim } else { theme.btn_bg },
-                px(1.),
-                if hot {
-                    Theme::fade(theme.accent, 0.4)
-                } else {
-                    theme.border1
-                },
-                BorderStyle::default(),
-            ));
-            text.paint(
-                point(button.left() + px(8.), button.top()),
-                px(22.),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            )
-            .ok();
-            right = f32::from(button.left()) - 10.;
-        }
+        let mut right = self
+            .controls_left
+            .map_or(geo.right - THUMB_ZONE - 4., |x| x - 10.);
         // The five-block diffstat closes the line, the counts to its left.
         if file.added + file.removed > 0 {
             const BLOCK: f32 = 7.;
@@ -2448,7 +2371,7 @@ impl HeaderPaint<'_> {
             chevron.path(),
             None,
             TransformationMatrix::unit(),
-            if self.hover.is_some() {
+            if self.hover {
                 theme.text2
             } else {
                 theme.text3
@@ -2688,7 +2611,7 @@ impl Element for DiffElement {
     type RequestLayoutState = ();
     /// The whole surface, and the strip at its right edge that belongs to
     /// the scroll thumb.
-    type PrepaintState = (Hitbox, Hitbox);
+    type PrepaintState = (Hitbox, Hitbox, Controls);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -2744,7 +2667,10 @@ impl Element for DiffElement {
         strip.origin.x = bounds.right() - px(THUMB_ZONE);
         strip.size.width = px(THUMB_ZONE);
         let strip = window.insert_hitbox(strip, HitboxBehavior::Normal);
-        (surface, strip)
+        let controls = self
+            .view
+            .update(cx, |view, cx| view.controls(bounds, window, cx));
+        (surface, strip, controls)
     }
 
     fn paint(
@@ -2753,12 +2679,12 @@ impl Element for DiffElement {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        (surface, strip): &mut Self::PrepaintState,
+        (surface, strip, controls): &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.view
-            .update(cx, |view, cx| view.paint(bounds, window, cx));
+            .update(cx, |view, cx| view.paint(bounds, controls, window, cx));
 
         // The later request wins where both are hovered: text cursor over
         // the code, arrow over headers and the thumb strip.
@@ -2815,6 +2741,11 @@ impl Element for DiffElement {
                 view.update(cx, |view, cx| view.on_mouse_up(event, cx));
             }
         });
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for control in &mut controls.elements {
+                control.paint(window, cx);
+            }
+        });
     }
 }
 
@@ -2846,6 +2777,7 @@ impl Render for DiffSurface {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::scroll_top))
             .on_action(cx.listener(Self::scroll_bottom))
+            .on_key_down(cx.listener(Self::region_key))
             .on_action(cx.listener(Self::next_file))
             .on_action(cx.listener(Self::prev_file))
             .child(DiffElement { view: cx.entity() })
@@ -2926,6 +2858,64 @@ mod tests {
 
     fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
+    }
+
+    #[gpui::test]
+    fn region_choices_follow_the_conflict_and_require_apply(cx: &mut gpui::TestAppContext) {
+        use jiji_core::snapshot::{ConflictSection, ConflictSideDiff, FileDiffContent};
+        let dir = crate::testing::scratch("diff-regions");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let prepare = |key: &str| {
+            let mut diff = diff_of(&[("notes", None, &[])]);
+            let side = ConflictSideDiff {
+                label: None,
+                lines: vec![],
+            };
+            let region = ConflictSection::Region {
+                sides: vec![side; 2],
+            };
+            diff.files[0].has_conflict = true;
+            diff.files[0].content = FileDiffContent::Conflict {
+                revision: Some(key.into()),
+                sections: vec![region; 2],
+                truncated: false,
+            };
+            Prepared::new(Arc::new(diff))
+        };
+        surface.update(cx, |surface, cx| {
+            surface.set_doc(&prepare("first"), false, cx);
+            surface.set_resolve(
+                Some(ResolveOffer {
+                    tool: None,
+                    waiting: None,
+                    disabled: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let mut events = cx.events(&surface);
+        let at = surface.read_with(cx, |s, _| {
+            let geo = s.geo.unwrap();
+            point(px(geo.right - 32.), px(geo.top + HEADER_H + REGION_H / 2.))
+        });
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.simulate_keystrokes("n 2");
+        assert!(events.try_recv().is_err());
+        surface.update(cx, |s, cx| s.set_doc(&prepare("first"), true, cx));
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            DiffEvent::Resolve(
+                0,
+                vec![Some(RegionChoice::Base), Some(RegionChoice::Side(1))]
+            )
+        );
+        surface.update(cx, |s, cx| s.set_doc(&prepare("changed"), true, cx));
+        cx.simulate_keystrokes("cmd-enter");
+        assert!(events.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

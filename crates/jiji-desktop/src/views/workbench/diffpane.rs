@@ -12,13 +12,13 @@ use gpui::{
     div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Window,
 };
-use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode};
+use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode, RegionChoice};
 
 use super::{ShownDiff, WorkbenchView};
 use crate::app::{DiffKey, DiffLayout, DiffRead, UiIntent};
 use crate::diff::model::Prepared;
 use crate::diff::view::{DiffEvent, DiffTarget, ResolveOffer};
-use crate::logic::conflicts::{can_resolve, merge_tool_label};
+use crate::logic::conflicts::{can_take_side, merge_tool_label};
 use crate::logic::inspect::{find_node, range_compare_from, resolve_compare_from, CompareMode};
 use crate::logic::merge::{drawn_first_parent, is_clean_merge, parent_name};
 use crate::logic::text::short_id;
@@ -196,15 +196,11 @@ impl WorkbenchView {
                 self.diff.active_file = *file;
                 cx.notify();
             }
-            DiffEvent::Resolve(file) => {
-                let path = self
-                    .surface
-                    .read(cx)
-                    .files()
-                    .get(*file)
-                    .map(|file| file.path.to_string());
-                if let Some(path) = path {
-                    self.resolve_file(path, cx);
+            DiffEvent::Resolve(file, choices) => {
+                if let Some(file) = self.surface.read(cx).files().get(*file) {
+                    let path = file.path.to_string();
+                    let revision = file.revision.as_ref().map(ToString::to_string);
+                    self.resolve_file(path, revision, choices.clone(), cx);
                 }
             }
             DiffEvent::Context { position, target } => {
@@ -465,16 +461,27 @@ impl WorkbenchView {
     /// the action rewrites the selection.
     fn sync_resolve_offer(&mut self, cx: &mut Context<Self>) {
         let offer = self.diff.want.as_ref().and_then(|want| {
-            let tool = self.snapshot.resolve_tool.as_deref()?;
             if want.from.is_some()
                 || !self.diff.fresh()
-                || !can_resolve(&self.snapshot, Some(&want.id))
+                || !self
+                    .diff
+                    .loaded
+                    .as_ref()?
+                    .1
+                    .files
+                    .iter()
+                    .any(|file| file.has_conflict)
+                || !can_take_side(&self.snapshot, Some(&want.id))
             {
                 return None;
             }
             let resolving = self.app.read(cx).ui().resolving_conflict.clone();
             Some(ResolveOffer {
-                tool: merge_tool_label(tool).to_owned().into(),
+                tool: self
+                    .snapshot
+                    .resolve_tool
+                    .as_deref()
+                    .map(|t| merge_tool_label(t).to_owned().into()),
                 waiting: resolving
                     .as_ref()
                     .filter(|(change, _)| *change == want.id)
@@ -486,14 +493,38 @@ impl WorkbenchView {
             .update(cx, |surface, cx| surface.set_resolve(offer, cx));
     }
 
-    fn resolve_file(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(change) = self.diff.want.as_ref().map(|want| want.id.clone()) else {
+    fn resolve_file(
+        &mut self,
+        path: String,
+        revision: Option<String>,
+        choices: Vec<Option<RegionChoice>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(want) = self
+            .diff
+            .want
+            .as_ref()
+            .filter(|w| w.from.is_none() && self.diff.fresh())
+        else {
             return;
         };
+        let change = want.id.clone();
         self.diff.resolve_error = None;
-        let task = self
-            .app
-            .update(cx, |model, cx| model.resolve_conflict(change, path, cx));
+        let task = self.app.update(cx, |model, cx| {
+            if choices.is_empty() {
+                model.resolve_conflict(change, path, cx)
+            } else {
+                model.mutate(cx, move |backend, repo| {
+                    backend.resolve_regions(
+                        repo,
+                        &change,
+                        &path,
+                        revision.as_deref().unwrap_or_default(),
+                        &choices,
+                    )
+                })
+            }
+        });
         cx.spawn(async move |this, cx| {
             if let Err(error) = task.await {
                 let _ = this.update(cx, |this, cx| {

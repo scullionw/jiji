@@ -110,6 +110,16 @@ pub fn btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Btn {
 }
 
 impl Btn {
+    /// A persistent choice, also reported as pressed to assistive technology.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.states.pressed = Some(selected);
+        if selected {
+            self.primary()
+        } else {
+            self
+        }
+    }
+
     pub fn primary(mut self) -> Self {
         self.kind = BtnKind::Primary;
         self

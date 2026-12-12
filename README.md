@@ -30,8 +30,9 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   several parents (`jj new A B`), which rewrites nothing. Each action is
   one jj operation: undo it from the status bar, or restore any point in
   the operation log.
-- **Resolve conflicts.** Conflicts render as their merge structure, side by
-  side against the base. Take a side or open your merge tool.
+- **Resolve conflicts.** Pick a side for each text conflict, keep both in
+  order, or restore the base. Apply one file at a time and leave other
+  regions open. Whole-file choices and external merge tools are available too.
 - **Publish stacks.** Push a stack as one GitHub PR per change (stacks made
   with [jjpr](https://github.com/michaeldhopkins/jjpr) are recognized), follow checks
   and reviews, land one round, or let auto-land merge the whole stack. Every

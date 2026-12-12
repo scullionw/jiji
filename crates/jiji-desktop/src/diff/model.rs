@@ -207,7 +207,9 @@ pub enum Row {
         text: SharedString,
         /// A side's caption ("vs base", its label); `None` on the region's
         /// own heading.
-        side: Option<SharedString>,
+        side: Option<(usize, SharedString)>,
+        index: usize,
+        sides: usize,
     },
 }
 
@@ -332,6 +334,7 @@ pub struct FileModel {
     pub lines: Range<LineId>,
     /// How many conflict regions the file holds (conflicted files only).
     pub regions: u32,
+    pub revision: Option<SharedString>,
     pub dir: SharedString,
     pub name: SharedString,
     pub status: FileStatus,
@@ -525,7 +528,11 @@ impl DiffDoc {
                 model.images = Some([old.as_ref().map(image_side), new.as_ref().map(image_side)]);
             }
             model.lines = first_line as LineId..doc.lines.len() as LineId;
-            if let FileDiffContent::Conflict { sections, .. } = &file.content {
+            if let FileDiffContent::Conflict {
+                sections, revision, ..
+            } = &file.content
+            {
+                model.revision = revision.clone().map(SharedString::from);
                 model.regions = sections
                     .iter()
                     .filter(|section| matches!(section, ConflictSection::Region { .. }))
@@ -637,6 +644,8 @@ impl DiffDoc {
                     self.push_both(
                         || Row::Region {
                             text: heading.clone(),
+                            index: ordinal - 1,
+                            sides: sides.len(),
                             side: None,
                         },
                         false,
@@ -658,7 +667,9 @@ impl DiffDoc {
                         self.push_both(
                             || Row::Region {
                                 text: name.clone(),
-                                side: Some(caption.clone()),
+                                side: Some((index, caption.clone())),
+                                index: ordinal - 1,
+                                sides: sides.len(),
                             },
                             false,
                         );
@@ -749,6 +760,7 @@ fn file_model(file: &FileDiff, added: u32, removed: u32, max_cols: u32) -> FileM
         path: file.path.clone().into(),
         lines: 0..0,
         regions: 0,
+        revision: None,
         dir: dir.to_owned().into(),
         name: name.to_owned().into(),
         status: file.status,
@@ -1562,7 +1574,7 @@ mod tests {
                 Row::Gap { skipped, .. } => Some(format!("gap:{skipped}")),
                 Row::Line { line, .. } => Some(doc.lines[*line as usize].text.to_string()),
                 Row::Region { text, side, .. } => Some(match side {
-                    Some(side) => format!("{text} ({side})"),
+                    Some((_, side)) => format!("{text} ({side})"),
                     None => text.to_string(),
                 }),
                 _ => None,
