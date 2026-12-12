@@ -69,23 +69,13 @@ pub fn is_root_op(op: &OperationItem) -> bool {
 
 fn collapse_snapshot_runs(ops: &[OperationItem]) -> Vec<TimelineRow<'_>> {
     let mut rows = Vec::new();
-    let mut i = 0;
-    while i < ops.len() {
-        let mut j = i;
-        while j < ops.len() && ops[j].is_snapshot && !ops[j].is_current {
-            j += 1;
-        }
-        let run = &ops[i..j];
+    let quiet = |op: &OperationItem| op.is_snapshot && !op.is_current;
+    for run in ops.chunk_by(|a, b| quiet(a) && quiet(b) && a.workspace == b.workspace) {
         if run.len() >= SNAPSHOT_RUN_MIN {
             rows.push(TimelineRow::Snapshots(run));
         } else {
             rows.extend(run.iter().map(TimelineRow::Op));
         }
-        if j == i {
-            rows.push(TimelineRow::Op(&ops[i]));
-            j = i + 1;
-        }
-        i = j;
     }
     rows
 }
@@ -208,6 +198,7 @@ mod tests {
             timestamp: timestamp.into(),
             is_current: current,
             user: "me@host".into(),
+            workspace: None,
             is_snapshot: snapshot,
             effects: Vec::new(),
             more_effects: 0,
@@ -236,7 +227,7 @@ mod tests {
     #[test]
     fn snapshot_runs_collapse_but_never_swallow_the_current_operation() {
         let day = "2026-03-10T10:00:00+00:00";
-        let ops = vec![
+        let mut ops = vec![
             op("a", day, true, true),
             op("b", day, true, false),
             op("c", day, true, false),
@@ -262,6 +253,8 @@ mod tests {
         );
         assert_eq!(groups[1].label, "Yesterday");
         assert_eq!(groups[1].rows, vec![TimelineRow::Op(&ops[7])]);
+        ops[2].workspace = Some("review".into());
+        assert_eq!(collapse_snapshot_runs(&ops[1..4]).len(), 3);
     }
 
     #[test]

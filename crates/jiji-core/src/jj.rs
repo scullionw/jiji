@@ -7566,6 +7566,10 @@ fn build_operations(repo: &Arc<ReadonlyRepo>) -> Result<Vec<OperationItem>, Back
             timestamp: format_timestamp(&metadata.time.end),
             is_current: op.id() == repo.op_id(),
             user: format!("{}@{}", metadata.username, metadata.hostname),
+            workspace: metadata
+                .workspace_name
+                .as_ref()
+                .map(|name| name.as_str().to_owned()),
             is_snapshot: metadata.is_snapshot,
             effects,
             more_effects,
@@ -12842,6 +12846,8 @@ mod tests {
         let theirs = backend.open(second.path()).unwrap().working_copy;
         backend.describe(second.path(), &theirs, "theirs").unwrap();
         let head = || backend.load_repo_at_head(dir.path()).unwrap().1.op_id().clone();
+        let snapshot = backend.open(dir.path()).unwrap();
+        assert_eq!(snapshot.operations[0].workspace.as_deref(), Some("second"));
         let before = head();
 
         let err = backend.undo(dir.path()).unwrap_err();

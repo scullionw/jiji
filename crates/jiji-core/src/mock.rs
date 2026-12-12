@@ -2314,6 +2314,7 @@ fn push_op(snapshot: &mut RepoSnapshot, index: usize, description: String, effec
             timestamp: mock_op_timestamp(index),
             is_current: true,
             user: "lauf@mbp".into(),
+            workspace: Some("default".into()),
             is_snapshot: false,
             effects,
             more_effects: 0,
@@ -2845,6 +2846,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
         timestamp: timestamp.into(),
         is_current: false,
         user: "lauf@mbp".into(),
+        workspace: Some("default".into()),
         is_snapshot: false,
         effects: vec![],
         more_effects: 0,
@@ -2863,6 +2865,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
             ..op("f3c19ad42b71", "snapshot working copy", "2026-06-10T12:21:00Z")
         },
         OperationItem {
+            workspace: Some("review".into()),
             effects: vec![effect(OpEffectKind::WorkingCopy, "working copy moved")],
             ..op(
                 "8e02b6d97c44",
@@ -3059,6 +3062,7 @@ pub fn mock_snapshot_behind_trunk(repo_path: &Path) -> RepoSnapshot {
             timestamp: "2026-06-10T12:24:00Z".into(),
             is_current: true,
             user: "lauf@mbp".into(),
+            workspace: Some("default".into()),
             is_snapshot: false,
             effects: vec![
                 OpEffect {

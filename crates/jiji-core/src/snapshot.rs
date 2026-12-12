@@ -899,6 +899,9 @@ pub struct OperationItem {
     pub is_current: bool,
     /// `user@host` that recorded the operation.
     pub user: String,
+    /// The workspace that recorded this operation, when jj knows it.
+    #[serde(default)]
+    pub workspace: Option<String>,
     /// Pure working-copy snapshot operations; the timeline renders them
     /// quieter and collapses runs of them.
     pub is_snapshot: bool,

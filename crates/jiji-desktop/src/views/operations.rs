@@ -424,6 +424,9 @@ impl OperationsView {
                     .child(truncated(short_user_host(&op.user).to_owned())),
             );
         let chip = || label_box(t.text2, t.border2).gap(px(4.));
+        if let Some(name) = &op.workspace {
+            meta = meta.child(chip().max_w(px(200.)).child(truncated(format!("{name}@"))));
+        }
         for effect in &op.effects {
             let lead = match effect.kind {
                 OpEffectKind::WorkingCopy => {
@@ -472,14 +475,17 @@ impl OperationsView {
         // What a row's Restore and Revert act on, for a reader that meets
         // the buttons first.
         let spoken = format!(
-            "{}, {}{}",
+            "{}, {}{}{}",
             if op.description.is_empty() {
                 "root()".to_owned()
             } else {
                 abbreviate_hashes(&op.description)
             },
             clock_time(&op.timestamp, clock),
-            if op.is_current { ", current" } else { "" }
+            if op.is_current { ", current" } else { "" },
+            op.workspace
+                .as_ref()
+                .map_or_else(String::new, |name| format!(", workspace {name}")),
         );
         let row = div()
             .id(("op-row", index))
@@ -535,6 +541,10 @@ impl Render for OperationsView {
                     }
                     TimelineRow::Snapshots(run) => {
                         let key = run[0].id.clone();
+                        let mut label = format!("{} working-copy snapshots", run.len());
+                        if let Some(name) = &run[0].workspace {
+                            label.push_str(&format!(" · {name}@"));
+                        }
                         let expanded = self.expanded.contains(&key);
                         // Collapsed snapshot runs read like jj's elided
                         // revisions rows.
@@ -550,7 +560,7 @@ impl Render for OperationsView {
                             div()
                                 .id(SharedString::from(format!("op-run-{key}")))
                                 .role(Role::Button)
-                                .aria_label(format!("{} working-copy snapshots", run.len()))
+                                .aria_label(label.clone())
                                 .aria_expanded(expanded)
                                 .tabbable(cx)
                                 .flex()
@@ -573,7 +583,7 @@ impl Render for OperationsView {
                                         .py(px(5.))
                                         .text_size(px(TEXT_S))
                                         .text_color(t.text3)
-                                        .child(format!("{} working-copy snapshots", run.len())),
+                                        .child(truncated(label)),
                                 )
                                 .child(icon(
                                     if expanded {
