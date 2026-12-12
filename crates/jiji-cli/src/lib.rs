@@ -186,7 +186,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             search,
             offline,
         } => {
-            let snapshot = vcs.snapshot()?;
+            let snapshot = vcs.read_snapshot()?;
             let forge = read_forge(&snapshot, offline)?;
             let mut stacks = discover_stacks(&snapshot, forge.as_ref().map(|f| &f.prs));
             let local_count = stacks.iter().filter(|s| s.pr_count == 0).count();
@@ -210,7 +210,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             Ok(0)
         }
         Command::Status { head, offline } => {
-            let snapshot = vcs.snapshot()?;
+            let snapshot = vcs.read_snapshot()?;
             let forge = read_forge(&snapshot, offline)?;
             let stacks = discover_stacks(&snapshot, forge.as_ref().map(|f| &f.prs));
             let stack = select_stack(&stacks, head.as_deref())?;
@@ -311,7 +311,7 @@ fn repo_root(path: &Path) -> Result<PathBuf> {
 /// fetches, or records local changes as a side effect of reading its plan.
 fn planning_snapshot(vcs: &LocalVcs, dry_run: bool) -> Result<RepoSnapshot> {
     Ok(if dry_run {
-        vcs.snapshot()?
+        vcs.read_snapshot()?
     } else {
         vcs.backend.refresh(&vcs.path)?
     })
@@ -698,7 +698,7 @@ fn readiness(
     } else {
         Some(MutationLock::acquire(&vcs.path)?)
     };
-    let snapshot = vcs.snapshot()?;
+    let snapshot = vcs.read_snapshot()?;
     let forge = ForgeContext::connect(&snapshot)?;
     let stacks = discover_stacks(&snapshot, Some(&forge.prs));
     let plan = plan_readiness(&select_stack(&stacks, args.head.as_deref())?, target);
@@ -751,7 +751,7 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
     let target = target.clone();
     if !args.dry_run {
         LandVcs::git_fetch(vcs, &target.name)?;
-        snapshot = vcs.snapshot()?;
+        snapshot = vcs.read_snapshot()?;
         if !snapshot.git_remotes.contains(&target) {
             return Err(Error::usage(
                 "The ship destination changed while fetching, try again",
@@ -796,7 +796,7 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
 }
 
 fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
-    let snapshot = vcs.snapshot()?;
+    let snapshot = vcs.read_snapshot()?;
     let forge = ForgeContext::connect(&snapshot)?;
     let number = match &command {
         PrCommand::List => None,

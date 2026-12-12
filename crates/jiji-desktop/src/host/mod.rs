@@ -414,17 +414,6 @@ impl Host {
         self.load_and_publish(path)?;
         Ok(outcome)
     }
-
-    pub(crate) fn push_and_publish(
-        &self,
-        path: &str,
-        names: &[String],
-        remote: &str,
-    ) -> HostResult<MutationOutcome> {
-        self.mutate(path, |backend, path| {
-            backend.push_bookmarks(path, names, Some(remote))
-        })
-    }
 }
 
 /// `JIJI_MOCK_FORGE`, in a `headless` build over the mock backend: GitHub

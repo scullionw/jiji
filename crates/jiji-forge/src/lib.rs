@@ -46,6 +46,7 @@ pub mod stacks;
 pub mod submit;
 pub mod takeover;
 pub mod template;
+mod vcs;
 
 pub use auth::{
     resolve_token, ForgeAuth, ForgeStatus, KeychainTokenStore, MemoryTokenStore, ResolvedToken,
@@ -88,3 +89,4 @@ pub use takeover::{
     TakeOverOutcome, TakeOverPlan, TakeOverStep, TakeOverTarget, TakeOverVcs,
 };
 pub use template::{new_pr_body, pr_template_candidates, PrTemplate};
+pub use vcs::WorkflowRepo;

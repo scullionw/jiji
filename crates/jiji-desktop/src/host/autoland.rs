@@ -10,7 +10,7 @@ use jiji_forge::{
     AutoLandState, AutoLandStatus, LandOptions, MutationLock, StopSignal,
 };
 
-use super::forge::{HostVcs, OpenPrs};
+use super::forge::OpenPrs;
 use super::{CommandError, Host, HostEvent, HostResult};
 
 pub enum Watch {
@@ -179,10 +179,7 @@ impl Host {
             let head_bookmark = head_bookmark.to_owned();
             std::thread::spawn(move || {
                 let _lock = lock;
-                let vcs = HostVcs {
-                    host: &host,
-                    repo_path: repo_path.clone(),
-                };
+                let vcs = host.vcs(&repo_path);
                 let forge = client.land(&repo);
                 let prs = OpenPrs {
                     client: &*client,

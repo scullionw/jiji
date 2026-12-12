@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use jiji_core::snapshot::{GitRemote, LandedCheck, RepoSnapshot, TakeOverRequest, TipCheck};
+use jiji_core::snapshot::{GitRemote, RepoSnapshot};
 use jiji_core::BackendError;
 use jiji_forge::github::feedback::Feedback;
 use jiji_forge::{
@@ -16,10 +16,10 @@ use jiji_forge::{
     no_github_remote, plan_give_back, plan_land, plan_ship, plan_submit, plan_take_over,
     pr_template_candidates, resolve_token, AutoLandPrs, CiRerunReport, ForgeAuth, ForgeError,
     ForgeRepo, ForgeStatus, GitHubClient, KeychainTokenStore, LandForge, LandOptions, LandOutcome,
-    LandPlan, LandRepoForge, LandVcs, PrSummary, PrTemplate, PublishStack, RepoForge, RepoPrState,
-    ReadinessForge, ReadinessPlan, ResolvedToken, ShipOutcome, ShipPlan, ShipVcs, SubmitForge, SubmitHead, SubmitOptions,
-    SubmitOutcome, SubmitPlan, SubmitVcs, TakeOverOutcome, TakeOverPlan, TakeOverTarget,
-    TakeOverVcs, TokenSource, TokenStore as _,
+    LandPlan, LandRepoForge, PrSummary, PrTemplate, PublishStack, ReadinessForge, ReadinessPlan,
+    RepoForge, RepoPrState, ResolvedToken, ShipOutcome, ShipPlan, SubmitForge, SubmitHead,
+    SubmitOptions, SubmitOutcome, SubmitPlan, TakeOverOutcome, TakeOverPlan, TakeOverTarget,
+    TokenSource, TokenStore as _,
 };
 
 use super::{CommandError, Host, HostResult};
@@ -310,6 +310,13 @@ fn plan_stale(what: &str, verb: &str) -> CommandError {
 }
 
 impl Host {
+    pub(super) fn vcs<'a>(&'a self, repo_path: &'a str) -> HostVcs<'a> {
+        HostVcs {
+            host: self,
+            repo_path,
+        }
+    }
+
     /// The GitHub repo behind an open repo's remotes, when there is one.
     pub(crate) fn detected_repo(&self, repo_path: &str) -> Option<ForgeRepo> {
         let remotes = self.current_git_remotes(repo_path);
@@ -483,10 +490,7 @@ impl Host {
         if fresh.actions != plan.actions {
             return Err(plan_stale("The stack or its pull requests", "publish"));
         }
-        let vcs = HostVcs {
-            host: self,
-            repo_path: repo_path.to_owned(),
-        };
+        let vcs = self.vcs(repo_path);
         execute_submit(&fresh, &vcs, &*forge).map_err(Into::into)
     }
 
@@ -584,10 +588,7 @@ impl Host {
                 },
             ));
         }
-        let vcs = HostVcs {
-            host: self,
-            repo_path: repo_path.to_owned(),
-        };
+        let vcs = self.vcs(repo_path);
         execute_take_over(&fresh, &vcs).map_err(Into::into)
     }
 
@@ -625,10 +626,7 @@ impl Host {
         let forge = client.land(&repo);
         // Planning asks the repository whether merges GitHub reports are
         // on trunk here; it reads, nothing more.
-        let vcs = HostVcs {
-            host: self,
-            repo_path: repo_path.to_owned(),
-        };
+        let vcs = self.vcs(repo_path);
         let plan = plan_land(
             &snapshot,
             &prs,
@@ -654,10 +652,7 @@ impl Host {
         let snapshot = plan.refresh(self, repo_path, "land")?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let forge = client.land(&repo);
-        let vcs = HostVcs {
-            host: self,
-            repo_path: repo_path.to_owned(),
-        };
+        let vcs = self.vcs(repo_path);
         let fresh = plan_land(
             &snapshot,
             &prs,
@@ -729,10 +724,7 @@ impl Host {
         if fresh.actions != preview.actions {
             return Err(plan_stale("The stack or its pull requests", "ship"));
         }
-        let vcs = HostVcs {
-            host: self,
-            repo_path: repo_path.to_owned(),
-        };
+        let vcs = self.vcs(repo_path);
         let forge = side
             .as_ref()
             .zip(repo.as_ref())
@@ -750,12 +742,26 @@ impl Host {
 /// the snapshot republishes to every surface after each step. The repo path
 /// is pinned at construction, so a flow in progress keeps mutating its own
 /// repo while other tabs own the screen.
-pub(crate) struct HostVcs<'a> {
-    pub(crate) host: &'a Host,
-    pub(crate) repo_path: String,
+pub(super) struct HostVcs<'a> {
+    host: &'a Host,
+    repo_path: &'a str,
 }
 
-impl HostVcs<'_> {
+impl jiji_forge::WorkflowRepo for HostVcs<'_> {
+    fn backend(&self) -> &dyn jiji_core::RepoBackend {
+        self.host.backend()
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.repo_path.as_ref()
+    }
+
+    fn read_snapshot(&self) -> Result<RepoSnapshot, BackendError> {
+        self.host
+            .workflow_snapshot(self.repo_path)
+            .map(|snapshot| (*snapshot).clone())
+    }
+
     fn run(
         &self,
         action: impl FnOnce(
@@ -764,159 +770,9 @@ impl HostVcs<'_> {
         ) -> Result<jiji_core::snapshot::MutationOutcome, BackendError>,
     ) -> Result<String, BackendError> {
         self.host
-            .mutate(&self.repo_path, action)
+            .mutate(self.repo_path, action)
             .map(|outcome| outcome.summary)
             .map_err(|err| BackendError::MutationFailed(err.message))
-    }
-}
-
-impl SubmitVcs for HostVcs<'_> {
-    fn push_bookmarks(&self, bookmarks: &[String], remote: &str) -> Result<String, BackendError> {
-        self.host
-            .push_and_publish(&self.repo_path, bookmarks, remote)
-            .map(|outcome| outcome.summary)
-            .map_err(|err| BackendError::MutationFailed(err.message))
-    }
-
-    fn create_bookmark(&self, name: &str, change: &str) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.create_bookmark(path, name, change))
-    }
-}
-
-impl TakeOverVcs for HostVcs<'_> {
-    fn fetch_branch(&self, remote: &str, bookmark: &str) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.git_fetch_branch(path, remote, bookmark))
-    }
-
-    fn take_over(&self, request: &TakeOverRequest<'_>) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.take_over_branch(path, request))
-    }
-
-    fn give_back(&self, bookmark: &str, remote: &str, number: u64) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.give_back_branch(path, bookmark, remote, number))
-    }
-}
-
-impl LandVcs for HostVcs<'_> {
-    fn git_fetch(&self, remote: &str) -> Result<String, BackendError> {
-        let remotes = vec![remote.to_owned()];
-        self.run(|backend, path| backend.git_fetch(path, Some(&remotes)))
-    }
-
-    fn snapshot(&self) -> Result<RepoSnapshot, BackendError> {
-        self.host
-            .workflow_snapshot(&self.repo_path)
-            .map(|snapshot| (*snapshot).clone())
-    }
-
-    fn rebase_onto_trunk(
-        &self,
-        remote: &str,
-        trunk: &str,
-        root_change: &str,
-        landed: &[String],
-    ) -> Result<String, BackendError> {
-        // Onto the plan's trunk branch as the remote has it after the
-        // fetch, the commit the landing was checked against. Not onto
-        // `trunk()` or the local trunk bookmark: a fetch can change what
-        // the first names, and both can be ahead with commits nobody
-        // pushed.
-        self.run(|backend, path| {
-            backend.rebase_onto_trunk(path, remote, trunk, root_change, landed)
-        })
-    }
-
-    fn push_bookmarks(&self, bookmarks: &[String], remote: &str) -> Result<String, BackendError> {
-        SubmitVcs::push_bookmarks(self, bookmarks, remote)
-    }
-
-    fn delete_bookmark_at(&self, name: &str, commit: &str) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.delete_bookmark_at(path, name, commit))
-    }
-
-    fn abandon_changes(&self, commits: &[String]) -> Result<String, BackendError> {
-        // The sweep after a landing: refused while anything else sits on
-        // the landed commits.
-        self.run(|backend, path| backend.abandon_landed(path, commits))
-    }
-
-    fn resting_on(&self, commits: &[String]) -> Result<Vec<String>, BackendError> {
-        self.host
-            .backend()
-            .branches_resting_on(std::path::Path::new(&self.repo_path), commits)
-    }
-
-    fn landed(
-        &self,
-        remote: &str,
-        trunk: &str,
-        landing: &str,
-        head: &str,
-        bottom: &str,
-        top: &str,
-    ) -> Result<LandedCheck, BackendError> {
-        self.host.backend().landed_check(
-            std::path::Path::new(&self.repo_path),
-            remote,
-            trunk,
-            landing,
-            head,
-            bottom,
-            top,
-        )
-    }
-
-    fn lands_as_tip(
-        &self,
-        remote: &str,
-        trunk: &str,
-        bottom: &str,
-        first_top: &str,
-        tip: &str,
-    ) -> Result<TipCheck, BackendError> {
-        self.host.backend().lands_as_tip(
-            std::path::Path::new(&self.repo_path),
-            remote,
-            trunk,
-            bottom,
-            first_top,
-            tip,
-        )
-    }
-}
-
-impl ShipVcs for HostVcs<'_> {
-    fn snapshot(&self) -> Result<RepoSnapshot, BackendError> {
-        LandVcs::snapshot(self)
-    }
-
-    fn rebase_onto_trunk(&self, root_change: &str) -> Result<String, BackendError> {
-        // Ship moves the local trunk bookmark onto the stack and pushes
-        // it, so the stack goes onto that bookmark, unpushed commits and
-        // all: they ship with it.
-        let trunk_target = LandVcs::snapshot(self)?
-            .bookmarks
-            .iter()
-            .find(|b| b.is_trunk)
-            .map(|b| b.target.clone())
-            .ok_or_else(|| {
-                BackendError::MutationFailed(
-                    "the repository has no trunk bookmark to rebase onto".into(),
-                )
-            })?;
-        self.run(|backend, path| backend.rebase_change(path, root_change, &trunk_target))
-    }
-
-    fn move_bookmark(&self, name: &str, to_change: &str) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.move_bookmark(path, name, to_change))
-    }
-
-    fn push_bookmarks(&self, bookmarks: &[String], remote: &str) -> Result<String, BackendError> {
-        SubmitVcs::push_bookmarks(self, bookmarks, remote)
-    }
-
-    fn new_change(&self, parent_change: &str) -> Result<String, BackendError> {
-        self.run(|backend, path| backend.new_change(path, parent_change))
     }
 }
 
