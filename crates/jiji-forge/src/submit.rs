@@ -720,10 +720,6 @@ pub fn plan_submit(
     pr_template: Option<&PrTemplate>,
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
-    // A branch that was taken over has the pull request it was taken
-    // over for, whatever else was opened from it since.
-    let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
-    let prs: &RepoPrState = &chosen;
     // GitHub's batched list holds at most the hundred most recently
     // updated open pull requests. One it left out can still be closed by
     // this publish, and that takes its base being a branch the publish
@@ -747,7 +743,12 @@ pub fn plan_submit(
     } else {
         None
     };
-    let prs = completed.as_ref().unwrap_or(prs);
+    // The rebuilt index prefers the newest PR on each branch. Pin any
+    // takeover to its recorded PR only after all results are in.
+    let chosen = crate::takeover::for_plans(
+        completed.as_ref().unwrap_or(prs), snapshot, Some(&repo.remote),
+    );
+    let prs = chosen.as_ref();
     let (planned, mut warnings) = planned_segments(snapshot, prs, head)?;
     let head_bookmark = planned
         .last()
@@ -5853,6 +5854,12 @@ mod tests {
             plan.actions
         );
         assert_eq!(about_taking_over(&plan).len(), 1, "{:?}", plan.warnings);
+
+        let mut partial = with_another.clone();
+        partial.report.truncated = true;
+        let completed = plan_through(&snap, &partial, "their-fix", StackLink::Follow);
+        assert_eq!(completed.segments, plan.segments);
+        assert_eq!(completed.actions, plan.actions);
 
         // The record is of a branch on one remote. Where it was taken
         // over from another one (a second GitHub repository with a
