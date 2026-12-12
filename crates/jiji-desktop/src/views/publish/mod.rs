@@ -84,6 +84,7 @@ pub struct PublishView {
     plan_loading: bool,
     plan_error: Option<String>,
     publishing: bool,
+    changing_readiness: bool,
     outcome: Option<SubmitOutcome>,
     plan_seq: u64,
 
@@ -274,6 +275,7 @@ impl PublishView {
             plan_loading: false,
             plan_error: None,
             publishing: false,
+            changing_readiness: false,
             outcome: None,
             plan_seq: 0,
             land_for: None,
@@ -341,7 +343,12 @@ impl PublishView {
     }
 
     fn executing(&self) -> bool {
-        self.publishing || self.landing || self.shipping || self.queueing || self.taking_over
+        self.publishing
+            || self.changing_readiness
+            || self.landing
+            || self.shipping
+            || self.queueing
+            || self.taking_over
     }
 
     fn selected_stack(&self) -> Option<Cow<'_, PublishStack>> {
@@ -1601,6 +1608,40 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(bench.land(cx).head_bookmark, "diff-virtualization");
         assert!(fixture.take_asked().is_empty());
+        let _ = std::fs::remove_dir_all(bench.dir);
+    }
+
+    #[gpui::test]
+    fn review_status_changes_only_the_confirmed_pull_requests(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        fixture.pull(42, |p| p.summary.is_draft = true);
+        let bench = bench("publish-readiness", &fixture, true, cx);
+        let ask = |target, answer, cx: &mut TestAppContext| {
+            bench
+                ._window
+                .update(cx, |_, window, cx| {
+                    bench.publish.update(cx, |view, cx| {
+                        let plan =
+                            jiji_forge::plan_readiness(&view.selected_stack().unwrap(), target);
+                        view.confirm_readiness(plan, window, cx);
+                    });
+                })
+                .unwrap();
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+        };
+        use jiji_forge::PrReadiness::*;
+        ask(Draft, "Cancel", cx);
+        assert!(fixture.take_asked().is_empty());
+        ask(Draft, "Convert to draft", cx);
+        assert_eq!(fixture.take_asked(), ["draft #41"]);
+        ask(ReadyForReview, "Mark ready", cx);
+        assert_eq!(fixture.take_asked(), ["ready #41", "ready #42"]);
+        assert!(bench
+            .land(cx)
+            .segments
+            .iter()
+            .all(|s| !s.pr.as_ref().unwrap().is_draft));
         let _ = std::fs::remove_dir_all(bench.dir);
     }
 

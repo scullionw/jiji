@@ -16,7 +16,7 @@ use jiji_forge::{
     pr_template_candidates, resolve_token, AutoLandPrs, CiRerunReport, ForgeAuth, ForgeError,
     ForgeRepo, ForgeStatus, GitHubClient, KeychainTokenStore, LandForge, LandOptions, LandOutcome,
     LandPlan, LandRepoForge, LandVcs, PrSummary, PrTemplate, PublishStack, RepoForge, RepoPrState,
-    ResolvedToken, ShipOutcome, ShipPlan, ShipVcs, SubmitForge, SubmitHead, SubmitOptions,
+    ReadinessForge, ReadinessPlan, ResolvedToken, ShipOutcome, ShipPlan, ShipVcs, SubmitForge, SubmitHead, SubmitOptions,
     SubmitOutcome, SubmitPlan, SubmitVcs, TakeOverOutcome, TakeOverPlan, TakeOverTarget,
     TakeOverVcs, TokenSource, TokenStore as _,
 };
@@ -46,6 +46,9 @@ pub trait Forge: Send + Sync {
     }
 }
 
+pub trait Publishing: SubmitForge + ReadinessForge + jiji_forge::ShipForge {}
+impl<T: SubmitForge + ReadinessForge + jiji_forge::ShipForge> Publishing for T {}
+
 /// What the host asks of the forge with a token in hand, and the engines'
 /// own seams over the same connection.
 pub trait ForgeClient: Send + Sync {
@@ -58,9 +61,8 @@ pub trait ForgeClient: Send + Sync {
     fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary, ForgeError>;
     /// Re-run the failed CI on a pull request's head commit.
     fn rerun_failed_ci(&self, repo: &ForgeRepo, head: &str) -> Result<CiRerunReport, ForgeError>;
-    fn submit<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn SubmitForge + 'a>;
+    fn publishing<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn Publishing + 'a>;
     fn land<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn LandForge + 'a>;
-    fn ship<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn jiji_forge::ShipForge + 'a>;
 }
 
 /// GitHub, with the user's own token: the keychain's, the environment's,
@@ -127,16 +129,12 @@ impl ForgeClient for GitHubClient {
         jiji_forge::rerun_failed_ci(self, repo, head)
     }
 
-    fn submit<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn SubmitForge + 'a> {
+    fn publishing<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn Publishing + 'a> {
         Box::new(RepoForge { client: self, repo })
     }
 
     fn land<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn LandForge + 'a> {
         Box::new(LandRepoForge { client: self, repo })
-    }
-
-    fn ship<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn jiji_forge::ShipForge + 'a> {
-        Box::new(RepoForge { client: self, repo })
     }
 }
 
@@ -390,7 +388,7 @@ impl Host {
         let snapshot = self.workflow_snapshot(repo_path)?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let template = self.pr_template(repo_path);
-        let forge = client.submit(&repo);
+        let forge = client.publishing(&repo);
         plan_submit(
             &snapshot,
             &prs,
@@ -415,7 +413,7 @@ impl Host {
         let snapshot = self.workflow_snapshot(repo_path)?;
         let (repo, client, prs) = self.submit_context(repo_path)?;
         let template = self.pr_template(repo_path);
-        let forge = client.submit(&repo);
+        let forge = client.publishing(&repo);
         let fresh = plan_submit(
             &snapshot,
             &prs,
@@ -433,6 +431,36 @@ impl Host {
             repo_path: repo_path.to_owned(),
         };
         execute_submit(&fresh, &vcs, &*forge).map_err(Into::into)
+    }
+
+    /// PR numbers belong to one upstream repository even if a remote is edited.
+    pub fn set_readiness(
+        &self,
+        path: &str,
+        expected: &ForgeRepo,
+        plan: &ReadinessPlan,
+    ) -> HostResult<()> {
+        let (repo, client) = self.forge_client(path)?;
+        if repo != *expected {
+            return Err(plan_stale("The GitHub repository", "change review status"));
+        }
+        let outcome = jiji_forge::execute_readiness(plan, &*client.publishing(&repo))?;
+        if outcome.failed {
+            let errors = outcome
+                .steps
+                .into_iter()
+                .filter(|step| step.status == jiji_forge::SubmitStepStatus::Failed)
+                .map(|step| {
+                    format!(
+                        "#{} — {}",
+                        step.action.number(),
+                        step.detail.unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>();
+            return Err(CommandError::new("readiness_failed", errors.join("\n")));
+        }
+        Ok(())
     }
 
     /// Look up a PR directly, including closed pull requests.
@@ -647,8 +675,13 @@ impl Host {
             host: self,
             repo_path: repo_path.to_owned(),
         };
-        let forge = side.as_ref().map(|(client, _)| client.ship(&repo));
-        execute_ship(&fresh, &vcs, forge.as_deref()).map_err(Into::into)
+        let forge = side.as_ref().map(|(client, _)| client.publishing(&repo));
+        execute_ship(
+            &fresh,
+            &vcs,
+            forge.as_deref().map(|f| f as &dyn jiji_forge::ShipForge),
+        )
+        .map_err(Into::into)
     }
 }
 

@@ -29,7 +29,7 @@ use jiji_forge::{
     ReviewDecision, StackCommentSource, StackSeat, SubmitForge, TokenSource,
 };
 
-use crate::host::forge::{Forge, ForgeClient};
+use crate::host::forge::{Forge, ForgeClient, Publishing};
 
 /// A GitHub a test sets up. Clones share it: the test keeps one to change
 /// what GitHub says and to read what it was asked.
@@ -309,6 +309,27 @@ impl Forge for Fixture {
     }
 }
 
+impl jiji_forge::ReadinessForge for Fixture {
+    fn pr_draft_state(&self, number: u64) -> Result<jiji_forge::PrDraftState, ForgeError> {
+        self.with_pull(number, |pull| jiji_forge::PrDraftState {
+            node_id: node_id(number),
+            open: pull.summary.state == PrState::Open,
+            is_draft: pull.summary.is_draft,
+        })
+    }
+
+    fn mark_ready(&self, node_id: &str) -> Result<(), ForgeError> {
+        LandForge::mark_ready(self, node_id)
+    }
+
+    fn convert_to_draft(&self, node_id: &str) -> Result<(), ForgeError> {
+        let number = number_of(node_id).unwrap();
+        self.with_pull(number, |pull| pull.summary.is_draft = true)?;
+        self.ask(format!("draft #{number}"));
+        Ok(())
+    }
+}
+
 impl ForgeClient for Fixture {
     fn viewer(&self) -> Result<String, ForgeError> {
         Ok(self.github().login.clone())
@@ -363,15 +384,11 @@ impl ForgeClient for Fixture {
         Ok(report)
     }
 
-    fn submit<'a>(&'a self, _: &'a ForgeRepo) -> Box<dyn SubmitForge + 'a> {
+    fn publishing<'a>(&'a self, _: &'a ForgeRepo) -> Box<dyn Publishing + 'a> {
         Box::new(self.clone())
     }
 
     fn land<'a>(&'a self, _: &'a ForgeRepo) -> Box<dyn LandForge + 'a> {
-        Box::new(self.clone())
-    }
-
-    fn ship<'a>(&'a self, _: &'a ForgeRepo) -> Box<dyn jiji_forge::ShipForge + 'a> {
         Box::new(self.clone())
     }
 }

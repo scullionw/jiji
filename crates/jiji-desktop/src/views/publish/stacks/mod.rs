@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use gpui::{div, prelude::*, px, Anchor, AnyElement, Context, FontWeight, Window};
 use jiji_core::snapshot::RepoSnapshot;
 use jiji_forge::{
-    AutoLandStatus, LandAction, LandSegment, PublishStack, SubmitHead, SubmitOptions,
+    plan_readiness, AutoLandStatus, LandAction, LandSegment, PrReadiness, PublishStack,
+    ReadinessPlan, SubmitHead, SubmitOptions,
 };
 
 use self::ledger::{Columns, Line};
@@ -322,6 +323,82 @@ impl PublishView {
         .detach();
     }
 
+    pub(super) fn confirm_readiness(
+        &mut self,
+        plan: ReadinessPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = self.app.read(cx);
+        let Some(path) = model.repo_path() else {
+            return;
+        };
+        let Some(repo) = model.forge.status.as_ref().and_then(|s| s.repo.clone()) else {
+            return;
+        };
+        if self.executing() || self.job_active(cx) || plan.actions.is_empty() {
+            return;
+        }
+        let (action, title) = match plan.target {
+            PrReadiness::ReadyForReview => ("Mark ready", "Mark ready for review on GitHub?"),
+            PrReadiness::Draft => ("Convert to draft", "Convert to draft on GitHub?"),
+        };
+        let numbers = plan
+            .actions
+            .iter()
+            .map(|step| format!("#{}", step.number()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let detail = format!(
+            "{}/{} · {numbers}\nNo branches will be pushed.",
+            repo.owner, repo.name
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            title,
+            Some(&detail),
+            &[action, "Cancel"],
+            cx,
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let Ok(Some(task)) = this.update(cx, |this, cx| {
+                if this.executing()
+                    || this.job_active(cx)
+                    || this.repo_path(cx).as_ref() != Some(&path)
+                {
+                    return None;
+                }
+                this.changing_readiness = true;
+                cx.notify();
+                let path = path.clone();
+                Some(
+                    this.app
+                        .read(cx)
+                        .bg(cx, move |host| host.set_readiness(&path, &repo, &plan)),
+                )
+            }) else {
+                return;
+            };
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.changing_readiness = false;
+                if this.repo_path(cx).as_ref() == Some(&path) {
+                    if let Err(err) = result {
+                        this.app
+                            .update(cx, |model, cx| model.set_error(err.message, cx));
+                    }
+                    this.refresh_selected(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The stack's header: its mark and title, what it is, and the ways
     /// to act on it — the mode, the workbench, the rest.
     fn render_header(
@@ -532,6 +609,28 @@ impl PublishView {
                         this.load_ship_plan(head_change.clone(), cx)
                     }))
                 };
+                let mut menu = popover(cx).min_w(px(220.)).p(px(4.)).child(ship);
+                if !executing && !self.job_active(cx) {
+                    for (id, target, label) in [
+                        (
+                            "stack-ready",
+                            PrReadiness::ReadyForReview,
+                            "Mark ready for review",
+                        ),
+                        ("stack-draft", PrReadiness::Draft, "Convert to draft"),
+                    ] {
+                        let plan = plan_readiness(stack, target);
+                        if !plan.actions.is_empty() {
+                            let text = format!("{label} ({})…", plan.actions.len());
+                            menu = menu.child(menu_row(id, None, text, cx).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.more.close(window, cx);
+                                    this.confirm_readiness(plan.clone(), window, cx);
+                                },
+                            )));
+                        }
+                    }
+                }
                 more = more.child(popover_layer(
                     Anchor::TopRight,
                     30.,
@@ -539,7 +638,7 @@ impl PublishView {
                         "stack-more-menu",
                         gpui::Role::Menu,
                         "More stack actions",
-                        popover(cx).min_w(px(220.)).p(px(4.)).child(ship),
+                        menu,
                     ),
                     cx.listener(|this, _, window, cx| {
                         this.more.close(window, cx);
