@@ -23,9 +23,7 @@ use jj_lib::conflicts::{
 };
 use jj_lib::copies::{CopiesTreeDiffEntry, CopiesTreeDiffEntryPath, CopyOperation, CopyRecords};
 use jj_lib::diff::{ContentDiff, DiffHunkKind};
-use jj_lib::diff_presentation::unified::{
-    git_diff_part, unified_diff_hunks, DiffLineType, GitDiffPart,
-};
+use jj_lib::diff_presentation::unified::{git_diff_part, GitDiffPart};
 use jj_lib::diff_presentation::LineCompareMode;
 use jj_lib::evolution;
 use jj_lib::fileset::{self, FilesetDiagnostics, FilesetParseContext};
@@ -77,6 +75,8 @@ use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset
 use crate::snapshot::*;
 
 mod conflicts;
+mod hunks;
+use hunks::line_hunks;
 pub mod hidden;
 mod taken;
 
@@ -5988,12 +5988,9 @@ fn file_diff_content(
         return Ok(FileDiffContent::TooLarge);
     }
 
-    let raw_hunks = unified_diff_hunks(
-        MergeDiff::new(
-            left.content.contents.as_ref(),
-            right.content.contents.as_ref(),
-        ),
-        DIFF_CONTEXT_LINES,
+    let raw_hunks = line_hunks(
+        &left.content.contents,
+        &right.content.contents,
         LineCompareMode::Exact,
     );
 
@@ -6047,28 +6044,13 @@ fn file_diff_content(
             }
             previous_start = start;
         }
-        // Only the line structure comes from jj-lib. Its intraline tokens
-        // word-diff a changed region's whole removed run against its whole
-        // added run, letting matches jump across line boundaries; the
-        // refinement below re-derives emphasis per paired line instead.
-        let lines: Vec<(DiffLineKind, String)> = hunk
+        let lines: Vec<_> = hunk
             .lines
             .iter()
             .take(take)
-            .map(|(line_type, tokens)| {
-                let kind = match line_type {
-                    DiffLineType::Context => DiffLineKind::Context,
-                    DiffLineType::Removed => DiffLineKind::Removed,
-                    DiffLineType::Added => DiffLineKind::Added,
-                };
-                let mut text = String::new();
-                for (_, chunk) in tokens {
-                    text.push_str(&String::from_utf8_lossy(chunk));
-                }
-                if text.ends_with('\n') {
-                    text.pop();
-                }
-                (kind, text)
+            .map(|&(kind, bytes)| {
+                let text = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+                (kind, String::from_utf8_lossy(text).into_owned())
             })
             .collect();
         hunks.push(DiffHunk {
@@ -6494,11 +6476,7 @@ fn splice_hunks(
              check the whole file instead"
         )));
     }
-    let raw_hunks = unified_diff_hunks(
-        MergeDiff::new(before_content.into(), after_content.into()),
-        DIFF_CONTEXT_LINES,
-        LineCompareMode::Exact,
-    );
+    let raw_hunks = line_hunks(before_content, after_content, LineCompareMode::Exact);
     let mut chosen = vec![HunkPick::Unselected; raw_hunks.len()];
     for want in wanted {
         let starts = (want.old_start as usize, want.new_start as usize);
@@ -6539,7 +6517,7 @@ fn splice_hunks(
                                  hunks — the change moved; refresh and try again"
                             )));
                         }
-                        Some((DiffLineType::Context, _)) => {
+                        Some((DiffLineKind::Context, _)) => {
                             return Err(BackendError::MutationFailed(format!(
                                 "a context line of {display} was selected — only \
                                  added or removed lines carry a change to pick"
@@ -6563,7 +6541,7 @@ fn splice_hunks(
                     .iter()
                     .enumerate()
                     .all(|(index, (line_type, _))| {
-                        matches!(line_type, DiffLineType::Context) || picked[index]
+                        matches!(line_type, DiffLineKind::Context) || picked[index]
                     })
             }
         });
@@ -6587,7 +6565,7 @@ fn splice_hunks(
         for line in &left_lines[cursor..hunk.left_line_range.start] {
             content.extend_from_slice(line);
         }
-        for (index, (line_type, tokens)) in hunk.lines.iter().enumerate() {
+        for (index, (line_type, bytes)) in hunk.lines.iter().enumerate() {
             // A picked line's change applies on the `keep_wanted` side and
             // stays behind on the other; unpicked lines the reverse. An
             // applied removal drops the old line, an applied addition
@@ -6598,14 +6576,12 @@ fn splice_hunks(
                 HunkPick::Lines(picked) => picked[index] == keep_wanted,
             };
             let emit = match line_type {
-                DiffLineType::Context => true,
-                DiffLineType::Removed => !applies,
-                DiffLineType::Added => applies,
+                DiffLineKind::Context => true,
+                DiffLineKind::Removed => !applies,
+                DiffLineKind::Added => applies,
             };
             if emit {
-                for (_, text) in tokens {
-                    content.extend_from_slice(text);
-                }
+                content.extend_from_slice(bytes);
             }
         }
         cursor = hunk.left_line_range.end;
