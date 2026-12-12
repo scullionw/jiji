@@ -186,6 +186,7 @@ impl DiffSurface {
         if self.layout().rows.is_empty() {
             return out;
         }
+        self.reflow(geo, window);
         self.tick_autoscroll(window, cx);
         self.clamp_scroll();
         if self.stale {

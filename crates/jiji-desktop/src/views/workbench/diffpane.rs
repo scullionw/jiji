@@ -781,7 +781,33 @@ impl WorkbenchView {
                 "Show the file tree"
             })
             .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!on, cx)));
-        h_flex().gap(px(2.)).child(spaces).child(tree)
+        let wrap = self.surface.read(cx).wrap;
+        let wrapping = icon_btn("soft-wrap", IconName::Wrap)
+            .size(24., 14.)
+            .on(wrap)
+            .pressed(wrap)
+            .tooltip(if wrap {
+                "Turn off soft wrap"
+            } else {
+                "Wrap long lines"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_wrap(!wrap, cx);
+                this.app
+                    .update(cx, |m, _| m.store.set_pref("diff.wrap", &!wrap));
+            }));
+        h_flex()
+            .gap(px(2.))
+            .child(spaces)
+            .child(wrapping)
+            .child(tree)
+    }
+
+    pub(super) fn set_wrap(&self, wrap: bool, cx: &mut Context<Self>) {
+        for surface in [&self.surface, &self.evolution.surface] {
+            surface.update(cx, |s, cx| s.set_wrap(wrap, cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn layout_toggle(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

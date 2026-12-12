@@ -3,10 +3,8 @@
 //! gaps, similarity-paired split rows), flattened into one row list per
 //! layout.
 //!
-//! Lines never wrap, so every row kind has a fixed height and a run of rows
-//! has an exact height without laying anything out. That is what makes the
-//! windowing trivial here: `tops` is a prefix sum, the first visible row is
-//! a binary search, and nothing off screen is ever shaped or painted.
+//! A prefix sum of visual heights locates the first visible row by binary
+//! search. Soft wraps change those heights, never the source row indices.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -242,6 +240,8 @@ pub struct Layout {
     pub file_rows: Vec<usize>,
     /// The file each row belongs to.
     row_files: Vec<u32>,
+    /// Display byte offsets of continuation rows. Unwrapped lines have no entry.
+    wraps: HashMap<LineId, Vec<usize>>,
 }
 
 impl Layout {
@@ -251,6 +251,7 @@ impl Layout {
             tops: vec![0.],
             file_rows: Vec::new(),
             row_files: Vec::new(),
+            wraps: HashMap::new(),
         }
     }
 
@@ -311,6 +312,44 @@ impl Layout {
             }
         }
         out
+    }
+
+    pub fn breaks(&self, id: LineId) -> &[usize] {
+        self.wraps.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn fragment(&self, id: LineId, part: usize, len: usize) -> Range<usize> {
+        let cuts = self.breaks(id);
+        let from = if part == 0 {
+            0
+        } else {
+            cuts.get(part - 1).copied().unwrap_or(len)
+        };
+        from..cuts.get(part).copied().unwrap_or(len)
+    }
+
+    /// Keep paired rows aligned by giving each the taller side's height.
+    pub fn wrap(&mut self, mut measure: impl FnMut(LineId, bool) -> Vec<usize>) {
+        for (i, row) in self.rows.iter().enumerate() {
+            let mut parts = 0;
+            let mut add = |id, split| {
+                let breaks = measure(id, split);
+                if !breaks.is_empty() {
+                    parts = parts.max(breaks.len());
+                    self.wraps.insert(id, breaks);
+                }
+            };
+            match row {
+                Row::Line { line, .. } => add(*line, false),
+                Row::Split { left, right } => {
+                    for cell in left.iter().chain(right) {
+                        add(cell.line, true);
+                    }
+                }
+                _ => {}
+            }
+            self.tops[i + 1] = self.tops[i] + row.height() + parts as f32 * LINE_H;
+        }
     }
 
     /// The first row showing `line`, on either side.

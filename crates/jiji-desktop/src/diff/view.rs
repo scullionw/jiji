@@ -317,9 +317,10 @@ pub struct DiffSurface {
     source: Option<Arc<ChangeDiff>>,
     expansion: Expansion,
     query: String,
-    /// The layouts with collapsed files' bodies left out; `None` while
-    /// every file is expanded.
-    folded: Option<(Layout, Layout)>,
+    /// Per-surface layout for folded files or soft wraps.
+    folded: Option<Layout>,
+    pub wrap: bool,
+    wrap_widths: Option<(f32, f32)>,
     collapsed: Vec<bool>,
     focus: FocusHandle,
     split: bool,
@@ -343,7 +344,7 @@ pub struct DiffSurface {
     geo: Option<Geo>,
     /// Shaped code lines near the viewport, kept across frames so a steady
     /// frame shapes nothing.
-    shaped: HashMap<LineId, ShapedLine>,
+    shaped: HashMap<(LineId, usize), ShapedLine>,
     numbers: HashMap<(u32, u8), ShapedLine>,
     find: Vec<FindMatch>,
     find_current: usize,
@@ -375,6 +376,8 @@ impl DiffSurface {
             expansion: Expansion::new(),
             query: String::new(),
             folded: None,
+            wrap: false,
+            wrap_widths: None,
             collapsed: Vec::new(),
             // A stop of its own: Space, the page keys and ⌘C read it.
             focus: cx.focus_handle().tab_stop(true),
@@ -499,13 +502,77 @@ impl DiffSurface {
         }
     }
 
+    fn base_layout(&self) -> &Layout {
+        if self.split {
+            &self.doc.split
+        } else {
+            &self.doc.unified
+        }
+    }
+
     fn refold(&mut self) {
-        self.folded = self.collapsed.iter().any(|collapsed| *collapsed).then(|| {
-            (
-                self.doc.unified.collapsing(&self.collapsed),
-                self.doc.split.collapsing(&self.collapsed),
-            )
+        self.wrap_widths = None;
+        self.folded = self
+            .collapsed
+            .iter()
+            .any(|&c| c)
+            .then(|| self.base_layout().collapsing(&self.collapsed));
+    }
+
+    pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        if self.wrap == wrap {
+            return;
+        }
+        let row = self.layout().row_at(self.scroll_y);
+        self.wrap = wrap;
+        self.pan.fill(0.);
+        self.shaped.clear();
+        self.refold();
+        self.scroll_y = self.layout().tops[row];
+        cx.notify();
+    }
+
+    fn reflow(&mut self, geo: Geo, window: &Window) {
+        if !self.wrap {
+            return;
+        }
+        let margin = CODE_PAD_L + CODE_PAD_R;
+        let widths = (
+            (geo.right - geo.full_code - margin).max(1.),
+            (geo.right - geo.right_code - margin)
+                .min(geo.mid - geo.left_code - margin)
+                .max(1.),
+        );
+        if self.wrap_widths == Some(widths) {
+            return;
+        }
+        let Some(metrics) = &self.metrics else { return };
+        let mut wrapper = window
+            .text_system()
+            .line_wrapper(metrics.code.clone(), px(CODE_SIZE));
+        let mut layout = self.base_layout().collapsing(&self.collapsed);
+        layout.wrap(|id, split| {
+            let width = if split { widths.1 } else { widths.0 };
+            let line = &self.doc.lines[id as usize];
+            if line.cols as f32 * metrics.ch <= width && line.text.is_ascii() {
+                return Vec::new();
+            }
+            wrapper
+                .wrap_line(
+                    &[gpui::LineFragment::Text { text: &line.text }],
+                    px(width),
+                    gpui::IndentAdjustment::NoIndent,
+                )
+                .map(|b| b.ix)
+                .collect()
         });
+        let row = self.layout().row_at(self.scroll_y);
+        self.scroll_y = layout.tops[row]
+            + (self.scroll_y - self.layout().tops[row])
+                .min(layout.tops[row + 1] - layout.tops[row] - 1.);
+        self.shaped.clear();
+        self.wrap_widths = Some(widths);
+        self.folded = Some(layout);
     }
 
     /// Fold or unfold one file's body. The header stays where the reader
@@ -586,10 +653,13 @@ impl DiffSurface {
         let layout = self.layout();
         let y = match &found.line {
             None => layout.file_top(found.file),
-            Some((line, _)) => match layout.row_of_line(found.file, *line) {
+            Some((line, range)) => match layout.row_of_line(found.file, *line) {
                 Some(row) => {
                     let viewport = self.geo.map_or(600., |geo| geo.height());
-                    layout.tops[row] - viewport / 3.
+                    let part = layout
+                        .breaks(*line)
+                        .partition_point(|&i| i <= range.start as usize);
+                    layout.tops[row] + part as f32 * LINE_H - viewport / 3.
                 }
                 None => layout.file_top(found.file),
             },
@@ -631,12 +701,7 @@ impl DiffSurface {
     }
 
     fn layout(&self) -> &Layout {
-        match (&self.folded, self.split) {
-            (Some((_, split)), true) => split,
-            (Some((unified, _)), false) => unified,
-            (None, true) => &self.doc.split,
-            (None, false) => &self.doc.unified,
-        }
+        self.folded.as_ref().unwrap_or_else(|| self.base_layout())
     }
 
     fn max_scroll(&self) -> f32 {
@@ -645,6 +710,9 @@ impl DiffSurface {
     }
 
     fn max_pan(&self, file: usize) -> f32 {
+        if self.wrap {
+            return 0.;
+        }
         let (Some(geo), Some(metrics), Some(file)) =
             (self.geo, self.metrics.as_ref(), self.doc.files.get(file))
         else {
@@ -828,6 +896,7 @@ impl DiffSurface {
         let span = (old.file_bottom(file) - old.file_top(file)).max(1.);
         let depth = ((self.scroll_y - old.file_top(file)) / span).clamp(0., 1.);
         self.split = split;
+        self.refold();
         let new = self.layout();
         self.scroll_y = new.file_top(file) + depth * (new.file_bottom(file) - new.file_top(file));
         self.selection = None;
@@ -1208,9 +1277,32 @@ impl DiffSurface {
         };
         let col = match (self.text_line(row, side), self.metrics.as_ref()) {
             (Some(id), Some(metrics)) => {
-                let line = shape_code(&mut self.shaped, &self.doc, id, metrics, &theme, window);
+                let part =
+                    ((y - geo.top + self.scroll_y - self.layout().tops[row]) / LINE_H) as usize;
+                let range =
+                    self.layout()
+                        .fragment(id, part, self.doc.lines[id as usize].text.len());
+                if range.is_empty() {
+                    return (
+                        Pos {
+                            row,
+                            col: range.start,
+                        },
+                        side,
+                    );
+                }
                 let pan = self.pan_of(self.layout().file_of(row));
-                line.closest_index_for_x(px(x - (code_x + CODE_PAD_L - pan)))
+                let start = range.start;
+                let line = shape_code(
+                    &mut self.shaped,
+                    &self.doc,
+                    id,
+                    range,
+                    metrics,
+                    &theme,
+                    window,
+                );
+                start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L - pan)))
             }
             _ => 0,
         };
@@ -1360,12 +1452,9 @@ impl DiffSurface {
             ..
         } = self;
         let metrics = metrics.as_ref().expect("metrics resolved above");
-        let layout = match (folded.as_ref(), split) {
-            (Some((_, layout)), true) => layout,
-            (Some((layout, _)), false) => layout,
-            (None, true) => &doc.split,
-            (None, false) => &doc.unified,
-        };
+        let layout = folded
+            .as_ref()
+            .unwrap_or(if split { &doc.split } else { &doc.unified });
         let lines = &doc.lines;
         let files = &doc.files;
 
@@ -1389,6 +1478,7 @@ impl DiffSurface {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for row in first..last {
                 let y = row_y(row);
+                let height = layout.tops[row + 1] - layout.tops[row];
                 match &layout.rows[row] {
                     Row::Pad => {}
                     Row::FileHeader { file } => {
@@ -1686,6 +1776,7 @@ impl DiffSurface {
                             code: geo.full_code,
                             end: geo.right,
                             y,
+                            height,
                         };
                         rail.fill(*kind, theme, window);
                         for (slot, no) in [old_no, new_no].into_iter().enumerate() {
@@ -1708,7 +1799,7 @@ impl DiffSurface {
                     }
                     Row::Split { left, right } => {
                         window.paint_quad(fill(
-                            rect(geo.mid, y, geo.mid + 1., y + LINE_H),
+                            rect(geo.mid, y, geo.mid + 1., y + height),
                             theme.border2,
                         ));
                         let panes = [
@@ -1719,10 +1810,17 @@ impl DiffSurface {
                             let Some(cell) = cell else {
                                 // No counterpart on this side: "nothing
                                 // here", not an empty line.
-                                window.paint_quad(fill(rect(x, y, end, y + LINE_H), theme.recess));
+                                window.paint_quad(fill(rect(x, y, end, y + height), theme.recess));
                                 continue;
                             };
-                            Rail { x, code, end, y }.fill(cell.kind, theme, window);
+                            Rail {
+                                x,
+                                code,
+                                end,
+                                y,
+                                height,
+                            }
+                            .fill(cell.kind, theme, window);
                             paint_number(
                                 numbers,
                                 cell.no,
@@ -1784,99 +1882,109 @@ impl DiffSurface {
                         ) => (cell.line, cell.kind, Some(Side::Right)),
                         _ => continue,
                     };
-                    let y = row_y(row);
+                    let top = row_y(row);
                     let origin_x = code_x + CODE_PAD_L - pans[layout.file_of(row) - first_file];
                     let line = &lines[id as usize];
                     min_id = min_id.min(id);
                     max_id = max_id.max(id);
-                    let text = (!line.text.is_empty())
-                        .then(|| shape_code(shaped, doc, id, metrics, theme, window));
-                    let x_at = |index: usize| {
-                        origin_x
-                            + text
-                                .as_ref()
-                                .map_or(0., |t| f32::from(t.x_for_index(index)))
-                    };
+                    let first_part = ((geo.top - top) / LINE_H) as usize;
+                    let parts = layout.breaks(id).len() + 1;
+                    let last_part = parts.min(((geo.bottom - top) / LINE_H).ceil() as usize);
+                    for part in first_part..last_part {
+                        let y = top + part as f32 * LINE_H;
+                        let span = layout.fragment(id, part, line.text.len());
+                        let text = (!span.is_empty()).then(|| {
+                            shape_code(shaped, doc, id, span.clone(), metrics, theme, window)
+                        });
+                        let x_at = |index: usize| {
+                            origin_x
+                                + text.as_ref().map_or(0., |t| {
+                                    f32::from(t.x_for_index(
+                                        index.clamp(span.start, span.end) - span.start,
+                                    ))
+                                })
+                        };
 
-                    // Word-level emphasis, only where the line mixes
-                    // changed and unchanged text.
-                    let word = match kind {
-                        Kind::Added => theme.add_word,
-                        Kind::Removed => theme.del_word,
-                        Kind::Context => theme.bg1,
-                    };
-                    for range in &line.changed {
-                        window.paint_quad(quad(
-                            rect(
+                        let mut highlight = |range: &Range<u32>, color: Hsla| {
+                            if range.end as usize <= span.start || range.start as usize >= span.end
+                            {
+                                return;
+                            }
+                            let area = rect(
                                 x_at(range.start as usize),
                                 y + 1.,
                                 x_at(range.end as usize),
                                 y + LINE_H - 1.,
-                            ),
-                            px(2.),
-                            word,
-                            px(0.),
-                            word,
-                            BorderStyle::default(),
-                        ));
-                    }
-
-                    if let Some(found) = hits.get(&id) {
-                        for (range, current) in found {
+                            );
                             window.paint_quad(quad(
-                                rect(
-                                    x_at(range.start as usize),
-                                    y + 1.,
-                                    x_at(range.end as usize),
-                                    y + LINE_H - 1.,
-                                ),
+                                area,
                                 px(2.),
-                                Theme::fade(theme.warn, if *current { 0.55 } else { 0.28 }),
+                                color,
                                 px(0.),
-                                gpui::transparent_black(),
+                                color,
                                 BorderStyle::default(),
                             ));
+                        };
+                        let word = match kind {
+                            Kind::Added => theme.add_word,
+                            Kind::Removed => theme.del_word,
+                            Kind::Context => theme.bg1,
+                        };
+                        for range in &line.changed {
+                            highlight(range, word);
                         }
-                    }
-
-                    if let Some(selection) =
-                        selection.filter(|s| side.is_none_or(|side| side == s.side))
-                    {
-                        let (start, end_pos) = selection.ordered();
-                        if row >= start.row && row <= end_pos.row {
-                            let len = line.text.len();
-                            let from = if row == start.row {
-                                start.col.min(len)
-                            } else {
-                                0
-                            };
-                            let to = if row == end_pos.row {
-                                end_pos.col.min(len)
-                            } else {
-                                len
-                            };
-                            // A selection running on to the next row also
-                            // covers this row's line break.
-                            let tail = if row < end_pos.row { metrics.ch } else { 0. };
-                            if to > from || tail > 0. {
-                                window.paint_quad(fill(
-                                    rect(x_at(from), y, x_at(to.max(from)) + tail, y + LINE_H),
-                                    theme.selection,
-                                ));
+                        if let Some(found) = hits.get(&id) {
+                            for (range, current) in found {
+                                highlight(
+                                    range,
+                                    Theme::fade(theme.warn, if *current { 0.55 } else { 0.28 }),
+                                );
                             }
                         }
-                    }
 
-                    if let Some(text) = &text {
-                        text.paint(
-                            point(px(origin_x), px(y)),
-                            px(LINE_H),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        )
-                        .ok();
+                        if let Some(selection) =
+                            selection.filter(|s| side.is_none_or(|side| side == s.side))
+                        {
+                            let (start, end_pos) = selection.ordered();
+                            if row >= start.row && row <= end_pos.row {
+                                let len = line.text.len();
+                                let from = if row == start.row {
+                                    start.col.min(len)
+                                } else {
+                                    0
+                                };
+                                let to = if row == end_pos.row {
+                                    end_pos.col.min(len)
+                                } else {
+                                    len
+                                };
+                                // A selection running on to the next row also
+                                // covers this row's line break.
+                                let tail = if row < end_pos.row && part + 1 == parts {
+                                    metrics.ch
+                                } else {
+                                    0.
+                                };
+                                if to > from || tail > 0. {
+                                    window.paint_quad(fill(
+                                        rect(x_at(from), y, x_at(to.max(from)) + tail, y + LINE_H),
+                                        theme.selection,
+                                    ));
+                                }
+                            }
+                        }
+
+                        if let Some(text) = &text {
+                            text.paint(
+                                point(px(origin_x), px(y)),
+                                px(LINE_H),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
+                        }
                     }
                 }
             });
@@ -1933,7 +2041,7 @@ impl DiffSurface {
         // Keep shaped lines for the rows around the viewport only.
         if shaped.len() > 1024 && min_id <= max_id {
             let keep = min_id.saturating_sub(256)..=max_id.saturating_add(256);
-            shaped.retain(|id, _| keep.contains(id));
+            shaped.retain(|(id, _), _| keep.contains(id));
         }
         if numbers.len() > 4096 {
             numbers.clear();
@@ -2107,19 +2215,21 @@ fn label(
 /// A code line shaped with its syntax colors, from the cache when the line
 /// was on screen recently.
 fn shape_code(
-    shaped: &mut HashMap<LineId, ShapedLine>,
+    shaped: &mut HashMap<(LineId, usize), ShapedLine>,
     doc: &DiffDoc,
     id: LineId,
+    range: Range<usize>,
     metrics: &Metrics,
     theme: &Theme,
     window: &Window,
 ) -> ShapedLine {
-    if let Some(line) = shaped.get(&id) {
+    let key = (id, range.start);
+    if let Some(line) = shaped.get(&key) {
         return line.clone();
     }
     let line = &doc.lines[id as usize];
     let marks = doc.marks(id);
-    let len = line.text.len();
+    let len = range.len();
     let run = |len: usize, class: Option<Syn>| {
         let mut font = metrics.code.clone();
         match class {
@@ -2140,10 +2250,14 @@ fn shape_code(
     };
     let mut runs = Vec::with_capacity(marks.len() * 2 + 1);
     let mut at = 0;
-    for mark in marks {
+    let first = marks.partition_point(|m| m.range.end as usize <= range.start);
+    for mark in &marks[first..] {
+        if mark.range.start as usize >= range.end {
+            break;
+        }
         let (start, end) = (
-            mark.range.start as usize,
-            (mark.range.end as usize).min(len),
+            (mark.range.start as usize).saturating_sub(range.start),
+            (mark.range.end as usize).min(range.end) - range.start,
         );
         if start < at || end <= start {
             continue;
@@ -2157,10 +2271,15 @@ fn shape_code(
     if at < len {
         runs.push(run(len - at, None));
     }
+    let text = if range.len() == line.text.len() {
+        line.text.clone()
+    } else {
+        line.text[range].to_owned().into()
+    };
     let line = window
         .text_system()
-        .shape_line(line.text.clone(), px(CODE_SIZE), &runs, None);
-    shaped.insert(id, line.clone());
+        .shape_line(text, px(CODE_SIZE), &runs, None);
+    shaped.insert(key, line.clone());
     line
 }
 
@@ -2176,6 +2295,7 @@ struct Rail {
     code: f32,
     end: f32,
     y: f32,
+    height: f32,
 }
 
 impl Rail {
@@ -2185,10 +2305,13 @@ impl Rail {
             Kind::Added => (theme.add_gutter, Some(theme.add_bg)),
             Kind::Removed => (theme.del_gutter, Some(theme.del_bg)),
         };
-        window.paint_quad(fill(rect(self.x, self.y, self.code, self.y + LINE_H), rail));
+        window.paint_quad(fill(
+            rect(self.x, self.y, self.code, self.y + self.height),
+            rail,
+        ));
         if let Some(tint) = tint {
             window.paint_quad(fill(
-                rect(self.code, self.y, self.end, self.y + LINE_H),
+                rect(self.code, self.y, self.end, self.y + self.height),
                 tint,
             ));
             // The change's edge: a solid stroke in its side's hue down the
@@ -2200,7 +2323,7 @@ impl Rail {
                 theme.del_fg
             };
             window.paint_quad(fill(
-                rect(self.x, self.y, self.x + EDGE_STROKE, self.y + LINE_H),
+                rect(self.x, self.y, self.x + EDGE_STROKE, self.y + self.height),
                 Theme::fade(edge, 0.9),
             ));
         }
@@ -2899,6 +3022,38 @@ mod tests {
 
     fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
+    }
+
+    #[gpui::test]
+    fn wrap_hits_and_copies_the_original_line(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("diff-wrap");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let long = format!("\t{}", "日本語 and 🌿 ".repeat(36));
+        let doc = Prepared::new(Arc::new(diff_of(&[("a", None, &[&long, "short"])])));
+        surface.update(cx, |s, cx| {
+            s.set_wrap(true, cx);
+            s.set_doc(&doc, false, cx);
+        });
+        cx.run_until_parked();
+        let (at, cut) = surface.read_with(cx, |s, _| {
+            let geo = s.geo.unwrap();
+            let row = s.layout().row_of_line(0, 0).unwrap();
+            let y = geo.top + s.layout().tops[row] + 1.5 * LINE_H;
+            (
+                point(px(geo.right_code + CODE_PAD_L), px(y)),
+                s.layout().breaks(0)[0],
+            )
+        });
+        cx.simulate_click(at, gpui::Modifiers::none());
+        surface.read_with(cx, |s, _| assert_eq!(s.selection.unwrap().head.col, cut));
+        cx.simulate_keystrokes("cmd-a");
+        surface.update(cx, |s, cx| {
+            assert_eq!(s.selected_text().unwrap(), format!("{long}\nshort"));
+            s.set_wrap(false, cx);
+            assert!(s.layout().breaks(0).is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

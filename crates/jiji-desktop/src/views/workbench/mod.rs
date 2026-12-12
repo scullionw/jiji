@@ -323,6 +323,9 @@ impl WorkbenchView {
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
+        if this.app.read(cx).store.pref::<bool>("diff.wrap") == Some(true) {
+            this.set_wrap(true, cx);
+        }
         this.take_intents(window, cx);
         this
     }
