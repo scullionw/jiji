@@ -421,106 +421,6 @@ impl JjBackend {
             target_change: Some(parent_display),
         })
     }
-
-    /// Shared body of `rebase_change` (`jj rebase -s`) and `move_change`
-    /// (`jj rebase -r`): both are one `move_commits` call with a different
-    /// target shape, and jj-lib works out which commits actually need
-    /// rewriting (commits already in place are skipped, exactly like the
-    /// CLI's "already in place" handling).
-    fn rebase_onto(
-        &self,
-        path: &Path,
-        change_id: &str,
-        destination_ids: &[String],
-        scope: RebaseScope,
-    ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
-        let (commit, destinations) = rebase::inputs(
-            &workspace,
-            &repo,
-            change_id,
-            destination_ids,
-            scope == RebaseScope::WithDescendants,
-        )?;
-        let onto = name_list(destination_ids);
-
-        let (target, op_description) = match scope {
-            RebaseScope::WithDescendants => (
-                MoveCommitsTarget::Roots(vec![commit.id().clone()]),
-                format!("rebase commit {} and descendants", commit.id().hex()),
-            ),
-            RebaseScope::Alone => (
-                MoveCommitsTarget::Commits(vec![commit.id().clone()]),
-                format!("rebase commit {}", commit.id().hex()),
-            ),
-        };
-        let mut tx = repo.start_transaction();
-        let stats = pollster::block_on(move_commits(
-            tx.repo_mut(),
-            &MoveCommitsLocation {
-                new_parent_ids: destinations.iter().map(|d| d.id().clone()).collect(),
-                new_child_ids: vec![],
-                target,
-            },
-            &RebaseOptions::default(),
-        ))
-        .map_err(mutation_err)?;
-
-        if stats.num_rebased_targets == 0 && stats.num_rebased_descendants == 0 {
-            // Everything was already in place; like the CLI, record nothing.
-            return Ok(MutationOutcome {
-                operation_id: None,
-                summary: format!("{change_id} is already on {onto}"),
-                target_change: Some(change_id.to_owned()),
-            });
-        }
-        // The change follows its rewritten commit: for a divergent change
-        // the node id is the commit id, which the rebase just replaced.
-        let target_change = match stats.rebased_commits.get(commit.id()) {
-            Some(jj_lib::rewrite::RebasedCommit::Rewritten(new_commit)) => {
-                Some(new_commit.clone())
-            }
-            _ => None,
-        };
-        let new_repo = finish_mutation(&mut workspace, &repo, tx, op_description)?;
-        let target_change = match target_change {
-            Some(new_commit) => display_id(new_repo.as_ref(), &new_commit),
-            None => change_id.to_owned(),
-        };
-
-        // In `Roots` scope every moved commit counts as a target, so the
-        // descendant count is whatever moved beyond the change itself. In
-        // `Alone` scope a skipped target with rebased descendants means the
-        // change already sat on the destination and only its descendants
-        // were reparented off it — say that instead of claiming a move.
-        let summary = match scope {
-            RebaseScope::WithDescendants => {
-                let descendants = stats.num_rebased_targets.saturating_sub(1);
-                if descendants == 0 {
-                    format!("Rebased {change_id} onto {onto}")
-                } else {
-                    format!(
-                        "Rebased {change_id} and {descendants} descendant{} onto {onto}",
-                        if descendants == 1 { "" } else { "s" }
-                    )
-                }
-            }
-            RebaseScope::Alone if stats.num_rebased_targets == 0 => {
-                let n = stats.num_rebased_descendants;
-                format!(
-                    "Moved {n} descendant{} of {change_id} onto {onto}",
-                    if n == 1 { "" } else { "s" }
-                )
-            }
-            RebaseScope::Alone => format!("Moved {change_id} onto {onto}"),
-        };
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary,
-            target_change: Some(target_change),
-        })
-    }
 }
 
 fn load_head(workspace: &Workspace) -> Result<Arc<ReadonlyRepo>, BackendError> {
@@ -570,14 +470,6 @@ impl RepoWriteLock {
         // inconsistent behind; jj's own transaction was never committed.
         lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-
-/// Whether a rebase brings the change's descendants along (`jj rebase -s`)
-/// or moves the change alone (`jj rebase -r`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RebaseScope {
-    WithDescendants,
-    Alone,
 }
 
 impl JjBackend {
@@ -2046,19 +1938,103 @@ impl RepoBackend for JjBackend {
         rebase::preview(&workspace, &repo, source).map(Some)
     }
 
-    fn rebase_onto_destinations(
+    fn rebase_at_operation(
         &self,
         path: &Path,
         change_id: &str,
-        destinations: &[String],
+        destination_ids: &[String],
         with_descendants: bool,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        let scope = if with_descendants {
-            RebaseScope::WithDescendants
-        } else {
-            RebaseScope::Alone
+        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        let repo = sync_workspace(&mut workspace, repo)?;
+        if operation_id.is_some_and(|id| id != short_operation_id(repo.op_id())) {
+            return Err(BackendError::MutationFailed(
+                "The repository changed. Refresh and check the rebase again.".into(),
+            ));
+        }
+        let (commit, destinations) = rebase::inputs(
+            &workspace,
+            &repo,
+            change_id,
+            destination_ids,
+            with_descendants,
+        )?;
+        let onto = name_list(destination_ids);
+
+        let (target, op_description) = match with_descendants {
+            true => (
+                MoveCommitsTarget::Roots(vec![commit.id().clone()]),
+                format!("rebase commit {} and descendants", commit.id().hex()),
+            ),
+            false => (
+                MoveCommitsTarget::Commits(vec![commit.id().clone()]),
+                format!("rebase commit {}", commit.id().hex()),
+            ),
         };
-        self.rebase_onto(path, change_id, destinations, scope)
+        let mut tx = repo.start_transaction();
+        let stats = pollster::block_on(move_commits(
+            tx.repo_mut(),
+            &MoveCommitsLocation {
+                new_parent_ids: destinations.iter().map(|d| d.id().clone()).collect(),
+                new_child_ids: vec![],
+                target,
+            },
+            &RebaseOptions::default(),
+        ))
+        .map_err(mutation_err)?;
+
+        if stats.num_rebased_targets == 0 && stats.num_rebased_descendants == 0 {
+            // Everything was already in place; like the CLI, record nothing.
+            return Ok(MutationOutcome {
+                operation_id: None,
+                summary: format!("{change_id} is already on {onto}"),
+                target_change: Some(change_id.to_owned()),
+            });
+        }
+        // The change follows its rewritten commit: for a divergent change
+        // the node id is the commit id, which the rebase just replaced.
+        let target_change = match stats.rebased_commits.get(commit.id()) {
+            Some(jj_lib::rewrite::RebasedCommit::Rewritten(new_commit)) => Some(new_commit.clone()),
+            _ => None,
+        };
+        let new_repo = finish_mutation(&mut workspace, &repo, tx, op_description)?;
+        let target_change = match target_change {
+            Some(new_commit) => display_id(new_repo.as_ref(), &new_commit),
+            None => change_id.to_owned(),
+        };
+
+        // In `Roots` scope every moved commit counts as a target, so the
+        // descendant count is whatever moved beyond the change itself. In
+        // a lone move a skipped target with rebased descendants means the
+        // change already sat on the destination and only its descendants
+        // were reparented off it — say that instead of claiming a move.
+        let summary = match with_descendants {
+            true => {
+                let descendants = stats.num_rebased_targets.saturating_sub(1);
+                if descendants == 0 {
+                    format!("Rebased {change_id} onto {onto}")
+                } else {
+                    format!(
+                        "Rebased {change_id} and {descendants} descendant{} onto {onto}",
+                        if descendants == 1 { "" } else { "s" }
+                    )
+                }
+            }
+            false if stats.num_rebased_targets == 0 => {
+                let n = stats.num_rebased_descendants;
+                format!(
+                    "Moved {n} descendant{} of {change_id} onto {onto}",
+                    if n == 1 { "" } else { "s" }
+                )
+            }
+            false => format!("Moved {change_id} onto {onto}"),
+        };
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary,
+            target_change: Some(target_change),
+        })
     }
 
     fn create_bookmark(
@@ -12187,6 +12163,16 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("notes.txt")).unwrap(),
             "theirs\n"
+        );
+        std::fs::write(root.join("saved"), "after the preview").unwrap();
+        assert!(backend
+            .rebase_at_operation(root, &theirs, std::slice::from_ref(&ours), true, Some(op))
+            .unwrap_err()
+            .to_string()
+            .contains("check the rebase again"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("saved")).unwrap(),
+            "after the preview"
         );
         backend.rebase_change(root, &theirs, &ours).unwrap();
         assert!(backend

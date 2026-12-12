@@ -3,7 +3,7 @@
 //! and bookmark create and manage.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Hsla, Role, Window};
-use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RepoSnapshot};
+use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RebasePreview, RepoSnapshot};
 
 use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
@@ -22,6 +22,12 @@ use crate::ui::{
     Segment, Tabbable as _,
 };
 use crate::views::workbench::WorkbenchView;
+
+pub(super) struct RebaseCheck {
+    key: (String, String, Vec<String>, bool),
+    answer: Option<Result<Option<RebasePreview>, String>>,
+    _task: gpui::Task<()>,
+}
 
 impl WorkbenchView {
     pub(super) fn render_editor(
@@ -640,6 +646,55 @@ impl WorkbenchView {
         )
     }
 
+    /// Only check a settled choice. Replacing or closing the plan drops
+    /// the task, so scrubbing the list cannot publish an old answer.
+    fn check_rebase(&mut self, node: &GraphNode, destinations: &[String], cx: &mut Context<Self>) {
+        if destinations.is_empty() {
+            self.header.rebase_check = None;
+            return;
+        }
+        let key = (
+            self.op_id(),
+            node.id.clone(),
+            destinations.to_vec(),
+            !self.header.rebase_alone,
+        );
+        if self
+            .header
+            .rebase_check
+            .as_ref()
+            .is_some_and(|c| c.key == key)
+        {
+            return;
+        }
+        let (op, source, dests, stack) = key.clone();
+        let repo = self.snapshot.repo_path.clone();
+        let host = self.app.read(cx).host.clone();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(160))
+                .await;
+            let answer = cx
+                .background_spawn(async move {
+                    host.backend()
+                        .preview_rebase(std::path::Path::new(&repo), &op, &source, &dests, stack)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(check) = &mut this.header.rebase_check {
+                    check.answer = Some(answer);
+                    cx.notify();
+                }
+            });
+        });
+        self.header.rebase_check = Some(RebaseCheck {
+            key,
+            answer: None,
+            _task: task,
+        });
+    }
+
     pub(super) fn render_rebase_tray(
         &mut self,
         snapshot: &RepoSnapshot,
@@ -649,26 +704,31 @@ impl WorkbenchView {
     ) -> AnyElement {
         let acting = self.header.acting;
         let alone = self.header.rebase_alone;
-        let filtered = snapshot.may_hide_descendants();
-        let descendants = descendants_of(snapshot, &node.id);
-        let count = descendants.len();
-        let wc_above = descendants.iter().any(|d| d.id == snapshot.working_copy);
-        // The destinations chosen, in order; none of them counts while
-        // rebasing onto them would change nothing.
         let chosen = self.chosen_dests(cx);
         let unchanged = rebase_changes_nothing(snapshot, node, &chosen, !alone);
-        let dests: Vec<&GraphNode> = chosen
+        let active = if unchanged { &[][..] } else { &chosen[..] };
+        self.check_rebase(node, active, cx);
+        let dests: Vec<_> = active
             .iter()
-            .filter_map(|id| find_node(snapshot, id).filter(|_| !unchanged))
+            .filter_map(|id| find_node(snapshot, id))
             .collect();
+        let check = self.header.rebase_check.as_ref();
+        let verified = check.and_then(|c| c.answer.as_ref()?.as_ref().ok()?.as_ref());
+        let descendants = descendants_of(snapshot, &node.id);
+        let count = verified.map_or(descendants.len(), |r| r.descendants);
+        let wc_above = verified.map_or_else(
+            || descendants.iter().any(|d| d.id == snapshot.working_copy),
+            |r| r.includes_working_copy,
+        );
+        let filtered = snapshot.may_hide_descendants() && verified.is_none();
         let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap();
-        if count > 0 || filtered {
+        if count > 0 || snapshot.may_hide_descendants() {
             let this = cx.entity().downgrade();
             controls = controls.child(segmented(
                 "rebase-mode",
                 "Rebase scope",
                 vec![
-                    Segment::text(false, if filtered {
+                    Segment::text(false, if snapshot.may_hide_descendants() {
                         "With descendants".to_owned()
                     } else {
                         format!("With {}", counted(count, "descendant"))
@@ -705,38 +765,29 @@ impl WorkbenchView {
                     })
                     .collect::<Vec<_>>(),
             );
-            if alone {
-                items.push((format!("Only this change moves onto {onto}."), false));
-                if filtered {
-                    items.push(("Any descendants, including hidden ones, stay behind.".into(), false));
-                } else if count > 0 {
-                    let parents = node
-                        .parents
-                        .iter()
-                        .map(|p| short_id(p, 4))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    items.push((
-                        format!(
-                            "{count} descendant change{} behind, reparented onto **{parents}**.",
-                            if count == 1 { " stays" } else { "s stay" }
-                        ),
-                        false,
-                    ));
+            let impact = if filtered {
+                if alone {
+                    " Any descendants stay behind.".to_owned()
+                } else {
+                    " All descendants move too.".to_owned()
                 }
-            } else if filtered {
-                items.push((format!("This change and all descendants, including hidden ones, move onto {onto}."), false));
-            } else if count > 0 {
-                items.push((
-                    format!(
-                        "This change and its {} move onto {onto}.",
-                        counted(count, "descendant")
-                    ),
-                    false,
-                ));
+            } else if count == 0 {
+                String::new()
             } else {
-                items.push((format!("This change moves onto {onto}."), false));
-            }
+                let hidden = count.saturating_sub(descendants.len());
+                let detail = if hidden == 0 {
+                    String::new()
+                } else {
+                    format!(" ({hidden} outside this view)")
+                };
+                let verb = if alone { "Reparent" } else { "Rebase" };
+                format!(
+                    " {verb} {}{detail}{}.",
+                    counted(count, "descendant"),
+                    if alone { " onto the old parents" } else { "" }
+                )
+            };
+            items.push((format!("Move this change onto {onto}.{impact}"), false));
             if node.parents.len() > 1 && dests.len() == 1 {
                 items.push((
                     format!(
@@ -756,11 +807,13 @@ impl WorkbenchView {
                     false,
                 ));
             }
-            items.push((
-                "Changes that no longer apply cleanly become conflicts instead of stopping the rebase; the operation log can undo it."
-                    .into(),
-                false,
-            ));
+            if let Some(check) = check {
+                match &check.answer {
+                    None => items.push(("Counting affected changes…".into(), false)),
+                    Some(Err(err)) => items.push((format!("Preview unavailable. {err}"), true)),
+                    Some(Ok(_)) => {}
+                }
+            }
         }
         let has_dest = !dests.is_empty();
         let list = self.dest_list(
@@ -805,7 +858,13 @@ impl WorkbenchView {
             ))
             .child(list);
         if !items.is_empty() {
-            tray = tray.child(self.consequences(items, cx));
+            tray = tray.child(
+                div()
+                    .id("rebase-effects")
+                    .max_h(px(110.))
+                    .scroll_y()
+                    .child(self.consequences(items, cx)),
+            );
         }
         tray.child(self.confirm_row(
             if has_dest {

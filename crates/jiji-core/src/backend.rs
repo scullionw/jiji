@@ -463,6 +463,18 @@ pub trait RepoBackend: Send + Sync {
         change_id: &str,
         destinations: &[String],
         with_descendants: bool,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.rebase_at_operation(path, change_id, destinations, with_descendants, None)
+    }
+
+    /// A previewed rebase must still match after snapshotting under the write lock.
+    fn rebase_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        destinations: &[String],
+        with_descendants: bool,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Create a local bookmark pointing at a change (`jj bookmark create
@@ -1505,12 +1517,13 @@ impl RepoBackend for MockBackend {
         self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
     }
 
-    fn rebase_onto_destinations(
+    fn rebase_at_operation(
         &self,
         path: &Path,
         change_id: &str,
         destinations: &[String],
         with_descendants: bool,
+        _operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         self.mutate(
             path,

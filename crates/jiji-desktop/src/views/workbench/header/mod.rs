@@ -74,6 +74,7 @@ pub(super) struct HeaderState {
     bookmark_name: Entity<TextInput>,
     rename: Entity<TextInput>,
     rebase_alone: bool,
+    rebase_check: Option<trays::RebaseCheck>,
     /// The current row of the open destination list: the picked
     /// destination of a rebase or a move-into, and where the list's keys
     /// are.
@@ -130,6 +131,7 @@ impl HeaderState {
             }),
             rename: cx.new(|cx| TextInput::new(window, cx).label("Bookmark name")),
             rebase_alone: false,
+            rebase_check: None,
             dest: None,
             dest_hover: None,
             multi: false,
@@ -210,6 +212,7 @@ impl WorkbenchView {
         header.acting = false;
         header.error = None;
         header.rebase_alone = false;
+        header.rebase_check = None;
         header.dest = None;
         header.dest_hover = None;
         header.multi = false;
@@ -310,6 +313,7 @@ impl WorkbenchView {
     pub(super) fn close_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open_draft(cx);
         self.header.tray = Tray::None;
+        self.header.rebase_check = None;
         self.header.error = None;
         self.header.dest_hover = None;
         window.focus(&self.focus, cx);
@@ -344,6 +348,7 @@ impl WorkbenchView {
         header.multi = false;
         header.parents.clear();
         header.rebase_alone = false;
+        header.rebase_check = None;
         header.split = Rc::default();
         header.filter.update(cx, |input, cx| input.set_text("", cx));
         self.header.dest_scroll = UniformListScrollHandle::new();
@@ -707,8 +712,9 @@ impl WorkbenchView {
         if dests.is_empty() || unchanged {
             return;
         }
+        let op = self.op_id();
         self.mutate_node(window, cx, move |backend, path, id| {
-            backend.rebase_onto_destinations(path, id, &dests, with_descendants)
+            backend.rebase_at_operation(path, id, &dests, with_descendants, Some(&op))
         });
     }
 
