@@ -1247,7 +1247,7 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::snapshot::{DiffLine, DiffSegment, NodeKind};
+    use jiji_core::snapshot::{DiffLine, NodeKind};
     use jiji_core::{MockBackend, RepoBackend};
 
     fn snapshot() -> RepoSnapshot {
@@ -1260,17 +1260,6 @@ mod tests {
         sections.iter().flatten().map(|item| item.id).collect()
     }
 
-    fn line(kind: DiffLineKind, text: &str) -> DiffLine {
-        DiffLine {
-            kind,
-            segments: vec![DiffSegment {
-                text: text.into(),
-                changed: false,
-            }],
-            pair: None,
-        }
-    }
-
     fn text_file() -> FileDiff {
         use DiffLineKind::*;
         let hunk = |start: u32| DiffHunk {
@@ -1278,10 +1267,10 @@ mod tests {
             new_start: start,
             context: None,
             lines: vec![
-                line(Context, "keep"),
-                line(Removed, "old"),
-                line(Added, "new"),
-                line(Added, "extra"),
+                DiffLine::plain(Context, "keep"),
+                DiffLine::plain(Removed, "old"),
+                DiffLine::plain(Added, "new"),
+                DiffLine::plain(Added, "extra"),
             ],
         };
         FileDiff {
@@ -1593,7 +1582,7 @@ mod tests {
                     old_start: 1,
                     new_start: 1,
                     context: None,
-                    lines: vec![line(Context, "a"), line(Added, "b")],
+                    lines: vec![DiffLine::plain(Context, "a"), DiffLine::plain(Added, "b")],
                 }],
                 truncated: false,
             },
@@ -1910,13 +1899,17 @@ mod tests {
                 old_start: 1,
                 new_start: 1,
                 context: None,
-                lines: vec![line(Context, "a"), line(Added, "b")],
+                lines: vec![DiffLine::plain(Context, "a"), DiffLine::plain(Added, "b")],
             },
             DiffHunk {
                 old_start: 10,
                 new_start: 11,
                 context: None,
-                lines: vec![line(Context, "c"), line(Removed, "d"), line(Added, "e")],
+                lines: vec![
+                    DiffLine::plain(Context, "c"),
+                    DiffLine::plain(Removed, "d"),
+                    DiffLine::plain(Added, "e"),
+                ],
             },
         ];
         let two = FileDiff {
@@ -2344,13 +2337,13 @@ mod tests {
                 old_start: 1,
                 new_start: 1,
                 context: None,
-                lines: vec![line(Context, "x"), line(Added, "x")],
+                lines: vec![DiffLine::plain(Context, "x"), DiffLine::plain(Added, "x")],
             },
             DiffHunk {
                 old_start: 10,
                 new_start: 11,
                 context: None,
-                lines: vec![line(Removed, "x"), line(Context, "x")],
+                lines: vec![DiffLine::plain(Removed, "x"), DiffLine::plain(Context, "x")],
             },
         ]
     }
@@ -2372,11 +2365,11 @@ mod tests {
             new_start: 12,
             context: None,
             lines: vec![
-                line(Context, "x"),
-                line(Removed, "x"),
-                line(Removed, "x"),
-                line(Added, "x"),
-                line(Context, "x"),
+                DiffLine::plain(Context, "x"),
+                DiffLine::plain(Removed, "x"),
+                DiffLine::plain(Removed, "x"),
+                DiffLine::plain(Added, "x"),
+                DiffLine::plain(Context, "x"),
             ],
         };
         assert_eq!(line_index_at(&hunk, (Some(11), None)), Some(1));
@@ -2401,16 +2394,16 @@ mod tests {
                         new_start: 3,
                         context: None,
                         lines: vec![
-                            line(Context, "keep"),
-                            line(Removed, "before"),
-                            line(Added, "after"),
+                            DiffLine::plain(Context, "keep"),
+                            DiffLine::plain(Removed, "before"),
+                            DiffLine::plain(Added, "after"),
                         ],
                     },
                     DiffHunk {
                         old_start: 10,
                         new_start: 10,
                         context: None,
-                        lines: vec![line(Added, "tail")],
+                        lines: vec![DiffLine::plain(Added, "tail")],
                     },
                 ],
                 truncated: false,

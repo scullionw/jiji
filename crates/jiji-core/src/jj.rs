@@ -6245,11 +6245,7 @@ fn conflict_diff_content(
         if let Some(content) = hunk.as_resolved() {
             let lines: Vec<DiffLine> = content_lines(content)
                 .into_iter()
-                .map(|text| DiffLine {
-                    kind: DiffLineKind::Context,
-                    segments: vec![DiffSegment { text, changed: false }],
-                    pair: None,
-                })
+                .map(|text| DiffLine::plain(DiffLineKind::Context, text))
                 .collect();
             if !lines.is_empty() {
                 sections.push(ConflictSection::Resolved { lines });

@@ -834,14 +834,7 @@ impl DiffDoc {
             .split_terminator('\n')
             .skip(offset as usize)
             .take(gap.shown as usize)
-            .map(|text| DiffLine {
-                kind: DiffLineKind::Context,
-                segments: vec![jiji_core::snapshot::DiffSegment {
-                    text: text.into(),
-                    changed: false,
-                }],
-                pair: None,
-            })
+            .map(|text| DiffLine::plain(DiffLineKind::Context, text))
             .collect();
         let (old, new) = start.unwrap_or_default();
         let display = DiffHunk {
@@ -1092,12 +1085,8 @@ mod tests {
 
     fn line(kind: DiffLineKind, text: &str, pair: Option<u32>) -> DiffLine {
         DiffLine {
-            kind,
-            segments: vec![DiffSegment {
-                text: text.to_owned(),
-                changed: kind != DiffLineKind::Context,
-            }],
             pair,
+            ..DiffLine::plain(kind, text)
         }
     }
 

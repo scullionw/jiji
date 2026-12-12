@@ -711,6 +711,20 @@ pub struct DiffLine {
     pub pair: Option<u32>,
 }
 
+impl DiffLine {
+    /// A context line or an unpaired edit, with no intraline highlighting.
+    pub fn plain(kind: DiffLineKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            segments: vec![DiffSegment {
+                text: text.into(),
+                changed: kind != DiffLineKind::Context,
+            }],
+            pair: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffLineKind {

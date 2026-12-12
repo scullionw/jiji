@@ -3340,14 +3340,8 @@ fn seg(text: &str, changed: bool) -> DiffSegment {
     }
 }
 
-/// A whole line of one kind: context lines are one unchanged segment,
-/// added/removed lines one changed segment (no intraline counterpart).
 fn line(kind: DiffLineKind, text: &str) -> DiffLine {
-    DiffLine {
-        kind,
-        segments: vec![seg(text, kind != DiffLineKind::Context)],
-        pair: None,
-    }
+    DiffLine::plain(kind, text)
 }
 
 fn intraline(kind: DiffLineKind, parts: &[(&str, bool)]) -> DiffLine {

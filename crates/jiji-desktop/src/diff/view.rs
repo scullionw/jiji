@@ -3047,7 +3047,7 @@ mod tests {
     /// and, for a rename, where it came from.
     fn diff_of(files: &[(&str, Option<&str>, &[&str])]) -> jiji_core::snapshot::ChangeDiff {
         use jiji_core::snapshot::{
-            ChangeDiff, DiffHunk, DiffLine, DiffLineKind, DiffSegment, FileDiff, FileDiffContent,
+            ChangeDiff, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent,
         };
         let files = files
             .iter()
@@ -3068,14 +3068,7 @@ mod tests {
                         context: None,
                         lines: lines
                             .iter()
-                            .map(|text| DiffLine {
-                                kind: DiffLineKind::Added,
-                                segments: vec![DiffSegment {
-                                    text: (*text).into(),
-                                    changed: true,
-                                }],
-                                pair: None,
-                            })
+                            .map(|text| DiffLine::plain(DiffLineKind::Added, *text))
                             .collect(),
                     }],
                     truncated: false,
@@ -3199,13 +3192,13 @@ mod tests {
         let mut file = text(
             "notes",
             vec![
-                at(1, vec![kinded(Added, "first")]),
+                at(1, vec![DiffLine::plain(Added, "first")]),
                 at(
                     6,
                     vec![
-                        kinded(Context, "context"),
-                        kinded(Removed, "old"),
-                        kinded(Added, "new"),
+                        DiffLine::plain(Context, "context"),
+                        DiffLine::plain(Removed, "old"),
+                        DiffLine::plain(Added, "new"),
                     ],
                 ),
             ],
@@ -3432,19 +3425,8 @@ mod tests {
     // ── Ported from the Tauri app's find.test.ts ──
 
     use jiji_core::snapshot::{
-        ChangeDiff, DiffHunk, DiffLine, DiffLineKind, DiffSegment, FileDiff, FileDiffContent,
+        ChangeDiff, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent,
     };
-
-    fn kinded(kind: DiffLineKind, text: &str) -> DiffLine {
-        DiffLine {
-            kind,
-            segments: vec![DiffSegment {
-                text: text.into(),
-                changed: kind != DiffLineKind::Context,
-            }],
-            pair: None,
-        }
-    }
 
     fn text(path: &str, hunks: Vec<DiffHunk>) -> FileDiff {
         FileDiff {
@@ -3488,15 +3470,15 @@ mod tests {
                 vec![at(
                     1,
                     vec![
-                        kinded(Context, "const alpha = 1;"),
-                        kinded(Removed, "needle here, needle there"),
-                        kinded(Added, "nothing"),
+                        DiffLine::plain(Context, "const alpha = 1;"),
+                        DiffLine::plain(Removed, "needle here, needle there"),
+                        DiffLine::plain(Added, "nothing"),
                     ],
                 )],
             ),
             text(
                 "docs/needle.md",
-                vec![at(1, vec![kinded(Added, "plain text")])],
+                vec![at(1, vec![DiffLine::plain(Added, "plain text")])],
             ),
         ])
     }
@@ -3532,7 +3514,7 @@ mod tests {
             "a.ts",
             vec![at(
                 1,
-                vec![kinded(DiffLineKind::Added, "value = a+b (sum)")],
+                vec![DiffLine::plain(DiffLineKind::Added, "value = a+b (sum)")],
             )],
         )]);
         assert_eq!(find_in_doc(&doc, "a+b (sum").len(), 1);
@@ -3579,8 +3561,8 @@ mod tests {
                     vec![at(
                         1,
                         vec![
-                            kinded(DiffLineKind::Context, "const alpha = 1;"),
-                            kinded(DiffLineKind::Removed, "needle here, needle there"),
+                            DiffLine::plain(DiffLineKind::Context, "const alpha = 1;"),
+                            DiffLine::plain(DiffLineKind::Removed, "needle here, needle there"),
                         ],
                     )],
                 ),
@@ -3613,8 +3595,17 @@ mod tests {
         let doc = doc_of(vec![text(
             "a.rs",
             vec![
-                at(1, vec![kinded(Context, "a"), kinded(Added, "b")]),
-                at(10, vec![kinded(Context, "c"), kinded(Removed, "target")]),
+                at(
+                    1,
+                    vec![DiffLine::plain(Context, "a"), DiffLine::plain(Added, "b")],
+                ),
+                at(
+                    10,
+                    vec![
+                        DiffLine::plain(Context, "c"),
+                        DiffLine::plain(Removed, "target"),
+                    ],
+                ),
             ],
         )]);
         let target = doc.files[0].lines.start + 3;

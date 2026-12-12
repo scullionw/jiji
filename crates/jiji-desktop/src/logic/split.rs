@@ -292,20 +292,7 @@ pub fn movable(files: &[FileDiff]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::snapshot::{DiffSegment, FileStatus};
-
-    use jiji_core::snapshot::DiffLine;
-
-    fn line(kind: DiffLineKind, text: &str) -> DiffLine {
-        DiffLine {
-            kind,
-            segments: vec![DiffSegment {
-                text: text.into(),
-                changed: false,
-            }],
-            pair: None,
-        }
-    }
+    use jiji_core::snapshot::{DiffLine, FileStatus};
 
     fn hunk(start: u32) -> DiffHunk {
         use DiffLineKind::*;
@@ -314,10 +301,10 @@ mod tests {
             new_start: start,
             context: None,
             lines: vec![
-                line(Context, "a"),
-                line(Removed, "b"),
-                line(Added, "  c"),
-                line(Added, "d"),
+                DiffLine::plain(Context, "a"),
+                DiffLine::plain(Removed, "b"),
+                DiffLine::plain(Added, "  c"),
+                DiffLine::plain(Added, "d"),
             ],
         }
     }
@@ -434,17 +421,20 @@ mod tests {
                 new_start: 1,
                 context: None,
                 lines: vec![
-                    line(Context, "x"),
-                    line(Removed, "old"),
-                    line(Added, "new"),
-                    line(Context, "x"),
+                    DiffLine::plain(Context, "x"),
+                    DiffLine::plain(Removed, "old"),
+                    DiffLine::plain(Added, "new"),
+                    DiffLine::plain(Context, "x"),
                 ],
             },
             DiffHunk {
                 old_start: 10,
                 new_start: 10,
                 context: None,
-                lines: vec![line(Context, "x"), line(Added, "tail")],
+                lines: vec![
+                    DiffLine::plain(Context, "x"),
+                    DiffLine::plain(Added, "tail"),
+                ],
             },
         ]
     }
