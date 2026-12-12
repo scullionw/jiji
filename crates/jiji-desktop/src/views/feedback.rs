@@ -1,13 +1,12 @@
 //! One PR, opened from a badge, a ledger gate or the pull-request list.
 use crate::app::app;
-use crate::theme::{theme, Theme, TEXT_M, TEXT_S, TEXT_XS};
+use crate::theme::{theme, TEXT_S, TEXT_XS};
 use crate::ui::focus::{FocusRow, Trap};
 use crate::ui::{
-    btn, h_flex, icon_btn, popover, scrollbar, selectable, truncated, v_flex, IconName,
-    NodeExt as _, ScrollY as _,
+    btn, h_flex, icon_btn, selectable, truncated, v_flex, IconName,
 };
 use gpui::{
-    div, prelude::*, px, AnyView, App, ClickEvent, Context, Div, FontWeight, MouseButton, Role,
+    div, prelude::*, px, AnyView, App, ClickEvent, Context, Div, FontWeight,
     ScrollHandle, SharedString, Window,
 };
 use jiji_forge::github::feedback::Feedback;
@@ -43,10 +42,6 @@ struct Panel {
     detail: Option<Feedback>,
     busy: bool,
     error: Option<String>,
-}
-
-fn close(cx: &mut App) {
-    app(cx).update(cx, |model, cx| model.close_overlay(cx));
 }
 
 fn word(state: &str) -> String {
@@ -179,7 +174,6 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let viewport = window.viewport_size();
         let mut title = format!("#{}", self.number);
         let mut content = v_flex().gap(px(10.)).p(px(16.)).flex_shrink_0();
         if let Some(error) = &self.error {
@@ -191,20 +185,7 @@ impl Render for Panel {
         } else if self.busy {
             content = content.child("Reading checks…");
         }
-        let bar = h_flex()
-            .flex_shrink_0()
-            .h(px(46.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(t.border2)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(truncated(title)),
-            )
+        let bar = super::dialog::heading(title, cx)
             .when_some(self.detail.as_ref(), |bar, detail| {
                 bar.child(link("open-pr", "GitHub", &detail.url))
             })
@@ -213,50 +194,10 @@ impl Render for Panel {
                     .tooltip("Refresh checks")
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-            )
-            .child(
-                icon_btn("close", IconName::Close)
-                    .tooltip("Close · Esc")
-                    .on_click(|_, _, cx| close(cx)),
             );
-        let panel = popover(cx)
-            .id("pr-feedback")
-            .role(Role::Dialog)
-            .aria_label(format!("Checks for #{}", self.number))
-            .a11y(|node| node.set_modal())
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .w(px((f32::from(viewport.width) - 72.).min(720.)))
-            .max_h(viewport.height * 0.84)
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .text_size(px(TEXT_M))
-            .child(bar)
-            .child(
-                v_flex()
-                    .relative()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .id("feedback-list")
-                            .min_h_0()
-                            .scroll_y()
-                            .track_scroll(&self.scroll)
-                            .child(content),
-                    )
-                    .child(scrollbar("feedback-scroll", &self.scroll)),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_center()
-            .bg(Theme::fade(t.bg0, 0.4))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| close(cx))
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(self.trap.hold(panel))
+        let panel = super::dialog::panel(bar, content, &self.scroll, window, cx)
+            .aria_label(format!("Checks for #{}", self.number));
+        super::dialog::show(panel, &self.trap, cx)
     }
 }
 
