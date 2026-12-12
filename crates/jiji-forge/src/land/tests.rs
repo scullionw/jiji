@@ -540,6 +540,20 @@ impl LandVcs for StubVcs {
 }
 
 #[test]
+fn status_can_explain_a_stack_even_when_its_push_destination_is_ambiguous() {
+    let mut snap = land_snapshot();
+    snap.git_remotes[0].push_url = None;
+    let prs = pr_state(vec![open_pr(1, "auth", "main")], false);
+    let mut forge = StubLandForge::default();
+    forge.states.insert(1, ready_state());
+    let repo = forge_repo();
+    let plan = plan_land(&snap, &prs, &repo, "auth", &forge, &at_plan(), &opts()).unwrap();
+    assert_eq!(plan.segments.len(), 1);
+    assert!(plan.blockers.iter().any(|b| b.message.contains("push URL")));
+    assert!(execute_land(&plan, &at_plan(), &forge).is_err());
+}
+
+#[test]
 fn ready_candidate_plans_merge_and_full_reconcile() {
     let snap = land_snapshot();
     let prs = pr_state(

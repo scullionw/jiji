@@ -228,7 +228,7 @@ fn landed_head_plan(
         return Ok(None);
     }
     let trunk = snapshot.trunk_bookmark.clone();
-    let mut blockers: Vec<LandBlocker> = Vec::new();
+    let mut blockers = push_blockers(snapshot, repo);
     // And that commit has to be part of trunk here, content included. A
     // merge can take a branch in and keep none of its changes; GitHub
     // calls that merged too (seen on the sandbox). Then the bookmark is
@@ -407,6 +407,15 @@ fn stack_run(
     run
 }
 
+// Status also reads this plan. A different GitHub project invalidates the
+// whole read, while a push URL mismatch only prevents execution.
+fn push_blockers(snapshot: &RepoSnapshot, repo: &ForgeRepo) -> Vec<LandBlocker> {
+    match crate::remote::check_push(snapshot, &repo.remote) {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![LandBlocker::needs_user(error.to_string())],
+    }
+}
+
 /// Build the landing plan for the stack under `head_bookmark`.
 ///
 /// Bottom-up, jjpr's walk: segments whose PR GitHub already merged are
@@ -430,7 +439,7 @@ pub fn plan_land(
     vcs: &dyn LandVcs,
     options: &LandOptions,
 ) -> Result<LandPlan, ForgeError> {
-    repo.check_push(snapshot)?;
+    repo.check_remote(snapshot)?;
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
@@ -457,7 +466,7 @@ pub fn plan_land(
         }
     }
     let trunk = snapshot.trunk_bookmark.clone();
-    let mut blockers: Vec<LandBlocker> = Vec::new();
+    let mut blockers = push_blockers(snapshot, repo);
     if let Some(reason) = crate::stacks::pending_base(snapshot, below, &repo.remote) {
         blockers.push(LandBlocker::needs_user(reason));
     }

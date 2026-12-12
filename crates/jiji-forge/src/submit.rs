@@ -538,7 +538,8 @@ pub fn plan_submit(
     pr_template: Option<&PrTemplate>,
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
-    repo.check_push(snapshot)?;
+    repo.check_remote(snapshot)?;
+    crate::remote::check_push(snapshot, &repo.remote)?;
     // Only a complete list can find both a PR based on trunk and every
     // dependent that moving its branch could close.
     if prs.report.truncated {
