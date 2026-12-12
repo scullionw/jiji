@@ -19,23 +19,29 @@ const EDITORS: &[(&str, &str, &str)] = &[
     ("sublime", "subl", "Sublime Text"),
 ];
 
-// GUI-launched apps see launchd's minimal PATH, not the login shell's;
-// editor shims live in Homebrew's bin, /usr/local/bin, or ~/.local/bin, so
-// those are searched explicitly.
-fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let dir = PathBuf::from(extra);
+/// Finder supplies a minimal PATH. Give jj's signers and merge tools the
+/// same search path as our editors, preserving the caller's precedence.
+pub fn extend_gui_path() {
+    let mut dirs = search_dirs();
+    let local = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".local/bin"));
+    let bins = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    for dir in bins.into_iter().chain(local) {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        dirs.push(Path::new(&home).join(".local/bin"));
+    if let Ok(path) = std::env::join_paths(dirs) {
+        std::env::set_var("PATH", path);
     }
-    dirs
+}
+
+fn search_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(unix)]

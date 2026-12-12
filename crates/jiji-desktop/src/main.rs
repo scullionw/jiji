@@ -71,6 +71,8 @@ fn main() {
     if std::env::args_os().nth(1).is_some() {
         std::process::exit(jiji_cli::run(std::env::args_os()));
     }
+    // Change the GUI process environment before starting any threads.
+    host::integrations::extend_gui_path();
     diagnostics::install();
 
     // Development switches ride the environment so argv stays the CLI's:
