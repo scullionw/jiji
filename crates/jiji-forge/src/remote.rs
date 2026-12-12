@@ -29,6 +29,23 @@ pub struct ForgeRepo {
 }
 
 impl ForgeRepo {
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+
+    /// A watch may keep its GitHub client while the Git remote changes.
+    pub(crate) fn check_push(&self, snapshot: &jiji_core::RepoSnapshot) -> Result<(), ForgeError> {
+        if check_push(snapshot, &self.remote)?.as_ref() != Some(self) {
+            return Err(ForgeError::Plan(format!(
+                "Remote {} no longer points to {}/{}. Check the remote before continuing.",
+                self.remote,
+                self.host,
+                self.slug()
+            )));
+        }
+        Ok(())
+    }
+
     /// REST API root for this repo's host.
     pub fn api_root(&self) -> String {
         if self.host == "github.com" {
@@ -75,23 +92,24 @@ pub fn parse_github_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
 /// A preview may name only one destination. Allow different transports
 /// to the same GitHub repository, never another project or a mirror.
 pub(crate) fn check_push(
-    snapshot: &jiji_core::snapshot::RepoSnapshot,
+    snapshot: &jiji_core::RepoSnapshot,
     name: &str,
-) -> Result<(), ForgeError> {
-    let Some(remote) = snapshot.git_remotes.iter().find(|r| r.name == name) else {
-        return Ok(());
-    };
+) -> Result<Option<ForgeRepo>, ForgeError> {
+    let remote = snapshot
+        .git_remotes
+        .iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| ForgeError::Plan(format!("No Git remote named {name}")))?;
+    let repo = parse_github_url(name, &remote.url);
     let matches = remote.push_url.as_deref().is_some_and(|push| {
-        push == remote.url
-            || parse_github_url(name, &remote.url)
-                .is_some_and(|repo| parse_github_url(name, push).as_ref() == Some(&repo))
+        push == remote.url || (repo.is_some() && parse_github_url(name, push) == repo)
     });
     if !matches {
         return Err(ForgeError::Plan(format!(
             "Check the push URL for {name}. This plan needs one push destination matching the fetched repository."
         )));
     }
-    Ok(())
+    Ok(repo)
 }
 
 /// Pick the GitHub repo Jiji should talk to from a repo's git remotes,
@@ -178,8 +196,8 @@ mod tests {
     fn a_publish_destination_must_match_the_preview() {
         use jiji_core::snapshot::GitRemote;
         let mut snap = crate::test_support::snapshot(vec![], vec![]);
-        snap.git_remotes
-            .push(GitRemote::new("origin", "git@github.com:me/r"));
+        assert!(check_push(&snap, "missing").is_err());
+        snap.git_remotes = vec![GitRemote::new("origin", "git@github.com:me/r")];
         for (url, ok) in [
             (Some("https://github.com/me/r.git"), true),
             (Some("https://github.com/team/r"), false),

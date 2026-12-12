@@ -389,6 +389,7 @@ fn poll_once(
         &state.options,
     ) {
         Ok(plan) => plan,
+        Err(ForgeError::Plan(message)) => return Step::End(AutoLandPhase::Failed { message }),
         Err(err) => return transient(config, consecutive_errors, err.to_string()),
     };
     // A branch that moved on GitHub since the last fetch (a bot's commit,
@@ -470,6 +471,7 @@ fn poll_once(
                 fetched = Some(story);
                 (plan, snapshot)
             }
+            Err(ForgeError::Plan(message)) => return Step::End(AutoLandPhase::Failed { message }),
             Err(err) => return transient(config, consecutive_errors, err.to_string()),
         }
     } else {
@@ -1251,6 +1253,21 @@ mod tests {
         assert_eq!(state.phase, AutoLandPhase::Stopped);
         assert_eq!(state.rounds, 0);
         assert!(!sim.calls.borrow().iter().any(|c| c.starts_with("merge:")));
+    }
+
+    #[test]
+    fn changing_origin_cannot_land_a_ready_stack_against_the_old_project() {
+        let sim = ready_stack();
+        sim.at_poll(0, |world| {
+            world.snapshot.git_remotes = vec![jiji_core::snapshot::GitRemote::new(
+                "origin",
+                "git@github.com:elsewhere/r.git",
+            )];
+        });
+        let (state, _) = run(&sim, "auth", &test_config(), &StopSignal::new());
+        assert!(matches!(state.phase, AutoLandPhase::Failed { .. }));
+        assert_eq!(state.rounds, 0);
+        assert!(sim.calls.borrow().is_empty());
     }
 
     #[test]

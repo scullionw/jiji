@@ -765,9 +765,11 @@ impl jiji_forge::WorkflowRepo for HostVcs<'_> {
     }
 
     fn read_snapshot(&self) -> Result<RepoSnapshot, BackendError> {
+        // A watch can outlive a change to the remote between watcher ticks.
         self.host
-            .workflow_snapshot(self.repo_path)
-            .map(|snapshot| (*snapshot).clone())
+            .require_open(self.repo_path)
+            .map_err(|err| BackendError::MutationFailed(err.message))?;
+        self.backend().open(self.path())
     }
 
     fn run(
