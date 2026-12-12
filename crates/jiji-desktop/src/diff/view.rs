@@ -452,7 +452,7 @@ impl DiffSurface {
             .detach();
         }
         let files = doc.files.len();
-        if keep_position && self.collapsed.len() == files {
+        if keep_position {
             // Same comparison: keep which files are folded and how far
             // each is panned, by path.
             let kept: HashMap<&str, (bool, f32)> = self
@@ -483,15 +483,13 @@ impl DiffSurface {
                     a.revision == b.revision && b.regions as usize == picks.len()
                 })
         });
-        self.doc = doc;
+        self.relayout(cx, |s| s.doc = doc);
         self.selection = None;
         self.drag = Drag::None;
         self.tip = None;
         self.shaped.clear();
         self.find = find_in_doc(&self.doc, &self.query);
         self.find_current = 0;
-        self.refold();
-        self.clamp_scroll();
         cx.notify();
     }
 
@@ -529,12 +527,44 @@ impl DiffSurface {
         )
     }
 
-    fn refold(&mut self) {
+    // Gaps, refreshed files and pick headers can all move the same line to
+    // another row. Anchor by path and source line, including the offset
+    // into a wrapped row. Other rows keep their pixel position.
+    fn relayout(&mut self, cx: &App, update: impl FnOnce(&mut Self)) {
+        let old = self.layout();
+        let row = old.row_at(self.scroll_y);
+        let offset = self.scroll_y - old.tops[row];
+        let anchor = old
+            .rows
+            .get(row)
+            .and_then(|r| r.cells().find(|c| c.no != 0))
+            .map(|cell| (self.doc.files[old.file_of(row)].path.clone(), cell));
+        update(self);
+        self.refold(cx);
+        if let Some((path, cell)) = anchor {
+            let layout = self.layout();
+            let file = self.doc.files.iter().position(|f| f.path == path);
+            let same = |c: crate::diff::model::Cell| c.kind == cell.kind && c.no == cell.no;
+            if let Some(row) = file.and_then(|i| layout.find_cell(i, same)) {
+                self.scroll_y = layout.offset_in_row(row, offset);
+            }
+        }
+        self.clamp_scroll();
+    }
+
+    fn refold(&mut self, cx: &App) {
         self.wrap_widths = None;
-        self.folded = (self.font_size != CODE_SIZE
-            || self.picks.is_some()
-            || self.collapsed.iter().any(|&c| c))
-        .then(|| self.display_layout());
+        // Keep navigation and clamping in the same coordinates as paint.
+        // The gutter may have changed since the last frame.
+        let wrapped = self
+            .geo
+            .and_then(|g| self.wrapped(self.geometry(rect(g.left, g.top, g.right, g.bottom)), cx));
+        self.folded = wrapped.or_else(|| {
+            (self.font_size != CODE_SIZE
+                || self.picks.is_some()
+                || self.collapsed.iter().any(|&c| c))
+            .then(|| self.display_layout())
+        });
     }
 
     pub fn set_picks(&mut self, picks: Option<Rc<split::Selection>>, cx: &mut Context<Self>) {
@@ -542,11 +572,11 @@ impl DiffSurface {
             return;
         }
         let mode_changed = picks.is_some() != self.picks.is_some();
-        self.picks = picks;
         if mode_changed {
             self.selection = None;
-            self.refold();
-            self.clamp_scroll();
+            self.relayout(cx, |s| s.picks = picks);
+        } else {
+            self.picks = picks;
         }
         cx.notify();
     }
@@ -561,14 +591,14 @@ impl DiffSurface {
         self.metrics = None;
         self.pan.fill(0.);
         self.shaped.clear();
-        self.refold();
+        self.refold(cx);
         self.scroll_y = self.layout().tops[row];
         cx.notify();
     }
 
-    fn reflow(&mut self, geo: Geo, window: &Window) {
-        if !self.wrap || self.layout().rows.is_empty() {
-            return;
+    fn wrapped(&mut self, geo: Geo, cx: &App) -> Option<Layout> {
+        if !self.wrap || self.base_layout().rows.is_empty() {
+            return None;
         }
         let margin = CODE_PAD_L + CODE_PAD_R;
         let widths = (
@@ -578,10 +608,10 @@ impl DiffSurface {
                 .max(1.),
         );
         if self.wrap_widths == Some(widths) {
-            return;
+            return None;
         }
-        let Some(metrics) = &self.metrics else { return };
-        let mut wrapper = window
+        let metrics = self.metrics.as_ref()?;
+        let mut wrapper = cx
             .text_system()
             .line_wrapper(metrics.code.clone(), px(metrics.size));
         let mut layout = self.display_layout();
@@ -600,12 +630,17 @@ impl DiffSurface {
                 .map(|b| b.ix)
                 .collect()
         });
-        let row = self.layout().row_at(self.scroll_y);
-        self.scroll_y = layout.tops[row]
-            + (self.scroll_y - self.layout().tops[row])
-                .min(layout.tops[row + 1] - layout.tops[row] - 1.);
         self.shaped.clear();
         self.wrap_widths = Some(widths);
+        Some(layout)
+    }
+
+    fn reflow(&mut self, geo: Geo, cx: &App) {
+        let Some(layout) = self.wrapped(geo, cx) else {
+            return;
+        };
+        let row = self.layout().row_at(self.scroll_y);
+        self.scroll_y = layout.offset_in_row(row, self.scroll_y - self.layout().tops[row]);
         self.folded = Some(layout);
     }
 
@@ -618,7 +653,7 @@ impl DiffSurface {
         *slot = !*slot;
         self.selection = None;
         let was_above = self.layout().file_top(file) < self.scroll_y;
-        self.refold();
+        self.refold(cx);
         if was_above {
             self.scroll_y = self.layout().file_top(file);
         }
@@ -633,7 +668,7 @@ impl DiffSurface {
         }
         if self.collapsed.get(file).copied().unwrap_or(false) {
             self.collapsed[file] = false;
-            self.refold();
+            self.refold(cx);
         }
         let top = self.layout().file_top(file);
         self.scroll_to(top, cx);
@@ -710,7 +745,7 @@ impl DiffSurface {
         };
         if self.collapsed.get(found.file).copied().unwrap_or(false) && found.line.is_some() {
             self.collapsed[found.file] = false;
-            self.refold();
+            self.refold(cx);
         }
         let layout = self.layout();
         let y = match &found.line {
@@ -958,7 +993,7 @@ impl DiffSurface {
         let span = (old.file_bottom(file) - old.file_top(file)).max(1.);
         let depth = ((self.scroll_y - old.file_top(file)) / span).clamp(0., 1.);
         self.split = split;
-        self.refold();
+        self.refold(cx);
         let new = self.layout();
         self.scroll_y = new.file_top(file) + depth * (new.file_bottom(file) - new.file_top(file));
         self.selection = None;
@@ -3109,6 +3144,70 @@ mod tests {
         assert!(!tree.contains("hello") && tree.contains("Added 180, later"));
         surface.update(cx, |s, cx| s.toggle_file(0, cx));
         assert!(!read(cx).contains("later"));
+    }
+
+    #[gpui::test]
+    fn wrapped_rows_survive_expanding_refreshing_picking_and_unfolding(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::testing::scratch("diff-wrap-anchor");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        let long = "wide text ".repeat(36);
+        let mut diff = diff_of(&[]);
+        let hunk = |at_line| {
+            at(
+                at_line,
+                (0..80)
+                    .map(|i| DiffLine::plain(DiffLineKind::Added, format!("{at_line}-{i} {long}")))
+                    .collect(),
+            )
+        };
+        let mut file = text("notes", vec![hunk(1), hunk(141)]);
+        if let FileDiffContent::Text { gaps, .. } = &mut file.content {
+            *gaps = vec![String::new(), "extra\n".repeat(60)];
+        }
+        diff.files.push(file);
+        let doc = Prepared::new(Arc::new(diff));
+        surface.update(cx, |s, cx| {
+            s.set_text_layout(true, CODE_SIZE, cx);
+            s.set_doc(&doc, false, cx);
+        });
+        cx.run_until_parked();
+        let check = |s: &DiffSurface, _: &App| {
+            let layout = s.layout();
+            let row = layout.row_at(s.scroll_y);
+            assert_eq!(layout.rows[row].cells().next().unwrap().no, 51);
+            assert_eq!(s.scroll_y - layout.tops[row], 7.);
+        };
+        surface.update(cx, |s, cx| {
+            assert!(!s.layout().breaks(50).is_empty());
+            let row = s.layout().row_of_line(0, 50).unwrap();
+            s.scroll_to(s.layout().tops[row] + 7., cx);
+            s.expand(0, 1, 0, 60, cx);
+        });
+        cx.run_until_parked();
+        surface.read_with(cx, |s, cx| {
+            assert!(s.doc.lines.len() > 160);
+            check(s, cx);
+        });
+        surface.update(cx, |s, cx| s.set_picks(Some(Rc::default()), cx));
+        cx.run_until_parked();
+        surface.read_with(cx, check);
+        surface.update(cx, |s, cx| s.set_doc(&doc, true, cx));
+        cx.run_until_parked();
+        surface.read_with(cx, check);
+        surface.update(cx, |s, cx| {
+            s.toggle_file(0, cx);
+            assert_eq!(s.set_find("141-50 ", cx), 1);
+            s.reveal_match(cx);
+        });
+        cx.run_until_parked();
+        surface.read_with(cx, |s, _| {
+            let row = s.layout().row_of_line(0, 130).unwrap();
+            let y = s.layout().tops[row] - s.scroll_y;
+            assert!((0.0..s.geo.unwrap().height()).contains(&y));
+        });
     }
 
     #[gpui::test]

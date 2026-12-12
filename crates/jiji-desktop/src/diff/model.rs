@@ -416,13 +416,21 @@ impl Layout {
 
     /// The first row showing `line`, on either side.
     pub fn row_of_line(&self, file: usize, line: LineId) -> Option<usize> {
+        self.find_cell(file, |cell| cell.line == line)
+    }
+
+    pub fn find_cell(&self, file: usize, matches: impl Fn(Cell) -> bool) -> Option<usize> {
         let start = *self.file_rows.get(file)?;
         let end = self
             .file_rows
             .get(file + 1)
             .copied()
             .unwrap_or(self.rows.len());
-        (start..end).find(|&row| self.rows[row].cells().any(|c| c.line == line))
+        (start..end).find(|&row| self.rows[row].cells().any(&matches))
+    }
+
+    pub fn offset_in_row(&self, row: usize, offset: f32) -> f32 {
+        (self.tops[row] + offset).min(self.tops[row + 1] - 1.)
     }
 }
 
