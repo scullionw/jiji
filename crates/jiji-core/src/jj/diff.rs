@@ -44,7 +44,6 @@ pub(super) fn build_change_detail(
     let mut stream = parent_tree.diff_with_copies(&tree, &EverythingMatcher, &copy_records);
 
     let mut files = Vec::new();
-    let mut diffed_paths: Vec<RepoPathBuf> = Vec::new();
     let mut truncated = false;
     pollster::block_on(async {
         while let Some(entry) = stream.next().await {
@@ -58,7 +57,6 @@ pub(super) fn build_change_detail(
                 values.before.is_absent(),
                 values.after.is_absent(),
             );
-            diffed_paths.push(entry.path.target().to_owned());
             files.push(ChangedFile {
                 path: entry.path.target().as_internal_file_string().to_owned(),
                 status,
@@ -69,30 +67,20 @@ pub(super) fn build_change_detail(
         Ok::<_, BackendError>(())
     })?;
 
-    // Conflicted paths the parent-relative diff never mentions (inherited
-    // or merge-created conflicts) still belong in the list — the same
-    // appending `diff_trees` performs, so the file tree and the diff cards
-    // agree on what a conflicted change shows.
-    let diffed: HashSet<RepoPathBuf> = diffed_paths.iter().cloned().collect();
-    let mut extra: Vec<(RepoPathBuf, ChangedFile)> = Vec::new();
-    for (path, value) in blocking_iter(tree.conflicts()) {
-        let value = value.map_err(snapshot_err)?;
-        if diffed.contains(&path) || !file_only_conflict(&value) {
-            continue;
-        }
-        if files.len() + extra.len() >= MAX_CHANGED_FILES {
-            truncated = true;
-            break;
-        }
-        let file = ChangedFile {
-            path: path.as_internal_file_string().to_owned(),
-            status: FileStatus::Modified,
-            renamed_from: None,
-            has_conflict: true,
-        };
-        extra.push((path, file));
-    }
-    let files = merge_by_path(files, &diffed_paths, extra);
+    truncated = truncated
+        || include_conflicts(
+            &tree,
+            &mut files,
+            |f| &f.path,
+            |path, _| {
+                Ok(Some(ChangedFile {
+                    path: path.as_internal_file_string().to_owned(),
+                    status: FileStatus::Modified,
+                    renamed_from: None,
+                    has_conflict: true,
+                }))
+            },
+        )?;
     if truncated {
         tracing::warn!(change_id, limit = MAX_CHANGED_FILES, "changed-file list truncated");
     }
@@ -205,7 +193,6 @@ fn diff_trees(
     ));
 
     let mut files = Vec::new();
-    let mut diffed_paths: Vec<RepoPathBuf> = Vec::new();
     let mut truncated = false;
     let mut budget = DiffBudget {
         lines: MAX_DIFF_TOTAL_LINES,
@@ -241,7 +228,6 @@ fn diff_trees(
                     &mut budget,
                 )?
             };
-            diffed_paths.push(path.to_owned());
             files.push(FileDiff {
                 path: path.as_internal_file_string().to_owned(),
                 status,
@@ -253,49 +239,37 @@ fn diff_trees(
         Ok::<_, BackendError>(())
     })?;
 
-    // Conflicted paths the tree diff never mentions — a conflict inherited
-    // from the parent, or a merge change whose auto-merge IS the conflict
-    // (both trees hold the identical conflicted entry) — still need to be
-    // seen: append them so opening a conflicted change always shows its
-    // conflicts. Non-file conflicts (symlinks, deleted directories) stay
-    // inbox-only, like the resolve verbs refuse them.
-    let diffed: HashSet<RepoPathBuf> = diffed_paths.iter().cloned().collect();
-    let mut extra: Vec<(RepoPathBuf, FileDiff)> = Vec::new();
-    for (path, value) in blocking_iter(to_tree.conflicts()) {
-        let value = value.map_err(snapshot_err)?;
-        if diffed.contains(&path) || !file_only_conflict(&value) {
-            continue;
-        }
-        if files.len() + extra.len() >= MAX_CHANGED_FILES {
-            truncated = true;
-            break;
-        }
-        let content = if budget.lines == 0 {
-            FileDiffContent::Omitted
-        } else {
-            let Some(file) = pollster::block_on(try_materialize_file_conflict_value(
-                repo.store(),
-                &path,
-                &value,
-                to_tree.labels(),
-            ))
-            .map_err(snapshot_err)?
-            else {
-                continue;
-            };
-            conflict_diff_content(&file, &materialize_options, &mut budget)
-                .unwrap_or_else(|| unrenderable_conflict_content(&file))
-        };
-        let file = FileDiff {
-            path: path.as_internal_file_string().to_owned(),
-            status: FileStatus::Modified,
-            renamed_from: None,
-            has_conflict: true,
-            content,
-        };
-        extra.push((path, file));
-    }
-    let files = merge_by_path(files, &diffed_paths, extra);
+    truncated = truncated
+        || include_conflicts(
+            &to_tree,
+            &mut files,
+            |f| &f.path,
+            |path, value| {
+                let content = if budget.lines == 0 {
+                    FileDiffContent::Omitted
+                } else {
+                    let Some(file) = pollster::block_on(try_materialize_file_conflict_value(
+                        repo.store(),
+                        path,
+                        value,
+                        to_tree.labels(),
+                    ))
+                    .map_err(snapshot_err)?
+                    else {
+                        return Ok(None);
+                    };
+                    conflict_diff_content(&file, &materialize_options, &mut budget)
+                        .unwrap_or_else(|| unrenderable_conflict_content(&file))
+                };
+                Ok(Some(FileDiff {
+                    path: path.as_internal_file_string().to_owned(),
+                    status: FileStatus::Modified,
+                    renamed_from: None,
+                    has_conflict: true,
+                    content,
+                }))
+            },
+        )?;
     if truncated {
         tracing::warn!(change_id = id, limit = MAX_CHANGED_FILES, "diff file list truncated");
     }
@@ -650,24 +624,36 @@ fn unrenderable_conflict_content(file: &MaterializedFileConflictValue) -> FileDi
     }
 }
 
-/// Merges path-ordered appended entries into a path-ordered list.
-/// `item_paths` are the existing items' repo paths, index-aligned.
-fn merge_by_path<T>(
-    items: Vec<T>,
-    item_paths: &[RepoPathBuf],
-    extra: Vec<(RepoPathBuf, T)>,
-) -> Vec<T> {
-    if extra.is_empty() {
-        return items;
+/// The parent-relative diff skips conflicts inherited unchanged from a
+/// parent or a merge. Show the same additional files in both views, without
+/// collecting a second list of paths for the common, conflict-free case.
+fn include_conflicts<T>(
+    tree: &MergedTree,
+    files: &mut Vec<T>,
+    name: impl Fn(&T) -> &str,
+    mut build: impl FnMut(&RepoPath, &MergedTreeValue) -> Result<Option<T>, BackendError>,
+) -> Result<bool, BackendError> {
+    if !tree.has_conflict() {
+        return Ok(false);
     }
-    let mut merged = Vec::with_capacity(items.len() + extra.len());
-    let mut extra_iter = extra.into_iter().peekable();
-    for (path, item) in item_paths.iter().zip(items) {
-        while extra_iter.peek().is_some_and(|(p, _)| p < path) {
-            merged.push(extra_iter.next().unwrap().1);
+    let seen: HashSet<_> = files.iter().map(&name).collect();
+    let mut extra = Vec::new();
+    let mut truncated = false;
+    for (path, value) in blocking_iter(tree.conflicts()) {
+        let value = value.map_err(snapshot_err)?;
+        if seen.contains(path.as_internal_file_string()) || !file_only_conflict(&value) {
+            continue;
         }
-        merged.push(item);
+        if files.len() + extra.len() >= MAX_CHANGED_FILES {
+            truncated = true;
+            break;
+        }
+        extra.extend(build(&path, &value)?);
     }
-    merged.extend(extra_iter.map(|(_, item)| item));
-    merged
+    if !extra.is_empty() {
+        files.extend(extra);
+        // jj orders paths by component, with '/' before all other bytes.
+        files.sort_by(|a, b| name(a).split('/').cmp(name(b).split('/')));
+    }
+    Ok(truncated)
 }

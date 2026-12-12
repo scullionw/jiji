@@ -5490,6 +5490,12 @@ fn conflicted_changes_list_their_paths() {
     // The file list agrees with the diff, and the file the child
     // actually changes keeps its ordinary text diff.
     let child_detail = backend.change_detail(dir.path(), &child_id).unwrap();
+    assert!(child_detail
+        .files
+        .iter()
+        .map(|f| &f.path)
+        .eq(child_diff.files.iter().map(|f| &f.path)));
+    assert_eq!(child_diff.files.len(), 2);
     let listed = child_detail.files.iter().find(|f| f.path == "notes.txt").unwrap();
     assert!(listed.has_conflict);
     assert_eq!(listed.status, FileStatus::Modified);
