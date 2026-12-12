@@ -87,7 +87,8 @@ pub fn run(vcs: &LocalVcs, args: WatchArgs, out: &mut Output) -> Result<i32> {
         args.land.write.head.as_deref(),
     )?)?;
     let (path, records) = saved_jobs(&vcs.path, args.state_file.as_deref())?;
-    let initial = initial_state(&records, &snapshot.repo_path, &head, &args)?;
+    let mut initial = initial_state(&records, &snapshot.repo_path, &head, &args)?;
+    initial.pin_repo(&forge.repo)?;
     // Preview uses the saved options too, with no record or lock file writes.
     if args.land.write.dry_run {
         let plan = forge.land_plan(&snapshot, &head, vcs, &initial.options)?;

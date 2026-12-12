@@ -136,7 +136,7 @@ impl Host {
         let (repo, client) = self.forge_client(repo_path)?;
 
         let record_path = self.autoland_path();
-        let initial = match request {
+        let mut initial = match request {
             Watch::Queue(head, options) => AutoLandState {
                 options,
                 ..AutoLandState::queued(&head)
@@ -159,6 +159,7 @@ impl Host {
             }
         };
 
+        initial.pin_repo(&repo)?;
         let stop = Arc::new(StopSignal::new());
         let detached = Arc::new(AtomicBool::new(false));
         let head_bookmark = initial.head_bookmark.clone();

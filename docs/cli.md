@@ -1042,7 +1042,11 @@ An in-flight round finishes before stopping. Closed stdin in a pipeline does
 not stop the job.
 
 The desktop and CLI save progress and merge rules in `autoland.json` in the
-Jiji data directory. Each job belongs to one workspace and head bookmark.
+Jiji data directory. A saved job is tied to its workspace, head bookmark,
+Git remote and GitHub project. If the remote now points elsewhere, check
+the new destination and start a fresh watch. For older jobs without a
+recorded destination, Jiji checks any saved PR links before recording
+the current destination on the first resume.
 Stop a watch before resuming it in the other interface. Publish refreshes
 saved jobs when the window regains focus. Only the process running a watch
 can stop it.

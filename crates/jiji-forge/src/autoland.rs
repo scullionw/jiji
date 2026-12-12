@@ -185,6 +185,9 @@ pub struct AutoLandMerged {
 #[serde(rename_all = "camelCase")]
 pub struct AutoLandState {
     pub head_bookmark: String,
+    /// Older jobs only recorded the workspace, bookmark and PR links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ForgeRepo>,
     /// The options every round lands with — the method and bypass chosen
     /// at queueing, persisted so a resumed job keeps judging by them.
     #[serde(default)]
@@ -206,6 +209,7 @@ impl AutoLandState {
     pub fn queued(head_bookmark: &str) -> Self {
         Self {
             head_bookmark: head_bookmark.to_owned(),
+            target: None,
             options: LandOptions::default(),
             phase: AutoLandPhase::Waiting {
                 attention: false,
@@ -216,6 +220,28 @@ impl AutoLandState {
             segments: Vec::new(),
             last_outcome: None,
         }
+    }
+
+    /// Check before the first save as well as at the engine boundary.
+    /// A saved bypass must never follow a repointed remote to another project.
+    pub fn pin_repo(&mut self, repo: &ForgeRepo) -> Result<(), ForgeError> {
+        let matches = match &self.target {
+            Some(saved) => saved == repo,
+            None => {
+                let prefix = format!("https://{}/{}/pull/", repo.host, repo.slug());
+                self.merged.iter().map(|m| &m.url)
+                    .chain(self.segments.iter().filter_map(|s| Some(&s.pr.as_ref()?.url)))
+                    .all(|url| url.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(&prefix)))
+            }
+        };
+        if !matches {
+            return Err(ForgeError::Plan(format!(
+                "The saved watch belongs to a different remote or project. Check {} on {} and start a new watch.",
+                repo.slug(), repo.host
+            )));
+        }
+        self.target.get_or_insert_with(|| repo.clone());
+        Ok(())
     }
 
     /// A restart survivor picking back up: progress (rounds, merged PRs,
@@ -261,6 +287,13 @@ pub fn run_autoland(
     publish: &mut dyn FnMut(&AutoLandState),
 ) -> AutoLandState {
     let mut state = initial;
+    if let Err(err) = state.pin_repo(repo) {
+        state.phase = AutoLandPhase::Failed {
+            message: err.to_string(),
+        };
+        publish(&state);
+        return state;
+    }
     let mut consecutive_errors: u32 = 0;
     // Pinned from the first snapshot: the job must never act on a
     // different repo than the one it was queued for.
@@ -1268,6 +1301,27 @@ mod tests {
         assert!(matches!(state.phase, AutoLandPhase::Failed { .. }));
         assert_eq!(state.rounds, 0);
         assert!(sim.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn resuming_a_watch_cannot_carry_bypass_to_a_different_project() {
+        let sim = ready_stack();
+        let mut old = AutoLandState::queued("auth");
+        old.options.bypass = true;
+        let mut elsewhere = forge_repo();
+        elsewhere.owner = "another".into();
+        old.pin_repo(&elsewhere).unwrap();
+        let saved = serde_json::to_vec(&old).unwrap();
+        let state = AutoLandState::resumed(serde_json::from_slice(&saved).unwrap());
+        let (end, _) = run_from(&sim, state, &test_config(), &StopSignal::new());
+        assert!(matches!(end.phase, AutoLandPhase::Failed { .. }));
+        assert_eq!(sim.poll.get(), 0);
+        assert!(sim.calls.borrow().is_empty());
+
+        let mut legacy = waiting_record("auth").state;
+        assert!(legacy.pin_repo(&elsewhere).is_err());
+        legacy.pin_repo(&forge_repo()).unwrap();
+        assert_eq!(legacy.target, Some(forge_repo()));
     }
 
     #[test]
