@@ -48,20 +48,6 @@ pub fn descendants_of<'a>(snapshot: &'a RepoSnapshot, id: &str) -> Vec<&'a Graph
     out
 }
 
-/// Preview of the description a squash produces, mirroring the backend's
-/// combining: an empty side yields the other, two real descriptions
-/// concatenate destination (parent) first.
-pub fn combined_description(destination: &str, source: &str) -> String {
-    let (dest, src) = (destination.trim(), source.trim());
-    if dest.is_empty() {
-        src.to_owned()
-    } else if src.is_empty() {
-        dest.to_owned()
-    } else {
-        format!("{dest}\n\n{src}")
-    }
-}
-
 pub struct StackPosition<'a> {
     pub workstream: &'a WorkstreamSummary,
     /// 0-based position from the top of the stack.
@@ -363,6 +349,7 @@ pub fn valid_range(snapshot: &RepoSnapshot, ids: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiji_core::snapshot::squash_description;
     use jiji_core::{MockBackend, RepoBackend};
 
     fn snapshot() -> RepoSnapshot {
@@ -427,8 +414,8 @@ mod tests {
     fn paths_split_into_directory_and_name() {
         assert_eq!(split_path("src/lib/api.ts"), ("src/lib/", "api.ts"));
         assert_eq!(split_path("README.md"), ("", "README.md"));
-        assert_eq!(combined_description("a\n", ""), "a");
-        assert_eq!(combined_description("a", "b"), "a\n\nb");
+        assert_eq!(squash_description(["a\n", ""]), "a");
+        assert_eq!(squash_description(["a", "b"]), "a\n\nb");
     }
 
     // ── Ported from the Tauri app's inspect.test.ts and selection.test.ts ──
@@ -550,10 +537,10 @@ mod tests {
 
     #[test]
     fn a_squash_s_description_is_either_side_or_both_destination_first() {
-        assert_eq!(combined_description("", "child text"), "child text");
-        assert_eq!(combined_description("parent text", ""), "parent text");
+        assert_eq!(squash_description(["", "child text"]), "child text");
+        assert_eq!(squash_description(["parent text", ""]), "parent text");
         assert_eq!(
-            combined_description("parent text\n", "child text"),
+            squash_description(["parent text\n", "child text"]),
             "parent text\n\nchild text"
         );
     }

@@ -118,6 +118,13 @@ impl HeaderState {
         }
     }
 
+    fn sources(&self, confirm: Confirm) -> &[String] {
+        match (confirm, self.selection()) {
+            (Confirm::Squash, [ids @ .., _]) if !ids.is_empty() => ids,
+            (_, all) => all,
+        }
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<WorkbenchView>) -> Self {
         Self {
             node: None,
@@ -712,26 +719,34 @@ impl WorkbenchView {
             })
     }
 
+    fn linear_range(&self) -> bool {
+        self.header.range.windows(2).all(|pair| {
+            find_node(&self.snapshot, &pair[0]).is_some_and(|node| {
+                node.parent_count == 1 && node.parents.first() == Some(&pair[1])
+            })
+        })
+    }
+
     pub(super) fn range_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if key == "a" && !self.header.range.is_empty() && self.range_enabled() {
-            self.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx);
-            cx.stop_propagation();
+        if self.header.range.is_empty() || !self.range_enabled() {
+            return;
         }
+        let tray = match key {
+            "a" => Tray::Confirm(Confirm::Abandon),
+            "s" if self.linear_range() => Tray::Confirm(Confirm::Squash),
+            _ => return,
+        };
+        self.toggle_tray(tray, window, cx);
+        cx.stop_propagation();
     }
 
     fn run_confirmed(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        match confirm {
-            Confirm::Squash => self.mutate_node(window, cx, |backend, path, id| {
-                backend.squash_change(path, id)
-            }),
-            Confirm::Abandon => {
-                let op = self.op_id();
-                let ids = self.header.selection().to_vec();
-                self.mutate_node(window, cx, move |backend, path, _| {
-                    backend.abandon_at_operation(path, &ids, Some(&op))
-                });
-            }
-        }
+        let op = self.op_id();
+        let ids = self.header.sources(confirm).to_vec();
+        self.mutate_node(window, cx, move |backend, path, _| match confirm {
+            Confirm::Squash => backend.squash_changes(path, &ids, Some(&op)),
+            Confirm::Abandon => backend.abandon_at_operation(path, &ids, Some(&op)),
+        });
     }
 
     fn submit_rebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1363,7 +1378,10 @@ mod tests {
             let snapshot = &view.snapshot;
             let node = crate::logic::inspect::find_node(snapshot, "lwnouzpy").unwrap();
             let parent = crate::logic::inspect::find_node(snapshot, &node.parents[0]).unwrap();
-            crate::logic::inspect::combined_description(&parent.description, &node.description)
+            jiji_core::snapshot::squash_description([
+                parent.description.as_str(),
+                &node.description,
+            ])
         });
         // Its first line: the parent's summary.
         let bounds = cx

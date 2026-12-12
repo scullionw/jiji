@@ -90,7 +90,7 @@ pub enum MockMutation {
     },
     Edit { id: String },
     Abandon { ids: Vec<String> },
-    Squash { id: String },
+    Squash { ids: Vec<String> },
     Split { id: String, selection: Vec<SplitSelection>, description: String },
     SquashInto { id: String, selection: Vec<SplitSelection>, destination: String },
     /// Onto `destinations`, the new parents in order.
@@ -243,6 +243,7 @@ pub fn mutation_outcome(
     mutation: &MockMutation,
     index: usize,
 ) -> Result<MutationOutcome, BackendError> {
+    let refused = |reason: String| Err(BackendError::MutationFailed(reason));
     let find = |id: &str| {
         snapshot
             .nodes
@@ -285,7 +286,6 @@ pub fn mutation_outcome(
             move_bookmarks,
             ..
         } => {
-            let refused = |reason: String| Err(BackendError::MutationFailed(reason));
             // Like New, no mutability gate: nothing is rewritten.
             for parent in parents {
                 find(parent)?;
@@ -354,17 +354,27 @@ pub fn mutation_outcome(
             }
             Ok(recorded(format!("Abandoned {}", ids.join(", ")), &parent))
         }
-        MockMutation::Squash { id } => {
-            let node = find(id)?;
-            require_mutable(node)?;
-            let [parent_id] = node.parents.as_slice() else {
-                return Err(BackendError::MutationFailed(format!(
-                    "{id} is a merge; squashing into multiple parents is ambiguous"
-                )));
+        MockMutation::Squash { ids } => {
+            let mut parent = None;
+            for id in ids {
+                let node = find(id)?;
+                require_mutable(node)?;
+                if parent.is_some_and(|p| p != id) {
+                    return refused("Select one contiguous stack to squash.".into());
+                }
+                let [p] = node.parents.as_slice() else {
+                    return refused(format!("{id} needs exactly one parent to squash"));
+                };
+                parent = Some(p);
+            }
+            let Some(parent) = parent else {
+                return refused("No changes to squash.".into());
             };
-            let parent = find(parent_id)?;
-            require_mutable(parent)?;
-            Ok(recorded(format!("Squashed {id} into {parent_id}"), parent_id))
+            require_mutable(find(parent)?)?;
+            Ok(recorded(
+                format!("Squashed {} into {parent}", ids.join(", ")),
+                parent,
+            ))
         }
         MockMutation::Split { id, selection, .. } => {
             let node = find(id)?;
@@ -1238,49 +1248,45 @@ pub fn apply_mutation(
             };
             push_op(snapshot, index, description, effects);
         }
-        MockMutation::Squash { id } => {
-            let Some(removed) = remove_node(snapshot, id) else {
+        MockMutation::Squash { ids } => {
+            let removed: Vec<_> = ids
+                .iter()
+                .filter_map(|id| remove_node(snapshot, id))
+                .collect();
+            let Some(parent_id) = removed.last().and_then(|n| n.parents.first()) else {
                 return;
             };
-            let Some(parent_id) = removed.parents.first().cloned() else {
+            let Some(parent) = snapshot.nodes.iter_mut().find(|n| &n.id == parent_id) else {
                 return;
             };
-            if let Some(parent) = snapshot.nodes.iter_mut().find(|n| n.id == parent_id) {
-                parent.description =
-                    combined_mock_description(&parent.description, &removed.description);
-                parent.bookmarks.extend(removed.bookmarks.iter().cloned());
-                parent.is_empty = false;
-            }
-            // Bookmarks move from the squashed change to its parent — a
-            // change-granularity move the timeline reports.
-            let mut effects: Vec<OpEffect> = Vec::new();
+            let parent_commit = parent.commit_id.clone();
+            parent.description = squash_description(
+                std::iter::once(parent.description.as_str())
+                    .chain(removed.iter().rev().map(|n| n.description.as_str())),
+            );
+            parent
+                .bookmarks
+                .extend(removed.iter().flat_map(|n| n.bookmarks.iter().cloned()));
+            parent.is_empty = false;
+            let mut effects = Vec::new();
             for bookmark in &mut snapshot.bookmarks {
-                if bookmark.target == *id {
-                    bookmark.target = parent_id.clone();
+                if ids.contains(&bookmark.target) {
+                    bookmark.target.clone_from(parent_id);
                     effects.push(OpEffect {
                         kind: OpEffectKind::Bookmark,
                         label: format!("{} moved", bookmark.name),
                     });
                 }
             }
-            reparent_children(snapshot, id, std::slice::from_ref(&parent_id));
-            prune_workstreams(snapshot, id);
-            if snapshot.working_copy == *id {
-                spawn_working_copy(snapshot, &parent_id, index);
+            for id in ids {
+                reparent_children(snapshot, id, std::slice::from_ref(parent_id));
+                prune_workstreams(snapshot, id);
+            }
+            if ids.contains(&snapshot.working_copy) {
+                spawn_working_copy(snapshot, parent_id, index);
                 effects.push(wc_moved_effect());
             }
-            let parent_commit = snapshot
-                .nodes
-                .iter()
-                .find(|n| n.id == parent_id)
-                .map(|n| n.commit_id.clone())
-                .unwrap_or_default();
-            push_op(
-                snapshot,
-                index,
-                format!("squash commits into {parent_commit}"),
-                effects,
-            );
+            push_op(snapshot, index, format!("squash commits into {parent_commit}"), effects);
         }
         MockMutation::Split { id, description, .. } => {
             // The split change keeps the selected files and takes the new
@@ -1375,7 +1381,7 @@ pub fn apply_mutation(
                 };
                 if let Some(dest) = snapshot.nodes.iter_mut().find(|n| n.id == *destination) {
                     dest.description =
-                        combined_mock_description(&dest.description, &removed.description);
+                        squash_description([dest.description.as_str(), &removed.description]);
                 }
                 reparent_children(snapshot, id, &removed.parents);
                 if let Some(parent_id) = removed.parents.first() {
@@ -2145,11 +2151,11 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
                 ids.len() - 1
             ),
         },
-        MockMutation::Squash { id } => {
+        MockMutation::Squash { ids } => {
             let parent = snapshot
                 .nodes
                 .iter()
-                .find(|n| n.id == *id)
+                .find(|n| Some(&n.id) == ids.last())
                 .and_then(|n| n.parents.first().cloned())
                 .unwrap_or_default();
             format!("squash commits into {}", commit_of(&parent))
@@ -2447,20 +2453,6 @@ fn prune_workstreams(snapshot: &mut RepoSnapshot, id: &str) {
         ws.node_ids.retain(|n| n != id);
     }
     snapshot.workstreams.retain(|ws| !ws.node_ids.is_empty());
-}
-
-/// Mirrors the real backend's squash description combining (sans the
-/// trailing-newline normalization snapshots never render).
-fn combined_mock_description(destination: &str, source: &str) -> String {
-    let destination = destination.trim();
-    let source = source.trim();
-    if destination.is_empty() {
-        source.to_owned()
-    } else if source.is_empty() {
-        destination.to_owned()
-    } else {
-        format!("{destination}\n\n{source}")
-    }
 }
 
 pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {

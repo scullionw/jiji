@@ -8,7 +8,7 @@ use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RebasePreview, Rep
 use super::panel::LIST_MAX_H;
 use super::{kind_glyph, title_or_none, Confirm};
 use crate::logic::inspect::{
-    bookmarks_at, combined_description, descendants_of, divergent_siblings, find_node,
+    bookmarks_at, descendants_of, divergent_siblings, find_node,
     move_direction, rebase_changes_nothing, resolve_compare_from, sync_label, CompareMode,
     MoveDirection,
 };
@@ -443,46 +443,66 @@ impl WorkbenchView {
         let t = theme(cx);
         let acting = self.header.acting;
         let ids = self.header.selection();
+        let sources = self.header.sources(confirm);
         let ranged = ids.len() > 1;
         let marks: Vec<_> = snapshot
             .bookmarks
             .iter()
-            .filter(|b| b.is_local && ids.contains(&b.target))
+            .filter(|b| b.is_local && sources.contains(&b.target))
             .map(|b| b.name.as_str())
             .collect();
         let names = marks.join(", ");
         let dependents = descendants_of(snapshot, &node.id);
         let descendants = dependents.iter().filter(|d| !ids.contains(&d.id)).count();
         let mut items: Vec<(String, bool)> = Vec::new();
+        let mut combined = None;
         let (title, go, danger) = match confirm {
             Confirm::Squash => {
-                let parent = match node.parents.as_slice() {
-                    [only] => find_node(snapshot, only)?,
-                    _ => return None,
+                let target = if ranged {
+                    node
+                } else {
+                    find_node(snapshot, node.parents.first()?)?
+                };
+                combined = Some(jiji_core::snapshot::squash_description(
+                    std::iter::once(target.description.as_str()).chain(
+                        sources
+                            .iter()
+                            .rev()
+                            .filter_map(|id| find_node(snapshot, id))
+                            .map(|n| n.description.as_str()),
+                    ),
+                ));
+                let title = if ranged {
+                    format!("Squash **{} changes** into **{}**", ids.len(), target.id)
+                } else {
+                    format!(
+                        "Squash **{}** into its parent **{}**",
+                        short_id(&node.id, 4),
+                        short_id(&target.id, 4)
+                    )
                 };
                 items.push((
-                    "Everything this change touches moves into the parent; the change itself is abandoned."
-                        .into(),
+                    format!(
+                        "{} keeps its identity and takes the combined contents.",
+                        target.id
+                    ),
                     false,
                 ));
                 if !marks.is_empty() {
                     items.push((
                         format!(
-                            "Bookmark{} {names} move{} to the parent.",
+                            "Bookmark{} {names} move{} to {}.",
                             if marks.len() == 1 { "" } else { "s" },
-                            if marks.len() == 1 { "s" } else { "" }
+                            if marks.len() == 1 { "s" } else { "" },
+                            target.id
                         ),
                         false,
                     ));
                 }
                 (
                     self.tray_title(
-                        &format!(
-                            "Squash **{}** into its parent **{}**",
-                            short_id(&node.id, 4),
-                            short_id(&parent.id, 4)
-                        ),
-                        format!("\u{201c}{}\u{201d}", title_or_none(&parent.description)),
+                        &title,
+                        format!("“{}”", title_or_none(&target.description)),
                         cx,
                     ),
                     btn("confirm-go", if acting { "Squashing…" } else { "Squash" }).primary(),
@@ -576,7 +596,7 @@ impl WorkbenchView {
                 false,
             ));
         }
-        if ids.contains(&snapshot.working_copy) {
+        if sources.contains(&snapshot.working_copy) {
             items.push((
                 "The working copy restarts on the nearest remaining parent.".into(),
                 false,
@@ -595,9 +615,7 @@ impl WorkbenchView {
             )
             .child(title)
             .child(self.consequences(items, cx));
-        if confirm == Confirm::Squash {
-            let parent = find_node(snapshot, &node.parents[0])?;
-            let combined = combined_description(&parent.description, &node.description);
+        if let Some(combined) = combined {
             let empty = combined.is_empty();
             tray = tray.child(self.label("Resulting description", cx)).child(
                 div()

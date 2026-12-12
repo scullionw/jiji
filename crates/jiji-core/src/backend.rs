@@ -342,8 +342,18 @@ pub trait RepoBackend: Send + Sync {
     /// parent takes the change's content and combined description, the
     /// change itself is abandoned, and bookmarks on it move to the parent.
     /// Both the change and its parent must be mutable.
-    fn squash_change(&self, path: &Path, change_id: &str)
-        -> Result<MutationOutcome, BackendError>;
+    fn squash_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
+        self.squash_changes(path, &[change_id.to_owned()], None)
+    }
+
+    /// Fold a contiguous, newest-first run of sources into the single parent
+    /// of its oldest member. The destination is not in the source list.
+    fn squash_changes(
+        &self,
+        path: &Path,
+        sources: &[String],
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError>;
 
     /// Split a change in two (`jj split <paths> -r <rev>`, or `jj split -i`
     /// when a selection names hunks): the selected content stays in the
@@ -1423,11 +1433,17 @@ impl RepoBackend for MockBackend {
         self.abandon_changes(path, commits)
     }
 
-    fn squash_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
+    fn squash_changes(
+        &self,
+        path: &Path,
+        sources: &[String],
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.mutate_at(
             path,
+            operation_id,
             crate::mock::MockMutation::Squash {
-                id: change_id.to_owned(),
+                ids: sources.to_vec(),
             },
         )
     }

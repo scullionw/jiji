@@ -99,6 +99,16 @@ pub struct RepoSnapshot {
     pub working_copy_stands_for: Option<String>,
 }
 
+/// The squash preview and the actual rewrite use the same oldest-first text.
+pub fn squash_description<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl RepoSnapshot {
     pub fn bookmark_conflicted(&self, name: &str) -> bool {
         self.conflicts

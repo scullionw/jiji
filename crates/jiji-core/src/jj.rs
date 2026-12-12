@@ -1055,49 +1055,71 @@ impl RepoBackend for JjBackend {
         self.abandon_set(path, commits, true, None)
     }
 
-    fn squash_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
+    fn squash_changes(
+        &self,
+        path: &Path,
+        sources: &[String],
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
-        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-        let parent_id = match commit.parent_ids() {
-            [parent_id] => parent_id.clone(),
-            _ => {
-                return Err(BackendError::MutationFailed(format!(
-                    "{change_id} is a merge; squashing into multiple parents is ambiguous"
-                )))
+        check_operation(&repo, operation_id, "squash")?;
+        let mut commits = Vec::with_capacity(sources.len());
+        let mut expected = None;
+        for id in sources {
+            let commit = resolve_change_commit_for_mutation(&repo, id)?;
+            if expected
+                .as_ref()
+                .is_some_and(|parent| parent != commit.id())
+            {
+                return Err(BackendError::MutationFailed(
+                    "Select one contiguous stack to squash.".into(),
+                ));
             }
-        };
+            let [parent_id] = commit.parent_ids() else {
+                return Err(BackendError::MutationFailed(format!(
+                    "{id} needs exactly one parent to squash"
+                )));
+            };
+            expected = Some(parent_id.clone());
+            commits.push(commit);
+        }
+        let parent_id =
+            expected.ok_or_else(|| BackendError::MutationFailed("No changes to squash.".into()))?;
         let parent = repo.store().get_commit(&parent_id).map_err(snapshot_err)?;
         let parent_display = display_id(repo.as_ref(), &parent);
+        // Immutability includes ancestors, so a mutable destination proves
+        // every descendant in the verified chain is mutable too.
         check_mutable(&workspace, repo.as_ref(), &parent, &parent_display)?;
 
-        let combined = combined_description(parent.description(), commit.description());
+        // On a linear run the tip already has the exact result, including
+        // conflicts and file modes. Record every predecessor like jj squash.
+        let tip = commits[0].tree();
         let mut tx = repo.start_transaction();
-        // For a single parent the child's tree is exactly "parent content
-        // plus the change", so the parent takes the child's tree and the
-        // combined description; the child is abandoned, and descendants and
-        // bookmarks follow through the shared rebase (bookmarks on the
-        // squashed change land on the rewritten parent).
-        let new_parent = pollster::block_on(
-            tx.repo_mut()
-                .rewrite_commit(&parent)
-                .block_on()
-                .set_tree(commit.tree())
-                .set_description(combined)
-                .write(),
-        )
-        .map_err(mutation_err)?;
-        tx.repo_mut().record_abandoned_commit(&commit);
+        for source in &commits {
+            tx.repo_mut().record_abandoned_commit(source);
+        }
+        let ordered = || std::iter::once(&parent).chain(commits.iter().rev());
+        let combined = squash_description(ordered().map(Commit::description));
+        let new_parent = tx
+            .repo_mut()
+            .rewrite_commit(&parent)
+            .block_on()
+            .set_tree(tip)
+            .set_predecessors(ordered().map(|c| c.id().clone()).collect())
+            .set_description(complete_newline(&combined))
+            .write()
+            .block_on()
+            .map_err(mutation_err)?;
         let new_repo = finish_mutation(
             &mut workspace,
             &repo,
             tx,
-            format!("squash commits into {}", parent.id().hex()),
+            format!("squash commits into {}", parent_id.hex()),
         )?;
         Ok(MutationOutcome {
             operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Squashed {change_id} into {parent_display}"),
+            summary: format!("Squashed {} into {parent_display}", sources.join(", ")),
             // The parent was rewritten; recompute its id in case its change
             // is divergent (commit-id-keyed nodes move with the rewrite).
             target_change: Some(display_id(new_repo.as_ref(), &new_parent)),
@@ -1629,10 +1651,10 @@ impl RepoBackend for JjBackend {
             // The CLI prompts with the combined text in an editor; Jiji's
             // curated combining (destination first, empty sides yield the
             // other) is the same rule squash_change already applies.
-            builder = builder.set_description(combined_description(
+            builder = builder.set_description(complete_newline(&squash_description([
                 destination.description(),
                 commit.description(),
-            ));
+            ])));
         }
         let new_destination = pollster::block_on(builder.write()).map_err(mutation_err)?;
 
@@ -5241,21 +5263,6 @@ fn run_git(
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
-}
-
-/// How `jj squash` combines descriptions without an editor: an empty side
-/// yields the other, two real descriptions concatenate destination-first.
-fn combined_description(destination: &str, source: &str) -> String {
-    let destination = destination.trim();
-    let source = source.trim();
-    let combined = if destination.is_empty() {
-        source.to_owned()
-    } else if source.is_empty() {
-        destination.to_owned()
-    } else {
-        format!("{destination}\n\n{source}")
-    };
-    complete_newline(&combined)
 }
 
 /// Copy/rename records from each parent to this commit, so a moved file
@@ -9978,6 +9985,57 @@ mod tests {
             .description
             .starts_with("abandon commit "));
         assert!(!final_snapshot.operations[0].description.contains(" more"));
+    }
+
+    #[test]
+    fn squash_changes_keeps_the_root_the_tip_tree_and_all_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        build_test_repo(path);
+        let backend = test_backend();
+        let before = backend.open(path).unwrap();
+        let root = node_by_description(&before, "feat: first change")
+            .id
+            .clone();
+        let middle = before.working_copy;
+        std::fs::write(path.join("notes"), "first").unwrap();
+        backend.describe(path, &middle, "middle").unwrap();
+        backend.create_bookmark(path, "middle", &middle).unwrap();
+        let tip = backend
+            .new_change(path, &middle)
+            .unwrap()
+            .target_change
+            .unwrap();
+        std::fs::write(path.join("notes"), "last").unwrap();
+        backend.describe(path, &tip, "tip").unwrap();
+        backend.create_bookmark(path, "top", &tip).unwrap();
+        let stack = backend.open(path).unwrap();
+        let squash = |ids: &[String], op: &str| backend.squash_changes(path, ids, Some(op));
+        let ids = [tip.clone(), middle.clone()];
+        let op = &stack.operations[0].id;
+        assert!(squash(&ids, &before.operations[0].id).is_err());
+        assert!(squash(&[tip.clone(), root.clone()], op).is_err());
+        assert!(squash(&[], op).is_err());
+        assert_eq!(squash(&ids, op).unwrap().target_change, Some(root.clone()));
+        let after = backend.open(path).unwrap();
+        assert_eq!(after.operations.len(), stack.operations.len() + 1);
+        let combined = node_by_description(&after, "feat: first change\n\nmiddle\n\ntip");
+        assert_eq!(combined.id, root);
+        for name in ["feature-a", "middle", "top"] {
+            assert!(combined.bookmarks.iter().any(|b| b == name));
+        }
+        assert_eq!(std::fs::read(path.join("notes")).unwrap(), b"last");
+        assert_eq!(
+            after
+                .nodes
+                .iter()
+                .find(|n| n.id == after.working_copy)
+                .unwrap()
+                .parents,
+            [root]
+        );
+        backend.undo(path).unwrap();
+        assert_eq!(backend.open(path).unwrap().nodes, stack.nodes);
     }
 
     #[test]

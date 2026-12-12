@@ -75,6 +75,15 @@ impl WorkbenchView {
             })
             .child(div().flex_1())
             .child(
+                btn("range-squash", "Squash")
+                    .small()
+                    .disabled(!self.range_enabled() || !self.linear_range())
+                    .tooltip("Combine a linear selection into its oldest change (S)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_tray(Tray::Confirm(Confirm::Squash), window, cx)
+                    })),
+            )
+            .child(
                 btn("range-abandon", "Abandon")
                     .small()
                     .danger()
