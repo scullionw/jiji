@@ -568,22 +568,17 @@ impl Host {
         Ok(Preview::new(&snapshot, Some(repo), plan))
     }
 
-    /// Plan giving back the pull request `number`, which was taken over.
-    /// Read-only, and GitHub is not asked: `pr` is the pull request as the
-    /// stack already shows it, and gives the plan its title.
+    /// Read all open PRs again on confirmation. Another PR may have
+    /// taken the original's branch name since the preview.
     pub fn give_back_plan(
         &self,
         repo_path: &str,
         number: u64,
-        pr: Option<&PrSummary>,
     ) -> HostResult<Preview<TakeOverPlan>> {
         let snapshot = self.workflow_snapshot(repo_path)?;
-        let plan = plan_give_back(
-            &snapshot,
-            pr.map(std::slice::from_ref).unwrap_or_default(),
-            &TakeOverTarget::Number(number),
-        )?;
-        Ok(Preview::new(&snapshot, self.detected_repo(repo_path), plan))
+        let (repo, _, open) = self.submit_context(repo_path)?;
+        let plan = plan_give_back(&snapshot, &open.report.prs, &TakeOverTarget::Number(number))?;
+        Ok(Preview::new(&snapshot, Some(repo), plan))
     }
 
     /// Run a take-over or a give-back the user confirmed. The plan is
@@ -601,7 +596,7 @@ impl Host {
         };
         plan.refresh(self, repo_path, verb)?;
         let fresh = if plan.giving_back {
-            self.give_back_plan(repo_path, plan.number, None)?
+            self.give_back_plan(repo_path, plan.number)?
         } else {
             self.take_over_plan(repo_path, plan.number)?
         };

@@ -624,8 +624,7 @@ pub(crate) fn pr_of_branch(
         })
 }
 
-/// Give back a pull request that was taken over. GitHub is asked only for
-/// the pull request's title: a branch can be given back without it.
+/// When GitHub is configured, check for branch reuse before giving back.
 fn give_back(vcs: &LocalVcs, args: TakeOverArgs, out: &mut Output) -> Result<i32> {
     let target = TakeOverTarget::parse(&args.target);
     let _lock = if args.dry_run {
@@ -634,10 +633,9 @@ fn give_back(vcs: &LocalVcs, args: TakeOverArgs, out: &mut Output) -> Result<i32
         Some(MutationLock::acquire(&vcs.path)?)
     };
     let snapshot = planning_snapshot(vcs, args.dry_run)?;
-    let open = match read_forge(&snapshot, false) {
-        Ok(Some(forge)) => forge.prs.report.prs,
-        _ => Vec::new(),
-    };
+    let open = read_forge(&snapshot, false)?
+        .map(|forge| forge.prs.report.prs)
+        .unwrap_or_default();
     let plan = plan_give_back(&snapshot, &open, &target)?;
     out.preflight(&output::take_over_plan(&plan))?;
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {

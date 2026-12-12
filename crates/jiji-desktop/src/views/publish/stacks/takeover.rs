@@ -5,25 +5,10 @@
 //! they mean (`plan.rs`).
 
 use gpui::Context;
-use jiji_forge::PrSummary;
 
 use crate::views::publish::PublishView;
 
 impl PublishView {
-    /// The pull request of this stack that was taken over as `number`.
-    fn taken_over_pr(&self, number: u64) -> Option<PrSummary> {
-        self.stacks
-            .iter()
-            .flat_map(|stack| &stack.segments)
-            .find(|segment| {
-                segment
-                    .taken_over
-                    .as_ref()
-                    .is_some_and(|taken| taken.number == number)
-            })
-            .and_then(|segment| segment.pr.clone())
-    }
-
     /// Ask about taking over the pull request `number`. Its plan opens in
     /// the action column, and nothing runs until it is confirmed there.
     pub(in crate::views::publish) fn ask_take_over(&mut self, number: u64, cx: &mut Context<Self>) {
@@ -43,10 +28,9 @@ impl PublishView {
             return;
         };
         self.takeover_for = Some(number);
-        let pr = giving_back.then(|| self.taken_over_pr(number)).flatten();
         let planned = self.app.read(cx).bg(cx, move |host| {
             if giving_back {
-                host.give_back_plan(&repo, number, pr.as_ref())
+                host.give_back_plan(&repo, number)
             } else {
                 host.take_over_plan(&repo, number)
             }
