@@ -12,7 +12,64 @@ pub(super) struct Controls {
     pub left: HashMap<usize, f32>,
 }
 
+const CONTEXT_STEP: u32 = 40;
+
 impl DiffSurface {
+    pub(super) fn gap_at(&self, x: f32, y: f32) -> Option<(usize, usize, u32, u32)> {
+        let geo = self.geo?;
+        let layout = self.layout();
+        let at = y - geo.top + self.scroll_y;
+        if self.stale
+            || x < geo.left
+            || x >= geo.right - THUMB_ZONE
+            || at < 0.
+            || at >= layout.height()
+        {
+            return None;
+        }
+        let row = layout.row_at(at);
+        match layout.rows[row] {
+            Row::Gap {
+                expand: Some((i, shown)),
+                skipped,
+                ..
+            } => Some((layout.file_of(row), i, shown, skipped)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn expand(
+        &mut self,
+        file: usize,
+        gap: usize,
+        shown: u32,
+        skipped: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(diff) = self.source.clone() else {
+            return;
+        };
+        if skipped == 0 {
+            self.expansion.remove(&(file, gap));
+        } else {
+            self.expansion
+                .insert((file, gap), shown + skipped.min(CONTEXT_STEP));
+        }
+        let expansion = self.expansion.clone();
+        let showing = self.doc.clone();
+        cx.spawn(async move |this, cx| {
+            let (prepared, expansion) = cx
+                .background_spawn(async move { (Prepared::expanded(diff, &expansion), expansion) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if Arc::ptr_eq(&showing, &this.doc) && this.expansion == expansion {
+                    this.install_doc(&prepared, true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn choose(&mut self, file: usize, index: usize, choice: RegionChoice, cx: &mut Context<Self>) {
         let model = &self.doc.files[file];
         let picks = self
@@ -131,9 +188,9 @@ impl DiffSurface {
         }
         self.tick_autoscroll(window, cx);
         self.clamp_scroll();
-        let Some(offer) = self.resolve.as_ref().filter(|_| !self.stale) else {
+        if self.stale {
             return out;
-        };
+        }
         let layout = self.layout();
         let first = layout.row_at(self.scroll_y);
         let pinned = layout.file_of(first);
@@ -147,9 +204,7 @@ impl DiffSurface {
             }
             let file = layout.file_of(row);
             let model = &self.doc.files[file];
-            if !model.has_conflict {
-                continue;
-            }
+            let offer = self.resolve.as_ref().filter(|_| model.has_conflict);
             let is_pinned = row == layout.file_rows[pinned];
             if is_pinned && out.left.contains_key(&row) {
                 continue;
@@ -158,9 +213,55 @@ impl DiffSurface {
                 continue;
             }
             let picks = self.choices.get(&model.path);
+            if !matches!(
+                layout.rows[row],
+                Row::Gap {
+                    expand: Some(_),
+                    ..
+                } | Row::Region { .. }
+                    | Row::FileHeader { .. }
+            ) {
+                continue;
+            }
             let mut group = h_flex().gap(px(4.)).block_mouse_except_scroll();
-            let (y, height) = match &layout.rows[row] {
-                Row::FileHeader { .. } => {
+            let (y, height) = match (&layout.rows[row], offer) {
+                (
+                    Row::Gap {
+                        expand: Some((i, shown)),
+                        skipped,
+                        ..
+                    },
+                    _,
+                ) => {
+                    let (i, shown, skipped) = (*i, *shown, *skipped);
+                    if shown > 0 {
+                        group = group.child(
+                            btn(("fold-gap", row), "Collapse")
+                                .small()
+                                .tooltip("Hide the revealed context")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.expand(file, i, shown, 0, cx)
+                                })),
+                        );
+                    }
+                    if skipped > 0 {
+                        let label = if skipped <= CONTEXT_STEP {
+                            "Expand".to_owned()
+                        } else {
+                            format!("Show {CONTEXT_STEP} more")
+                        };
+                        group = group.child(
+                            btn(("expand-gap", row), label)
+                                .small()
+                                .tooltip("Reveal unchanged lines")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.expand(file, i, shown, skipped, cx)
+                                })),
+                        );
+                    }
+                    (y, GAP_H)
+                }
+                (Row::FileHeader { .. }, Some(offer)) => {
                     let n = picks.into_iter().flatten().flatten().count();
                     let (label, hint) =
                         if n > 0 {
@@ -191,9 +292,9 @@ impl DiffSurface {
                     );
                     (if is_pinned { edge - HEADER_H } else { y }, HEADER_H)
                 }
-                Row::Region {
+                (Row::Region {
                     index, side, sides, ..
-                } if model.revision.is_some() => {
+                },Some(offer)) if model.revision.is_some() => {
                     let index = *index;
                     let picked = picks.and_then(|p| p[index]);
                     let mut buttons = Vec::new();

@@ -3557,6 +3557,7 @@ fn hunk(old_start: u32, new_start: u32, mut lines: Vec<DiffLine>) -> DiffHunk {
 
 fn text(hunks: Vec<DiffHunk>) -> FileDiffContent {
     FileDiffContent::Text {
+        gaps: vec![],
         hunks,
         truncated: false,
     }

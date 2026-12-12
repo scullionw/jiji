@@ -481,7 +481,14 @@ pub struct FileDiff {
 pub enum FileDiffContent {
     /// Unified hunks ready to render. An empty hunk list is a contentless
     /// change (empty file added, or a mode-only change).
-    Text { hunks: Vec<DiffHunk>, truncated: bool },
+    Text {
+        hunks: Vec<DiffHunk>,
+        truncated: bool,
+        /// Hidden text preceding each hunk, then the tail. Kept separately
+        /// so revealing lines never changes patch or split coordinates.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gaps: Vec<String>,
+    },
     /// The file is conflicted in the shown tree: resolved runs (trimmed to
     /// context like diff hunks) interleaved with conflict regions, in file
     /// order.
@@ -585,7 +592,11 @@ pub enum ConflictSection {
     /// skipped middle.
     Resolved { lines: Vec<DiffLine> },
     /// Count of resolved lines skipped between the flanking sections.
-    Elided { lines: u32 },
+    Elided {
+        lines: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+    },
     /// One conflict region: every side shown as its diff from the merge
     /// base — jj's diff-marker semantics made structural. Two-sided
     /// regions order sides #1 and #2 exactly as the take verbs' "ours"

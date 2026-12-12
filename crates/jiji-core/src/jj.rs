@@ -5808,8 +5808,11 @@ fn diff_trees(
     let mut files = Vec::new();
     let mut diffed_paths: Vec<RepoPathBuf> = Vec::new();
     let mut truncated = false;
-    let mut line_budget = MAX_DIFF_TOTAL_LINES;
-    let mut image_budget = MAX_IMAGE_TOTAL_BYTES;
+    let mut budget = DiffBudget {
+        lines: MAX_DIFF_TOTAL_LINES,
+        images: MAX_IMAGE_TOTAL_BYTES,
+        context: 4 << 20,
+    };
     pollster::block_on(async {
         while let Some(entry) = stream.next().await {
             if files.len() >= MAX_CHANGED_FILES {
@@ -5827,7 +5830,7 @@ fn diff_trees(
                 MaterializedTreeValue::FileConflict(_) | MaterializedTreeValue::OtherConflict { .. }
             );
             let path = entry.path.target();
-            let content = if line_budget <= 0 {
+            let content = if budget.lines <= 0 {
                 FileDiffContent::Omitted
             } else {
                 file_diff_content(
@@ -5835,8 +5838,7 @@ fn diff_trees(
                     renamed_from.as_deref(),
                     values,
                     &materialize_options,
-                    &mut line_budget,
-                    &mut image_budget,
+                    &mut budget,
                 )?
             };
             diffed_paths.push(path.to_owned());
@@ -5868,7 +5870,7 @@ fn diff_trees(
             truncated = true;
             break;
         }
-        let content = if line_budget <= 0 {
+        let content = if budget.lines <= 0 {
             FileDiffContent::Omitted
         } else {
             let Some(file) = pollster::block_on(try_materialize_file_conflict_value(
@@ -5881,7 +5883,7 @@ fn diff_trees(
             else {
                 continue;
             };
-            conflict_diff_content(&file, &materialize_options, &mut line_budget)
+            conflict_diff_content(&file, &materialize_options, &mut budget)
                 .unwrap_or_else(|| unrenderable_conflict_content(&file))
         };
         let file = FileDiff {
@@ -5941,6 +5943,24 @@ fn image_side(part: &GitDiffPart, mime: &str, image_budget: &mut usize) -> Optio
     })
 }
 
+/// Bound cached hidden text separately from rendered lines. A large
+/// change can exhaust this without costing later files their visible hunks.
+struct DiffBudget {
+    lines: isize,
+    images: usize,
+    context: usize,
+}
+
+impl DiffBudget {
+    fn keep(&mut self, text: String) -> String {
+        if text.len() > self.context {
+            return String::new();
+        }
+        self.context -= text.len();
+        text
+    }
+}
+
 /// Diff one file's materialized sides into renderable content, charging
 /// emitted lines against the change-wide budget.
 fn file_diff_content(
@@ -5948,14 +5968,13 @@ fn file_diff_content(
     renamed_from: Option<&str>,
     values: MergeDiff<MaterializedTreeValue>,
     options: &ConflictMaterializeOptions,
-    line_budget: &mut isize,
-    image_budget: &mut usize,
+    budget: &mut DiffBudget,
 ) -> Result<FileDiffContent, BackendError> {
     // A conflicted new side renders as its merge structure so the resolve
     // verbs' choice is informed; binary or oversized conflicts keep the
     // marker-text pipeline below, like any other content.
     if let MaterializedTreeValue::FileConflict(conflict) = &values.after {
-        if let Some(content) = conflict_diff_content(conflict, options, line_budget) {
+        if let Some(content) = conflict_diff_content(conflict, options, budget) {
             return Ok(content);
         }
     }
@@ -5973,8 +5992,8 @@ fn file_diff_content(
         let new_ok = right.mode.is_none() || new_mime.is_some();
         if old_ok && new_ok {
             return Ok(FileDiffContent::Image {
-                old: old_mime.and_then(|mime| image_side(&left, mime, image_budget)),
-                new: new_mime.and_then(|mime| image_side(&right, mime, image_budget)),
+                old: old_mime.and_then(|mime| image_side(&left, mime, &mut budget.images)),
+                new: new_mime.and_then(|mime| image_side(&right, mime, &mut budget.images)),
             });
         }
         return Ok(FileDiffContent::Binary {
@@ -6015,18 +6034,18 @@ fn file_diff_content(
     let mut previous_start = 0;
     let mut context = None;
     for hunk in &raw_hunks {
-        if *line_budget <= 0 {
+        if budget.lines <= 0 {
             hunks_truncated = true;
             break;
         }
         // A single hunk can dwarf the remaining budget (one giant rewrite);
         // trim its tail rather than letting it overshoot the change-wide
         // cap by thousands of lines. Numbering survives a tail trim.
-        let take = (*line_budget as usize).min(hunk.lines.len());
+        let take = (budget.lines as usize).min(hunk.lines.len());
         if take < hunk.lines.len() {
             hunks_truncated = true;
         }
-        *line_budget -= take as isize;
+        budget.lines -= take as isize;
         if let Some(family) = family {
             let start = if label_old_side {
                 hunk.left_line_range.start
@@ -6060,7 +6079,26 @@ fn file_diff_content(
             lines: crate::intraline::refine_lines(&lines),
         });
     }
+    let mut gaps = Vec::new();
+    if !hunks_truncated && !hunks.is_empty() && budget.context > 0 {
+        let mut lines = right.content.contents.split_inclusive(|b| *b == b'\n');
+        let mut cursor = 0;
+        for hunk in &raw_hunks {
+            let range = &hunk.right_line_range;
+            let hidden = lines.by_ref().take(range.start - cursor);
+            gaps.push(budget.keep(hidden.map(String::from_utf8_lossy).collect()));
+            if !range.is_empty() {
+                lines.nth(range.len() - 1);
+            }
+            cursor = range.end;
+        }
+        gaps.push(budget.keep(lines.map(String::from_utf8_lossy).collect()));
+        if gaps.iter().all(String::is_empty) {
+            gaps.clear();
+        }
+    }
     Ok(FileDiffContent::Text {
+        gaps,
         hunks,
         truncated: hunks_truncated,
     })
@@ -6075,7 +6113,7 @@ fn file_diff_content(
 fn conflict_diff_content(
     file: &MaterializedFileConflictValue,
     options: &ConflictMaterializeOptions,
-    line_budget: &mut isize,
+    budget: &mut DiffBudget,
 ) -> Option<FileDiffContent> {
     if file
         .contents
@@ -6142,7 +6180,7 @@ fn conflict_diff_content(
             sections.push(ConflictSection::Region { sides });
         }
     }
-    let sections = trim_resolved_sections(sections);
+    let sections = trim_resolved_sections(sections, budget);
 
     // Charge rendered line rows against the change-wide budget, dropping
     // whole sections once it runs out — a region is never cut mid-side,
@@ -6150,7 +6188,7 @@ fn conflict_diff_content(
     let mut kept = Vec::new();
     let mut truncated = false;
     for section in sections {
-        if *line_budget <= 0 {
+        if budget.lines <= 0 {
             truncated = true;
             break;
         }
@@ -6159,7 +6197,7 @@ fn conflict_diff_content(
             ConflictSection::Elided { .. } => 0,
             ConflictSection::Region { sides } => sides.iter().map(|s| s.lines.len()).sum(),
         };
-        *line_budget -= cost as isize;
+        budget.lines -= cost as isize;
         kept.push(section);
     }
     Some(FileDiffContent::Conflict {
@@ -6191,7 +6229,10 @@ fn content_lines(content: &[u8]) -> Vec<String> {
 /// resolved run keeps `DIFF_CONTEXT_LINES` on each region-facing flank
 /// (the file's head and tail keep only the inner one) and an `Elided`
 /// section stands in for the skipped middle.
-fn trim_resolved_sections(sections: Vec<ConflictSection>) -> Vec<ConflictSection> {
+fn trim_resolved_sections(
+    sections: Vec<ConflictSection>,
+    budget: &mut DiffBudget,
+) -> Vec<ConflictSection> {
     let last = sections.len().saturating_sub(1);
     let mut out = Vec::with_capacity(sections.len());
     for (index, section) in sections.into_iter().enumerate() {
@@ -6205,11 +6246,18 @@ fn trim_resolved_sections(sections: Vec<ConflictSection>) -> Vec<ConflictSection
                 }
                 let elided = (lines.len() - head - tail) as u32;
                 let tail_lines = lines.split_off(lines.len() - tail);
-                lines.truncate(head);
+                let mut text = String::new();
+                for line in lines.drain(head..) {
+                    text.push_str(&line.segments[0].text);
+                    text.push('\n');
+                }
                 if !lines.is_empty() {
                     out.push(ConflictSection::Resolved { lines });
                 }
-                out.push(ConflictSection::Elided { lines: elided });
+                out.push(ConflictSection::Elided {
+                    lines: elided,
+                    text: budget.keep(text),
+                });
                 if !tail_lines.is_empty() {
                     out.push(ConflictSection::Resolved { lines: tail_lines });
                 }
@@ -6246,6 +6294,7 @@ fn unrenderable_conflict_content(file: &MaterializedFileConflictValue) -> FileDi
         };
     }
     FileDiffContent::Text {
+        gaps: vec![],
         hunks: Vec::new(),
         truncated: false,
     }
@@ -8857,7 +8906,10 @@ mod tests {
 
         // A removed text file is one hunk of removed lines from line 1.
         let readme = by_path["README.md"];
-        let FileDiffContent::Text { hunks, truncated } = &readme.content else {
+        let FileDiffContent::Text {
+            hunks, truncated, ..
+        } = &readme.content
+        else {
             panic!("README.md should diff as text");
         };
         assert!(!truncated);
@@ -8878,6 +8930,7 @@ mod tests {
         assert_eq!(
             by_path["empty.txt"].content,
             FileDiffContent::Text {
+                gaps: vec![],
                 hunks: vec![],
                 truncated: false
             }
@@ -11288,6 +11341,11 @@ mod tests {
         let diff = backend.change_diff(dir.path(), &mixed_id).unwrap();
         let hunks = text_hunks(&diff, "src.txt");
         assert_eq!(hunks.len(), 2, "fixture edits should render as two hunks");
+        let src = diff.files.iter().find(|f| f.path == "src.txt").unwrap();
+        let FileDiffContent::Text { gaps, .. } = &src.content else {
+            unreachable!()
+        };
+        assert_eq!(gaps, &["", "l6\nl7\n", ""]);
 
         // Hunk selection on a binary file refuses before anything runs.
         let err = backend
@@ -12921,7 +12979,7 @@ mod tests {
             .iter()
             .map(|s| match s {
                 ConflictSection::Resolved { lines } => format!("resolved:{}", lines.len()),
-                ConflictSection::Elided { lines } => format!("elided:{lines}"),
+                ConflictSection::Elided { lines, .. } => format!("elided:{lines}"),
                 ConflictSection::Region { sides } => format!("region:{}", sides.len()),
             })
             .collect();

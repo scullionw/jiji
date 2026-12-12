@@ -9,6 +9,7 @@
 //! a binary search, and nothing off screen is ever shaped or painted.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -23,6 +24,8 @@ use crate::diff::highlight::{lang_for_path, HighlightJob, Mark};
 use crate::diff::picture::{format_for, Picture, Undrawable};
 
 pub type LineId = u32;
+/// (file, hunk or conflict section) → lines revealed from its gap.
+pub type Expansion = HashMap<(usize, usize), u32>;
 
 /// 12px code at line-height 1.5 (`--text-code` × `--lh-code`).
 pub const LINE_H: f32 = 18.;
@@ -179,6 +182,8 @@ pub enum Row {
     /// the declaration enclosing the hunk below.
     Gap {
         skipped: u32,
+        /// The gap's index within the file and the number already shown.
+        expand: Option<(usize, u32)>,
         context: Option<SharedString>,
     },
     /// A full-width line: every row of the unified layout, and conflict
@@ -429,7 +434,12 @@ impl DiffDoc {
             .map_or(&[], Vec::as_slice)
     }
 
+    #[cfg(test)]
     pub fn build(diff: &ChangeDiff) -> Self {
+        Self::expanded(diff, &Expansion::new())
+    }
+
+    fn expanded(diff: &ChangeDiff, expansion: &Expansion) -> Self {
         let mut doc = Self {
             files: Vec::with_capacity(diff.files.len()),
             lines: Vec::new(),
@@ -451,41 +461,46 @@ impl DiffDoc {
             });
             let (mut added, mut removed) = (0, 0);
             match &file.content {
-                FileDiffContent::Text { hunks, truncated } => {
+                FileDiffContent::Text {
+                    hunks,
+                    truncated,
+                    gaps,
+                } => {
                     if hunks.is_empty() {
                         doc.note("No content changes", false);
                     } else {
                         doc.push_both(|| Row::Pad, false);
-                        for (hunk_index, hunk) in hunks.iter().enumerate() {
-                            if let Some(skipped) = gap_before(hunks, hunk_index) {
+                        let mut next = (1, 1);
+                        for (i, hunk) in hunks.iter().enumerate() {
+                            if let Some(skipped) =
+                                hunk.new_start.checked_sub(next.1).filter(|&n| n > 0)
+                            {
+                                let text = gaps.get(i).map_or("", String::as_str);
+                                let gap = Gap::new(i, skipped, text, expansion.get(&(index, i)));
                                 let context = hunk.context.clone().map(SharedString::from);
-                                doc.push_both(
-                                    || Row::Gap {
-                                        skipped,
-                                        context: context.clone(),
-                                    },
-                                    false,
-                                );
+                                doc.push_gap(gap, context, Some(next), false, &mut job);
                             }
                             let numbered = doc.number_hunk(hunk, true, &mut job);
+                            let (mut old, mut new) = (hunk.old_start, hunk.new_start);
                             for line in &numbered {
-                                match line.kind {
-                                    Kind::Added => added += 1,
-                                    Kind::Removed => removed += 1,
-                                    Kind::Context => {}
-                                }
-                                max_no = max_no
-                                    .max(line.old_no.unwrap_or(0))
-                                    .max(line.new_no.unwrap_or(0));
-                                doc.unified.push(Row::Line {
-                                    line: line.id,
-                                    kind: line.kind,
-                                    old_no: line.old_no,
-                                    new_no: line.new_no,
-                                });
+                                added += u32::from(line.kind == Kind::Added);
+                                removed += u32::from(line.kind == Kind::Removed);
+                                old += u32::from(line.old_no.is_some());
+                                new += u32::from(line.new_no.is_some());
                             }
-                            split_rows(&numbered, &mut doc.split);
+                            next = (old, new);
+                            doc.push_numbered(&numbered);
                         }
+                        let i = hunks.len();
+                        if let Some(tail) = gaps.get(i).filter(|text| !text.is_empty()) {
+                            let n = tail.lines().count() as u32;
+                            let gap = Gap::new(i, n, tail, expansion.get(&(index, i)));
+                            let shown = gap.shown;
+                            doc.push_gap(gap, None, Some(next), true, &mut job);
+                            next.0 += shown;
+                            next.1 += shown;
+                        }
+                        max_no = max_no.max(next.0.max(next.1).saturating_sub(1));
                         doc.push_both(|| Row::Pad, false);
                     }
                     if *truncated {
@@ -500,7 +515,7 @@ impl DiffDoc {
                     truncated,
                     ..
                 } => {
-                    doc.push_conflict(sections, &mut job);
+                    doc.push_conflict(index, sections, expansion, &mut job);
                     if *truncated {
                         doc.note(
                             "Conflict truncated — this file holds more conflict content than Jiji renders",
@@ -610,7 +625,13 @@ impl DiffDoc {
     /// A conflicted file's merge structure: resolved runs as context, each
     /// region's sides as their diff from the base. Rendered full-width in
     /// both layouts; line coordinates are meaningless here and stay blank.
-    fn push_conflict(&mut self, sections: &[ConflictSection], job: &mut Option<HighlightJob>) {
+    fn push_conflict(
+        &mut self,
+        file: usize,
+        sections: &[ConflictSection],
+        expansion: &Expansion,
+        job: &mut Option<HighlightJob>,
+    ) {
         let pseudo = |lines: &[DiffLine]| DiffHunk {
             old_start: 0,
             new_start: 0,
@@ -622,21 +643,15 @@ impl DiffDoc {
             .filter(|section| matches!(section, ConflictSection::Region { .. }))
             .count();
         let mut ordinal = 0;
-        for section in sections {
+        for (i, section) in sections.iter().enumerate() {
             match section {
                 ConflictSection::Resolved { lines } => {
                     let numbered = self.number_hunk(&pseudo(lines), false, job);
                     self.push_lines(&numbered);
                 }
-                ConflictSection::Elided { lines } => {
-                    let skipped = *lines;
-                    self.push_both(
-                        || Row::Gap {
-                            skipped,
-                            context: None,
-                        },
-                        false,
-                    );
+                ConflictSection::Elided { lines, text } => {
+                    let gap = Gap::new(i, *lines, text, expansion.get(&(file, i)));
+                    self.push_gap(gap, None, None, i + 1 == sections.len(), job);
                 }
                 ConflictSection::Region { sides } => {
                     ordinal += 1;
@@ -681,6 +696,73 @@ impl DiffDoc {
         }
     }
 
+    fn push_numbered(&mut self, numbered: &[Numbered]) {
+        for line in numbered {
+            self.unified.push(Row::Line {
+                line: line.id,
+                kind: line.kind,
+                old_no: line.old_no,
+                new_no: line.new_no,
+            });
+        }
+        split_rows(numbered, &mut self.split);
+    }
+
+    fn push_gap(
+        &mut self,
+        gap: Gap,
+        context: Option<SharedString>,
+        start: Option<(u32, u32)>,
+        trailing: bool,
+        job: &mut Option<HighlightJob>,
+    ) {
+        let hidden = gap.total - gap.shown;
+        let band = || Row::Gap {
+            skipped: hidden,
+            expand: (!gap.text.is_empty()).then_some((gap.index, gap.shown)),
+            context: context.clone(),
+        };
+        if !trailing || gap.shown == 0 {
+            self.push_both(band, false);
+        }
+        if gap.shown == 0 {
+            return;
+        }
+        // Grow toward the nearest hunk. Keep the band at the boundary
+        // of the lines that are still hidden.
+        let offset = if trailing { 0 } else { hidden };
+        let lines = gap
+            .text
+            .split_terminator('\n')
+            .skip(offset as usize)
+            .take(gap.shown as usize)
+            .map(|text| DiffLine {
+                kind: DiffLineKind::Context,
+                segments: vec![jiji_core::snapshot::DiffSegment {
+                    text: text.into(),
+                    changed: false,
+                }],
+                pair: None,
+            })
+            .collect();
+        let (old, new) = start.unwrap_or_default();
+        let display = DiffHunk {
+            old_start: old + offset,
+            new_start: new + offset,
+            context: None,
+            lines,
+        };
+        let numbered = self.number_hunk(&display, start.is_some(), job);
+        if start.is_some() {
+            self.push_numbered(&numbered);
+        } else {
+            self.push_lines(&numbered);
+        }
+        if trailing {
+            self.push_both(band, false);
+        }
+    }
+
     fn push_lines(&mut self, numbered: &[Numbered]) {
         for line in numbered {
             self.push_both(
@@ -692,6 +774,24 @@ impl DiffDoc {
                 },
                 false,
             );
+        }
+    }
+}
+
+struct Gap<'a> {
+    index: usize,
+    total: u32,
+    text: &'a str,
+    shown: u32,
+}
+
+impl<'a> Gap<'a> {
+    fn new(index: usize, total: u32, text: &'a str, shown: Option<&u32>) -> Self {
+        Self {
+            index,
+            total,
+            text,
+            shown: shown.copied().unwrap_or(0).min(total),
         }
     }
 }
@@ -714,7 +814,11 @@ impl Prepared {
     /// Lay `diff` out. It costs what the diff is long: call it off the UI
     /// thread.
     pub fn new(diff: Arc<ChangeDiff>) -> Self {
-        let doc = Arc::new(DiffDoc::build(&diff));
+        Self::expanded(diff, &Expansion::new())
+    }
+
+    pub fn expanded(diff: Arc<ChangeDiff>, expansion: &Expansion) -> Self {
+        let doc = Arc::new(DiffDoc::expanded(&diff, expansion));
         Self(Arc::new(PreparedInner {
             diff,
             doc,
@@ -771,24 +875,6 @@ fn file_model(file: &FileDiff, added: u32, removed: u32, max_cols: u32) -> FileM
         max_cols,
         images: None,
     }
-}
-
-/// Unchanged lines skipped before `hunks[index]`: above the first hunk, or
-/// between it and its predecessor.
-fn gap_before(hunks: &[DiffHunk], index: usize) -> Option<u32> {
-    let start = hunks[index].new_start;
-    if index == 0 {
-        return (start > 1).then(|| start - 1);
-    }
-    let prev = &hunks[index - 1];
-    let prev_new = prev
-        .lines
-        .iter()
-        .filter(|line| line.kind != DiffLineKind::Removed)
-        .count() as u32;
-    start
-        .checked_sub(prev.new_start + prev_new)
-        .filter(|&n| n > 0)
 }
 
 /// Aligns each changed block on the backend's similarity pairs: a paired
@@ -922,6 +1008,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks,
                 truncated: false,
             },
@@ -1413,17 +1500,32 @@ mod tests {
     }
 
     #[test]
-    fn the_gap_rows_count_what_is_skipped_above_and_between_hunks() {
-        use DiffLineKind::*;
-        let hunks = two_hunks();
-        assert_eq!(gap_before(&hunks, 0), Some(4));
-        assert_eq!(gap_before(&hunks, 1), Some(13));
+    fn expanded_context_is_numbered_but_outside_the_patch() {
+        let mut file = text_file("src/a.txt", two_hunks());
+        let FileDiffContent::Text { gaps, .. } = &mut file.content else {
+            unreachable!()
+        };
+        *gaps = vec!["1\n2\n3\n4\n".into(), "shared\n".repeat(13), "last".into()];
+        let diff = ChangeDiff {
+            id: "x".into(),
+            from: None,
+            files: vec![file],
+            truncated: false,
+        };
+        let expansion = Expansion::from([((0, 0), 2), ((0, 1), 1), ((0, 2), 1)]);
+        let doc = DiffDoc::expanded(&diff, &expansion);
         assert_eq!(
-            gap_before(&[hunk(1, 1, vec![line(Added, "a", None)])], 0),
-            None
+            shape(&doc.split),
+            ["gap:2", "3/3", "4/4", "5/5", "6/6", "gap:12", "19/19", "20/20", "21/21", "gap:0"]
         );
-        let contiguous = [hunks[0].clone(), hunk(7, 7, vec![line(Context, "c", None)])];
-        assert_eq!(gap_before(&contiguous, 1), None);
+        assert_eq!((doc.added, doc.removed), (1, 1));
+        assert_eq!(doc.lines[0].text.as_ref(), "3");
+        assert_eq!(doc.lines.last().unwrap().text.as_ref(), "last");
+        let hunks = crate::logic::split::file_hunks(&diff.files[0]);
+        for n in [3, 4, 19, 21] {
+            assert!(crate::logic::menu::hunk_at(hunks, (Some(n), Some(n))).is_none());
+        }
+        assert_eq!(hunks, two_hunks());
     }
 
     /// A layout's rows past the file's header and padding, as the old
@@ -1544,7 +1646,10 @@ mod tests {
             content: FileDiffContent::Conflict {
                 revision: None,
                 sections: vec![
-                    ConflictSection::Elided { lines: 4 },
+                    ConflictSection::Elided {
+                        lines: 4,
+                        text: String::new(),
+                    },
                     ConflictSection::Resolved {
                         lines: vec![line(Context, "shared", None)],
                     },

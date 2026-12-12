@@ -40,6 +40,7 @@ pub fn can_select_hunks(file: &FileDiff) -> bool {
         FileDiffContent::Text {
             hunks,
             truncated: false,
+            ..
         } if !file.has_conflict => match hunks.as_slice() {
             [] => false,
             [one] => can_select_lines(one),
@@ -300,6 +301,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: (0..hunks).map(|i| hunk(10 * (i as u32 + 1))).collect(),
                 truncated: false,
             },
@@ -427,6 +429,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks,
                 truncated: false,
             },
@@ -482,6 +485,7 @@ mod tests {
         // A trimmed hunk list is not the diff the backend will see.
         let trimmed = FileDiff {
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: two_hunks(),
                 truncated: true,
             },

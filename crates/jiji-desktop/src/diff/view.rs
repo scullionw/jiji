@@ -23,14 +23,14 @@ use gpui::{
     ShapedLine, SharedString, StrikethroughStyle, Style, Task, TextAlign, TextRun,
     TransformationMatrix, Window,
 };
-use jiji_core::snapshot::{FileStatus, RegionChoice};
+use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
 use controls::Controls;
 
 use crate::diff::highlight::Syn;
 use crate::diff::model::{
-    DiffDoc, FileModel, Kind, Layout, LineId, Prepared, Row, GAP_H, HEADER_H, IMAGE_MAX_H, LINE_H,
+    DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, GAP_H, HEADER_H, IMAGE_MAX_H, LINE_H,
     NOTE_H, REGION_H, SIDE_H,
 };
 use crate::diff::picture::{frame_at, PictureLoader};
@@ -314,6 +314,9 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
 
 pub struct DiffSurface {
     doc: Arc<DiffDoc>,
+    source: Option<Arc<ChangeDiff>>,
+    expansion: Expansion,
+    query: String,
     /// The layouts with collapsed files' bodies left out; `None` while
     /// every file is expanded.
     folded: Option<(Layout, Layout)>,
@@ -368,6 +371,9 @@ impl DiffSurface {
     pub fn new(split: bool, cx: &mut Context<Self>) -> Self {
         Self {
             doc: Arc::new(DiffDoc::empty()),
+            source: None,
+            expansion: Expansion::new(),
+            query: String::new(),
             folded: None,
             collapsed: Vec::new(),
             // A stop of its own: Space, the page keys and ⌘C read it.
@@ -404,6 +410,13 @@ impl DiffSurface {
     /// of the same comparison (an auto-refresh): the reader stays where
     /// they were, with the same files collapsed.
     pub fn set_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
+        self.source = Some(prepared.diff().clone());
+        self.expansion.clear();
+        self.query.clear();
+        self.install_doc(prepared, keep_position, cx);
+    }
+
+    fn install_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
         let doc = prepared.doc().clone();
         // Highlighting runs off the main thread, a file at a time; a diff
         // shown before brings its colours with it. Each file that colours
@@ -461,7 +474,7 @@ impl DiffSurface {
         self.drag = Drag::None;
         self.tip = None;
         self.shaped.clear();
-        self.find.clear();
+        self.find = find_in_doc(&self.doc, &self.query);
         self.find_current = 0;
         self.refold();
         self.clamp_scroll();
@@ -531,6 +544,7 @@ impl DiffSurface {
     /// file's path first — the header is a match surface too — then its
     /// lines top to bottom. Returns how many matches there are.
     pub fn set_find(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
+        self.query = query.to_owned();
         self.find = find_in_doc(&self.doc, query);
         self.find_current = 0;
         cx.notify();
@@ -538,6 +552,7 @@ impl DiffSurface {
     }
 
     pub fn clear_find(&mut self, cx: &mut Context<Self>) {
+        self.query.clear();
         if !self.find.is_empty() {
             self.find.clear();
             self.find_current = 0;
@@ -919,6 +934,10 @@ impl DiffSurface {
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
         if let Some(file) = self.header_at(x, y) {
             self.toggle_file(file, cx);
+            return;
+        }
+        if let Some((file, gap, shown, skipped)) = self.gap_at(x, y) {
+            self.expand(file, gap, shown, skipped, cx);
             return;
         }
         if x >= geo.right - THUMB_ZONE {
@@ -1432,7 +1451,11 @@ impl DiffSurface {
                                 .ok();
                         }
                     }
-                    Row::Gap { skipped, context } => {
+                    Row::Gap {
+                        skipped,
+                        context,
+                        expand,
+                    } => {
                         window.paint_quad(fill(
                             rect(geo.left, y, geo.right, y + GAP_H),
                             theme.recess,
@@ -1440,7 +1463,12 @@ impl DiffSurface {
                         let code = if split { geo.left_code } else { geo.full_code };
                         // The fold mark, centered in the number gutter:
                         // lines were left out here.
-                        let fold = label("⋯", &metrics.ui, SMALL, theme.text3, window);
+                        let glyph = match expand {
+                            Some(_) if *skipped == 0 => "⌃",
+                            Some(_) => "↕",
+                            None => "⋯",
+                        };
+                        let fold = label(glyph, &metrics.ui, SMALL, theme.text3, window);
                         let fold_x = geo.left + (code - geo.left - f32::from(fold.width)) / 2.;
                         fold.paint(
                             point(px(fold_x), px(y)),
@@ -1470,9 +1498,14 @@ impl DiffSurface {
                                 .ok();
                             x += f32::from(symbol.width) + 12.;
                         }
-                        let noun = if *skipped == 1 { "line" } else { "lines" };
+                        let count = if *skipped == 0 {
+                            expand.map_or(0, |(_, shown)| shown)
+                        } else {
+                            *skipped
+                        };
+                        let noun = if count == 1 { "line" } else { "lines" };
                         let count = label(
-                            format!("{skipped} unchanged {noun}"),
+                            format!("{count} unchanged {noun}"),
                             &metrics.ui,
                             XS,
                             theme.text3,
@@ -2691,7 +2724,14 @@ impl Element for DiffElement {
         let view = self.view.read(cx);
         let on_pan_thumb = view.pan_hover || matches!(view.drag, Drag::Pan(_));
         window.set_cursor_style(
-            if view.header_hover.is_some() {
+            if view.header_hover.is_some()
+                || view
+                    .gap_at(
+                        window.mouse_position().x.into(),
+                        window.mouse_position().y.into(),
+                    )
+                    .is_some()
+            {
                 CursorStyle::PointingHand
             } else if on_pan_thumb {
                 CursorStyle::Arrow
@@ -2828,6 +2868,7 @@ mod tests {
                 renamed_from: from.map(str::to_owned),
                 has_conflict: false,
                 content: FileDiffContent::Text {
+                    gaps: vec![],
                     hunks: vec![DiffHunk {
                         old_start: 0,
                         new_start: 1,
@@ -3125,6 +3166,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks,
                 truncated: false,
             },

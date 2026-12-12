@@ -1210,6 +1210,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: vec![hunk(10), hunk(40)],
                 truncated: false,
             },
@@ -1507,6 +1508,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: vec![DiffHunk {
                     old_start: 1,
                     new_start: 1,
@@ -1833,6 +1835,7 @@ mod tests {
         ];
         let two = FileDiff {
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: hunks.clone(),
                 truncated: false,
             },
@@ -1891,6 +1894,7 @@ mod tests {
         // A single hunk can still offer an individual changed line.
         let single_replacement = FileDiff {
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: vec![hunks[1].clone()],
                 truncated: false,
             },
@@ -1914,6 +1918,7 @@ mod tests {
         assert!(find(&whole, "diff.restoreHunk").is_none());
         let truncated = FileDiff {
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks,
                 truncated: true,
             },
@@ -2287,6 +2292,7 @@ mod tests {
             renamed_from: None,
             has_conflict: false,
             content: FileDiffContent::Text {
+                gaps: vec![],
                 hunks: vec![
                     DiffHunk {
                         old_start: 3,
