@@ -76,6 +76,7 @@ use crate::snapshot::*;
 
 mod conflicts;
 mod hunks;
+mod rebase;
 use hunks::line_hunks;
 pub mod hidden;
 mod taken;
@@ -435,37 +436,13 @@ impl JjBackend {
     ) -> Result<MutationOutcome, BackendError> {
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
-        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-        // No immutability gate on a destination: it is only pointed at,
-        // never rewritten — rebasing onto trunk is the canonical case.
-        let destinations: Vec<Commit> = destination_ids
-            .iter()
-            .map(|id| resolve_change_commit_for_mutation(&repo, id))
-            .collect::<Result<_, _>>()?;
-        // Several destinations are the parents of a merge. One may be the
-        // root commit, as it always could.
-        if destinations.len() != 1 {
-            check_merge_parents(repo.as_ref(), destination_ids, &destinations)?;
-        }
-        if destinations.iter().any(|destination| destination.id() == commit.id()) {
-            return Err(BackendError::MutationFailed(format!(
-                "cannot rebase {change_id} onto itself"
-            )));
-        }
-        // A descendant destination is a cycle when descendants come along;
-        // moving a lone change onto its descendant is fine (that is how two
-        // adjacent changes swap order).
-        if let Some(at) = destinations
-            .iter()
-            .position(|destination| is_ancestor(repo.as_ref(), commit.id(), destination.id()))
-            .filter(|_| scope == RebaseScope::WithDescendants)
-        {
-            return Err(BackendError::MutationFailed(format!(
-                "cannot rebase {change_id} onto its own descendant {}",
-                destination_ids[at]
-            )));
-        }
+        let (commit, destinations) = rebase::inputs(
+            &workspace,
+            &repo,
+            change_id,
+            destination_ids,
+            scope == RebaseScope::WithDescendants,
+        )?;
         let onto = name_list(destination_ids);
 
         let (target, op_description) = match scope {
@@ -2048,6 +2025,25 @@ impl RepoBackend for JjBackend {
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError> {
         self.rebase_onto_destinations(path, change_id, &[destination_id.to_owned()], false)
+    }
+
+    fn preview_rebase(
+        &self,
+        path: &Path,
+        operation_id: &str,
+        change_id: &str,
+        destinations: &[String],
+        with_descendants: bool,
+    ) -> Result<Option<RebasePreview>, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        if short_operation_id(repo.op_id()) != operation_id {
+            return Err(BackendError::SnapshotFailed(
+                "The repository changed. Refresh to check this rebase.".into(),
+            ));
+        }
+        let (source, _) =
+            rebase::inputs(&workspace, &repo, change_id, destinations, with_descendants)?;
+        rebase::preview(&workspace, &repo, source).map(Some)
     }
 
     fn rebase_onto_destinations(
@@ -12159,6 +12155,56 @@ mod tests {
     }
 
     #[test]
+    fn rebase_preview_sees_hidden_descendants_without_touching_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backend = test_backend();
+        let (ours, theirs, child) = build_conflicted_repo(root, &backend);
+        backend.undo(root).unwrap();
+        backend.edit_change(root, &theirs).unwrap();
+        let before = backend
+            .open_with(
+                root,
+                &SnapshotView::Custom {
+                    revset: format!("{theirs} | {ours}"),
+                },
+            )
+            .unwrap();
+        assert!(!before.nodes.iter().any(|node| node.id == child));
+        let op = &before.operations[0].id;
+        let check = |from: &str, onto: &str, stack| {
+            backend
+                .preview_rebase(root, op, from, &[onto.into()], stack)
+                .unwrap()
+                .unwrap()
+        };
+        let preview = check(&theirs, &ours, true);
+        assert_eq!(preview.descendants, 1);
+        assert!(preview.includes_working_copy);
+        let swap = check(&theirs, &child, false);
+        assert_eq!(swap.descendants, 1);
+        assert_eq!(backend.open(root).unwrap().operations, before.operations);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "theirs\n"
+        );
+        backend.rebase_change(root, &theirs, &ours).unwrap();
+        assert!(backend
+            .preview_rebase(root, op, &theirs, &[ours], true)
+            .is_err());
+        assert_eq!(
+            backend
+                .open(root)
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|n| n.has_conflict)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn rebase_change_moves_stack_onto_destination() {
         let dir = tempfile::tempdir().unwrap();
         build_test_repo(dir.path());
@@ -12368,6 +12414,20 @@ mod tests {
         assert_eq!(merged, [trunk_id.clone(), side_id.clone()]);
         assert_eq!(operations, before.operations.len() + 1);
         assert_eq!(parents(&wc_id).0, vec![feature_id.clone()]);
+
+        // Moving the other side under trunk changes this merge's ancestry.
+        let op = backend.open(dir.path()).unwrap().operations[0].id.clone();
+        let preview = backend
+            .preview_rebase(
+                dir.path(),
+                &op,
+                &side_id,
+                std::slice::from_ref(&trunk_id),
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.descendants, 2);
 
         // The same parents in the same order: nothing to do, as in the
         // CLI. In the other order it is another merge.

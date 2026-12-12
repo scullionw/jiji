@@ -142,6 +142,13 @@ pub struct TakeOverRequest<'a> {
     pub head: Option<&'a str>,
 }
 
+/// Changes affected by the rebase, including those outside the visible graph.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RebasePreview {
+    pub descendants: usize,
+    pub includes_working_copy: bool,
+}
+
 /// What a new merge change is asked: its parents, what it is called, and
 /// what moves onto it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

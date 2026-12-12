@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::snapshot::{
     ChangeDetail, ChangeDiff, ChangeEvolog, ConflictSide, FileAnnotation,
-    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RegionChoice, RepoSnapshot, SnapshotView,
+    HistorySearch, LandedCheck, MutationOutcome, NewMergeRequest, RebasePreview, RegionChoice, RepoSnapshot, SnapshotView,
     SplitHunk, SplitSelection, TipCheck,
 };
 
@@ -434,6 +434,19 @@ pub trait RepoBackend: Send + Sync {
         change_id: &str,
         destination_id: &str,
     ) -> Result<MutationOutcome, BackendError>;
+
+    /// Check the destinations against the selected operation without
+    /// snapshotting or moving any references. Static fixtures have no trees.
+    fn preview_rebase(
+        &self,
+        _path: &Path,
+        _operation_id: &str,
+        _change_id: &str,
+        _destinations: &[String],
+        _with_descendants: bool,
+    ) -> Result<Option<RebasePreview>, BackendError> {
+        Ok(None)
+    }
 
     /// Rebase a change onto `destinations`, which become its parents in
     /// that order, with its descendants (`jj rebase -s <rev> -d A -d B`)
