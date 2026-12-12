@@ -539,7 +539,7 @@ impl PublishView {
                     .icon(IconName::Workbench)
                     .tooltip("Open this stack on the workbench")
                     .on_click(move |_, _, cx| {
-                        app.update(cx, |model, cx| model.jump_to_change(&head, cx))
+                        app.update(cx, |model, cx| model.reveal_change(head.clone(), cx))
                     }),
             );
         }

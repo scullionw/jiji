@@ -698,7 +698,7 @@ impl PublishView {
                         crate::views::menu::change_menu(change.id.clone()),
                     )
                     .on_click(move |_, _, cx| {
-                        app.update(cx, |model, cx| model.jump_to_change(&id, cx))
+                        app.update(cx, |model, cx| model.reveal_change(id.clone(), cx))
                     })
                     .child(node_mark(mark, hue, 10.))
                     .child(

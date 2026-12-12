@@ -359,9 +359,8 @@ impl PublishView {
                     "review-open",
                     "Open in workbench ↗",
                     move |this, _, cx| {
-                        let target = target.clone();
                         this.app
-                            .update(cx, |model, cx| model.jump_to_change(&target, cx));
+                            .update(cx, |model, cx| model.reveal_change(target.clone(), cx));
                     },
                     cx,
                 ));
