@@ -59,6 +59,9 @@ pub struct ResolvedToken {
 /// Persistent token storage. One implementation is the real keychain; tests
 /// use the in-memory store.
 pub trait TokenStore: Send + Sync {
+    fn host(&self) -> &str {
+        "github.com"
+    }
     fn get(&self) -> Result<Option<String>, ForgeError>;
     fn set(&self, token: &str) -> Result<(), ForgeError>;
     fn delete(&self) -> Result<(), ForgeError>;
@@ -83,6 +86,10 @@ impl KeychainTokenStore {
 }
 
 impl TokenStore for KeychainTokenStore {
+    fn host(&self) -> &str {
+        &self.host
+    }
+
     fn get(&self) -> Result<Option<String>, ForgeError> {
         match self.entry()?.get_password() {
             Ok(token) if token.is_empty() => Ok(None),
@@ -134,11 +141,9 @@ impl TokenStore for MemoryTokenStore {
 /// failure degrades to the fallbacks (an env token should still work when
 /// the keychain is locked) and is logged, not returned.
 pub fn resolve_token(store: &dyn TokenStore) -> Result<Option<ResolvedToken>, ForgeError> {
-    resolve_token_impl(
-        store,
-        &|var| std::env::var(var).ok(),
-        &gh_auth_token,
-    )
+    resolve_token_impl(store, &|var| std::env::var(var).ok(), &|| {
+        gh_auth_token(store.host())
+    })
 }
 
 fn resolve_token_impl(
@@ -156,8 +161,14 @@ fn resolve_token_impl(
         Ok(None) => {}
         Err(err) => log::warn!("keychain token read failed; trying fallbacks: {err}"),
     }
-    for var in ["GITHUB_TOKEN", "GH_TOKEN"] {
-        if let Some(token) = env(var).filter(|t| !t.is_empty()) {
+    // GH_HOST is gh's default destination. It doesn't change the scope
+    // of the public GitHub token variables.
+    if store.host() == "github.com" {
+        if let Some(token) = ["GITHUB_TOKEN", "GH_TOKEN"]
+            .into_iter()
+            .filter_map(env)
+            .find(|t| !t.is_empty())
+        {
             return Ok(Some(ResolvedToken {
                 token,
                 source: TokenSource::Environment,
@@ -176,10 +187,15 @@ fn resolve_token_impl(
 /// `gh auth token`, looked up like the merge tool looks up Sublime Merge:
 /// PATH first, then the usual install locations — GUI-launched macOS apps
 /// get launchd's minimal PATH, which misses Homebrew.
-fn gh_auth_token() -> Option<String> {
+fn gh_auth_token(host: &str) -> Option<String> {
     const CANDIDATES: [&str; 3] = ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
     for program in CANDIDATES {
-        let Ok(output) = Command::new(program).args(["auth", "token"]).output() else {
+        let Ok(output) = Command::new(program)
+            .args(["auth", "token", "--hostname", host])
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+        else {
             continue;
         };
         if !output.status.success() {
@@ -209,11 +225,9 @@ mod tests {
     fn keychain_wins_over_everything() {
         let store = MemoryTokenStore::default();
         store.set("stored").unwrap();
-        let resolved = resolve_token_impl(
-            &store,
-            &|_| Some("from-env".into()),
-            &|| Some("from-gh".into()),
-        )
+        let resolved = resolve_token_impl(&store, &|_| Some("from-env".into()), &|| {
+            Some("from-gh".into())
+        })
         .unwrap()
         .unwrap();
         assert_eq!(resolved.token, "stored");
@@ -267,8 +281,11 @@ mod tests {
 
     #[test]
     fn broken_keychain_degrades_to_fallbacks() {
-        struct BrokenStore;
+        struct BrokenStore(&'static str);
         impl TokenStore for BrokenStore {
+            fn host(&self) -> &str {
+                self.0
+            }
             fn get(&self) -> Result<Option<String>, ForgeError> {
                 Err(ForgeError::Keychain("locked".into()))
             }
@@ -279,13 +296,19 @@ mod tests {
                 unreachable!()
             }
         }
-        let resolved = resolve_token_impl(
-            &BrokenStore,
-            &|var| (var == "GITHUB_TOKEN").then(|| "env-token".into()),
-            &no_gh,
-        )
-        .unwrap()
-        .unwrap();
+        let env = |var: &str| match var {
+            "GH_HOST" => Some("company.github.com".into()),
+            "GITHUB_TOKEN" => Some("env-token".into()),
+            _ => None,
+        };
+        let resolved = resolve_token_impl(&BrokenStore("github.com"), &env, &no_gh)
+            .unwrap()
+            .unwrap();
         assert_eq!(resolved.source, TokenSource::Environment);
+        assert!(
+            resolve_token_impl(&BrokenStore("company.github.com"), &env, &no_gh)
+                .unwrap()
+                .is_none()
+        );
     }
 }
