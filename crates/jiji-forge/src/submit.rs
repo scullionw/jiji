@@ -450,136 +450,6 @@ fn no_stacks_here(err: ForgeError, repo: &ForgeRepo) -> ForgeError {
     }
 }
 
-/// One bookmark-bounded run of the stack, bottom-up — the shape submit and
-/// land planning share.
-pub(crate) struct RawSegment<'a> {
-    pub bookmark: &'a str,
-    pub nodes: Vec<&'a GraphNode>,
-}
-
-/// Walk down first parents from `top` to the settled base, answered
-/// bottom-up ending at `top`. Empty when `top` itself is settled history.
-/// A change someone else's branch holds is immutable to jj and still part
-/// of the chain: it is the user's, published or to be published, and a
-/// walk that stopped at it would take it for trunk.
-fn mutable_chain<'a>(
-    node_by_id: &std::collections::HashMap<&str, &'a GraphNode>,
-    top: &'a GraphNode,
-) -> Vec<&'a GraphNode> {
-    let mut chain: Vec<&GraphNode> = Vec::new();
-    let mut cursor = Some(top);
-    while let Some(node) = cursor {
-        if node.is_settled() {
-            break;
-        }
-        chain.push(node);
-        cursor = node
-            .parents
-            .first()
-            .and_then(|id| node_by_id.get(id.as_str()).copied());
-    }
-    chain.reverse();
-    chain
-}
-
-/// Cut a bottom-up chain at bookmarked changes. Every local non-trunk
-/// bookmark ends a segment; several on one change collapse into one
-/// segment published through one of them (jjpr collapses the same way),
-/// reported in the returned warnings. Changes above the last bookmarked
-/// one come back as the unbookmarked top run — the derived-name flow's
-/// input; a walk that starts at a bookmark never has one.
-fn cut_at_bookmarks<'a>(
-    chain: &[&'a GraphNode],
-    snapshot: &'a RepoSnapshot,
-    prs: &RepoPrState,
-    head_bookmark: Option<&str>,
-) -> (Vec<RawSegment<'a>>, Vec<&'a GraphNode>, Vec<String>) {
-    let mut warnings: Vec<String> = Vec::new();
-    let local_bookmarks: std::collections::HashSet<&str> = snapshot
-        .bookmarks
-        .iter()
-        .filter(|b| b.is_local && !b.is_trunk)
-        .map(|b| b.name.as_str())
-        .collect();
-    let mut raw_segments: Vec<RawSegment> = Vec::new();
-    let mut pending: Vec<&'a GraphNode> = Vec::new();
-    for node in chain {
-        pending.push(node);
-        let mut names: Vec<&str> = node
-            .bookmarks
-            .iter()
-            .map(String::as_str)
-            .filter(|name| local_bookmarks.contains(name))
-            .collect();
-        if names.is_empty() {
-            continue;
-        }
-        // Prefer the name GitHub already knows; the head bookmark always
-        // publishes through itself.
-        names.sort_by_key(|name| {
-            (
-                Some(*name) != head_bookmark,
-                !prs.by_branch.contains_key(*name),
-                name.to_owned(),
-            )
-        });
-        if names.len() > 1 {
-            warnings.push(format!(
-                "{} point at the same change; publishing through \u{201c}{}\u{201d}",
-                names.join(" and "),
-                names[0]
-            ));
-        }
-        raw_segments.push(RawSegment {
-            bookmark: names[0],
-            nodes: std::mem::take(&mut pending),
-        });
-    }
-    (raw_segments, pending, warnings)
-}
-
-/// Walk the snapshot graph from `head_bookmark` down first parents to the
-/// immutable base and cut the mutable chain at local non-trunk bookmarks.
-/// Errors are plain messages for each caller to wrap in its own
-/// `ForgeError` flavor.
-pub(crate) fn stack_segments<'a>(
-    snapshot: &'a RepoSnapshot,
-    prs: &RepoPrState,
-    head_bookmark: &str,
-) -> Result<(Vec<RawSegment<'a>>, Vec<String>), String> {
-    let bookmark = snapshot
-        .bookmarks
-        .iter()
-        .find(|b| b.name == head_bookmark && b.is_local)
-        .ok_or_else(|| format!("there is no local bookmark named \u{201c}{head_bookmark}\u{201d}"))?;
-    if bookmark.is_trunk {
-        return Err(format!(
-            "\u{201c}{head_bookmark}\u{201d} is the trunk — it is what stacks land on, \
-             not a stack of its own"
-        ));
-    }
-
-    let node_by_id: std::collections::HashMap<&str, &GraphNode> =
-        snapshot.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let chain = node_by_id
-        .get(bookmark.target.as_str())
-        .map(|top| mutable_chain(&node_by_id, top))
-        .unwrap_or_default();
-    if chain.is_empty() {
-        return Err(format!(
-            "\u{201c}{head_bookmark}\u{201d} points at immutable history — everything \
-             under it is already part of trunk"
-        ));
-    }
-
-    let (raw_segments, pending, warnings) =
-        cut_at_bookmarks(&chain, snapshot, prs, Some(head_bookmark));
-    // The walk ends at the head bookmark's change, which closes the last
-    // segment; anything left over would mean the bookmark vanished.
-    debug_assert!(pending.is_empty());
-    Ok((raw_segments, warnings))
-}
-
 /// One segment as the planner iterates it: a name to publish through,
 /// the changes it covers, and — for the derived top segment of an
 /// unbookmarked head — the change the new bookmark is created at.
@@ -600,58 +470,33 @@ fn planned_segments<'a>(
     prs: &RepoPrState,
     head: &SubmitHead,
 ) -> Result<(Vec<PlannedSegment<'a>>, Vec<String>), ForgeError> {
-    let from_raw = |raw: Vec<RawSegment<'a>>| {
-        raw.into_iter()
-            .map(|r| PlannedSegment {
-                name: r.bookmark.to_owned(),
-                nodes: r.nodes,
-                create_at: None,
-            })
-            .collect::<Vec<_>>()
-    };
-    match head {
-        SubmitHead::Bookmark { name } => {
-            let (raw, warnings) =
-                stack_segments(snapshot, prs, name).map_err(ForgeError::Plan)?;
-            Ok((from_raw(raw), warnings))
-        }
-        SubmitHead::Change { change } => {
-            let node_by_id: std::collections::HashMap<&str, &GraphNode> =
-                snapshot.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-            let top = node_by_id.get(change.as_str()).copied().ok_or_else(|| {
-                ForgeError::Plan(format!(
-                    "no change {change} in this snapshot — refresh and pick again"
-                ))
-            })?;
-            if top.is_settled() {
-                return Err(ForgeError::Plan(format!(
-                    "{change} is immutable history — it is already part of trunk"
-                )));
-            }
-            let chain = mutable_chain(&node_by_id, top);
-            let (raw, leftover, warnings) = cut_at_bookmarks(&chain, snapshot, prs, None);
-            let mut planned = from_raw(raw);
-            if !leftover.is_empty() {
-                let bottom = leftover.first().expect("leftover is never empty here");
-                let head_node = leftover.last().expect("leftover is never empty here");
-                let derived = crate::naming::derive_branch_name(
-                    &bottom.description,
-                    &bottom.change_id,
-                    snapshot
-                        .bookmarks
-                        .iter()
-                        .map(|b| b.name.as_str())
-                        .chain(prs.by_branch.keys().map(String::as_str)),
-                );
-                planned.push(PlannedSegment {
-                    name: derived,
-                    create_at: Some(head_node.id.clone()),
-                    nodes: leftover,
-                });
-            }
-            Ok((planned, warnings))
-        }
+    let parts = crate::stacks::stack_segments(snapshot, prs, head).map_err(ForgeError::Plan)?;
+    let mut planned: Vec<_> = parts
+        .named
+        .into_iter()
+        .map(|r| PlannedSegment {
+            name: r.bookmark.to_owned(),
+            nodes: r.nodes,
+            create_at: None,
+        })
+        .collect();
+    if let (Some(bottom), Some(top)) = (parts.tail.first(), parts.tail.last()) {
+        let name = crate::naming::derive_branch_name(
+            &bottom.description,
+            &bottom.change_id,
+            snapshot
+                .bookmarks
+                .iter()
+                .map(|b| b.name.as_str())
+                .chain(prs.by_branch.keys().map(String::as_str)),
+        );
+        planned.push(PlannedSegment {
+            name,
+            create_at: Some(top.id.clone()),
+            nodes: parts.tail,
+        });
     }
+    Ok((planned, parts.warnings))
 }
 
 /// The remote position of the local bookmark `name` (`name@origin`), when

@@ -341,25 +341,7 @@ pub fn plan_ship(
     // along on the push (jj's own range checks still guard them); the
     // plan's counts and per-change checks cover the first-parent chain,
     // like submit and land.
-    let mut chain: Vec<&GraphNode> = Vec::new();
-    let mut base: Option<&GraphNode> = None;
-    let mut cursor = head;
-    loop {
-        chain.push(cursor);
-        match cursor
-            .parents
-            .first()
-            .and_then(|id| node_by_id.get(id.as_str()).copied())
-        {
-            None => break,
-            Some(parent) if parent.is_settled() => {
-                base = Some(parent);
-                break;
-            }
-            Some(parent) => cursor = parent,
-        }
-    }
-    chain.reverse(); // bottom-up, ending at the head
+    let (chain, base) = crate::stacks::chain(&node_by_id, head);
     if base.is_none() {
         blockers.push(
             "the stack's base is outside this snapshot's view — refresh and try again".into(),

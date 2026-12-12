@@ -76,7 +76,8 @@ use crate::pr::{
     parse_graphql_seat, ChecksRollup, PrState, PrSummary, RepoPrState, ReviewDecision, StackSeat,
 };
 use crate::remote::ForgeRepo;
-use crate::submit::{remote_holding_unmerged, stack_segments, SubmitStepStatus};
+use crate::stacks::{stack_segments, RawSegment};
+use crate::submit::{remote_holding_unmerged, SubmitStepStatus};
 
 /// How a PR merges into its base. GitHub's three; when several are allowed
 /// the plan prefers squash (jjpr's default and the stacked-PR convention),
@@ -1088,7 +1089,7 @@ pub(crate) fn same_commit(full: &str, short: &str) -> bool {
 /// The commits a segment spans as the snapshot has them, bottom and top:
 /// what a landing check is asked about. Commit ids, not change ids, so
 /// the answer stays about exactly these changes whatever a fetch brings.
-fn segment_span(raw: &crate::submit::RawSegment<'_>) -> (String, String) {
+fn segment_span(raw: &RawSegment<'_>) -> (String, String) {
     let bottom = raw.nodes.first().expect("segments are never empty");
     let top = raw.nodes.last().expect("segments are never empty");
     (bottom.commit_id.clone(), top.commit_id.clone())
@@ -1182,7 +1183,7 @@ fn not_landed(
     merge_commit: Option<&str>,
     head: &str,
     merged_into: &str,
-    raw: &crate::submit::RawSegment<'_>,
+    raw: &RawSegment<'_>,
     trunk: &str,
     remote: &str,
     vcs: &dyn LandVcs,
@@ -1249,7 +1250,7 @@ fn landed_under<'a>(
     own: u64,
     base: &str,
     forge: &dyn LandForge,
-) -> Result<Option<crate::submit::RawSegment<'a>>, ForgeError> {
+) -> Result<Option<RawSegment<'a>>, ForgeError> {
     if !node.is_settled() {
         return Ok(None);
     }
@@ -1272,7 +1273,7 @@ fn landed_under<'a>(
     for bookmark in candidates {
         let merged = forge.find_merged_pr(&bookmark.name)?;
         if merged.is_some_and(|pr| same_commit(&pr.head_commit, &node.commit_id)) {
-            return Ok(Some(crate::submit::RawSegment {
+            return Ok(Some(RawSegment {
                 bookmark: &bookmark.name,
                 nodes: vec![node],
             }));
@@ -1472,7 +1473,7 @@ fn unpublished_above(
 #[allow(clippy::too_many_arguments)]
 fn stack_run(
     snapshot: &RepoSnapshot,
-    raw_segments: &[crate::submit::RawSegment<'_>],
+    raw_segments: &[RawSegment<'_>],
     placed: &[PlacedSegment<'_>],
     candidate: usize,
     seat: &StackSeat,
@@ -1541,8 +1542,9 @@ pub fn plan_land(
     // over for, whatever else was opened from it since.
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
     let prs: &RepoPrState = &chosen;
-    let (mut raw_segments, mut warnings) = match stack_segments(snapshot, prs, head_bookmark) {
-        Ok(found) => found,
+    let head = crate::SubmitHead::Bookmark { name: head_bookmark.to_owned() };
+    let (mut raw_segments, mut warnings) = match stack_segments(snapshot, prs, &head) {
+        Ok(found) => (found.named, found.warnings),
         Err(message) => {
             // Nothing mutable under the head. It may be a landed
             // bookmark left on trunk's history.
@@ -2332,7 +2334,7 @@ fn reconcile_actions(
     snapshot: &RepoSnapshot,
     prs: &RepoPrState,
     repo: &ForgeRepo,
-    raw_segments: &[crate::submit::RawSegment<'_>],
+    raw_segments: &[RawSegment<'_>],
     placed: &[PlacedSegment<'_>],
     landed: &[(usize, u64)],
     others: &[&PrSummary],

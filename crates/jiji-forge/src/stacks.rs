@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot, TakenOver};
+use jiji_core::snapshot::{BookmarkState, GraphNode, NodeKind, RepoSnapshot, TakenOver};
 use serde::{Deserialize, Serialize};
 
 use crate::{ChecksRollup, PrSummary, RepoPrState, ReviewDecision, SubmitHead};
@@ -193,6 +193,138 @@ impl PublishStack {
     }
 }
 
+/// First-parent changes in publication order and the settled parent
+/// immediately below them. A held change belongs to the local stack.
+pub(crate) fn chain<'a>(
+    nodes: &HashMap<&str, &'a GraphNode>,
+    top: &'a GraphNode,
+) -> (Vec<&'a GraphNode>, Option<&'a GraphNode>) {
+    let mut chain = Vec::new();
+    let mut next = Some(top);
+    while let Some(node) = next {
+        if node.is_settled() || chain.len() == nodes.len() {
+            break;
+        }
+        chain.push(node);
+        next = node
+            .parents
+            .first()
+            .and_then(|id| nodes.get(id.as_str()).copied());
+    }
+    chain.reverse();
+    (chain, next.filter(|n| n.is_settled()))
+}
+
+pub(crate) struct RawSegment<'a> {
+    pub bookmark: &'a str,
+    pub nodes: Vec<&'a GraphNode>,
+}
+
+#[derive(Default)]
+pub(crate) struct Segments<'a> {
+    pub named: Vec<RawSegment<'a>>,
+    pub tail: Vec<&'a GraphNode>,
+    pub warnings: Vec<String>,
+}
+
+/// Index once for every lane. Publish, Submit and Land agree on the
+/// boundaries and on which branch represents a multiply bookmarked tip.
+struct Index<'a, 'p> {
+    nodes: HashMap<&'a str, &'a GraphNode>,
+    bookmarks: HashMap<&'a str, &'a BookmarkState>,
+    prs: &'p HashMap<String, PrSummary>,
+}
+
+impl<'a, 'p> Index<'a, 'p> {
+    fn new(snapshot: &'a RepoSnapshot, prs: &'p HashMap<String, PrSummary>) -> Self {
+        Self {
+            nodes: snapshot.nodes.iter().map(|n| (n.id.as_str(), n)).collect(),
+            bookmarks: snapshot
+                .bookmarks
+                .iter()
+                .filter(|b| b.is_local && !b.is_trunk)
+                .map(|b| (b.name.as_str(), b))
+                .collect(),
+            prs,
+        }
+    }
+
+    fn names(&self, node: &'a GraphNode, head: Option<&str>) -> Vec<&'a str> {
+        let mut names: Vec<_> = node
+            .bookmarks
+            .iter()
+            .map(String::as_str)
+            .filter(|name| self.bookmarks.contains_key(name))
+            .collect();
+        names.sort_by_key(|&name| (Some(name) != head, !self.prs.contains_key(name), name));
+        names
+    }
+
+    fn segments(&self, top: &'a GraphNode, head: Option<&str>) -> Segments<'a> {
+        let mut out = Segments::default();
+        for node in chain(&self.nodes, top).0 {
+            out.tail.push(node);
+            let names = self.names(node, head);
+            let Some(&bookmark) = names.first() else {
+                continue;
+            };
+            if names.len() > 1 {
+                out.warnings.push(format!(
+                    "{} point at the same change; publishing through “{bookmark}”",
+                    names.join(" and ")
+                ));
+            }
+            out.named.push(RawSegment {
+                bookmark,
+                nodes: std::mem::take(&mut out.tail),
+            });
+        }
+        out
+    }
+}
+
+pub(crate) fn stack_segments<'a>(
+    snapshot: &'a RepoSnapshot,
+    prs: &RepoPrState,
+    head: &SubmitHead,
+) -> Result<Segments<'a>, String> {
+    let index = Index::new(snapshot, &prs.by_branch);
+    let (id, name) = match head {
+        SubmitHead::Bookmark { name } => {
+            if name == &snapshot.trunk_bookmark {
+                return Err(format!(
+                    "“{name}” is the trunk — it is what stacks land on, not a stack of its own"
+                ));
+            }
+            let bookmark = index
+                .bookmarks
+                .get(name.as_str())
+                .ok_or_else(|| format!("there is no local bookmark named “{name}”"))?;
+            (bookmark.target.as_str(), Some(name.as_str()))
+        }
+        SubmitHead::Change { change } => (change.as_str(), None),
+    };
+    let top = index
+        .nodes
+        .get(id)
+        .ok_or_else(|| format!("no change {id} in this snapshot — refresh and pick again"))?;
+    if top.is_settled() {
+        return Err(match name {
+            Some(name) => format!("“{name}” points at immutable history — everything under it is already part of trunk"),
+            None => format!("{id} is immutable history — it is already part of trunk"),
+        });
+    }
+    let parts = index.segments(top, name);
+    if let Some(name) = name {
+        if parts.named.last().is_none_or(|s| s.bookmark != name) || !parts.tail.is_empty() {
+            return Err(format!(
+                "“{name}” no longer points at {id} — refresh and pick again"
+            ));
+        }
+    }
+    Ok(parts)
+}
+
 /// Discover local and remote-only stacks. `RepoPrState::new` filters fork
 /// PRs out of `by_branch`, so a fork's same-named branch cannot be adopted.
 pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Vec<PublishStack> {
@@ -205,13 +337,8 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
     let prs: Option<&RepoPrState> = chosen.as_deref();
     let empty = HashMap::new();
     let by_branch = prs.map(|p| &p.by_branch).unwrap_or(&empty);
-    let bookmarks: HashMap<_, _> = snapshot
-        .bookmarks
-        .iter()
-        .filter(|b| b.is_local && !b.is_trunk)
-        .map(|b| (b.name.as_str(), b))
-        .collect();
-    let nodes: HashMap<_, _> = snapshot.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let index = Index::new(snapshot, by_branch);
+    let nodes = &index.nodes;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
     // Active first also makes a duplicated head inherit the active lane.
@@ -222,20 +349,9 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
             .node_ids
             .iter()
             .filter_map(|id| nodes.get(id.as_str()))
-            .find(|n| {
-                n.bookmarks
-                    .iter()
-                    .any(|name| bookmarks.contains_key(name.as_str()))
-            });
-        let (head, head_bookmark) = if let Some(node) = named_head {
-            let mut names: Vec<_> = node
-                .bookmarks
-                .iter()
-                .filter(|n| bookmarks.contains_key(n.as_str()))
-                .collect();
-            names.sort_by_key(|name| (!by_branch.contains_key(*name), name.as_str()));
-            let name = names[0];
-            (bookmarks[name.as_str()].target.as_str(), Some(name.clone()))
+            .find_map(|n| index.names(n, None).into_iter().next());
+        let (head, head_bookmark) = if let Some(name) = named_head {
+            (index.bookmarks[name].target.as_str(), Some(name.to_owned()))
         } else {
             let mut ids = stream.node_ids.iter();
             let first = ids.next().and_then(|id| nodes.get(id.as_str()));
@@ -252,50 +368,24 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
         if !seen.insert(key.clone()) {
             continue;
         }
-        let mut chain = Vec::new();
-        let mut visited = HashSet::new();
-        let mut node = nodes.get(head).copied();
-        while let Some(current) = node {
-            if current.is_settled() || !visited.insert(&current.id) {
-                break;
-            }
-            chain.push(current);
-            node = current
-                .parents
-                .first()
-                .and_then(|id| nodes.get(id.as_str()))
-                .copied();
-        }
-        chain.reverse();
-        if chain.is_empty()
-            || (head_bookmark.is_none()
-                && chain
-                    .iter()
-                    .all(|n| n.is_empty && n.description.trim().is_empty()))
+        let Some(top) = nodes.get(head) else { continue };
+        let parts = index.segments(top, head_bookmark.as_deref());
+        if parts.named.is_empty()
+            && parts
+                .tail
+                .iter()
+                .all(|n| n.is_empty && n.description.trim().is_empty())
         {
             continue;
         }
         let mut segments = Vec::new();
-        let mut pending = Vec::new();
         let mut base = snapshot.trunk_bookmark.clone();
-        for (index, node) in chain.iter().enumerate() {
-            pending.push((*node).clone());
-            let mut names: Vec<_> = node
-                .bookmarks
-                .iter()
-                .filter(|n| bookmarks.contains_key(n.as_str()))
-                .collect();
-            names.sort_by_key(|name| {
-                (
-                    Some(name.as_str()) != head_bookmark.as_deref(),
-                    !by_branch.contains_key(*name),
-                    name.as_str(),
-                )
-            });
-            let bookmark = names.first().map(|name| (*name).clone());
-            if bookmark.is_none() && index + 1 != chain.len() {
-                continue;
-            }
+        let runs = parts
+            .named
+            .into_iter()
+            .map(|r| (Some(r.bookmark.to_owned()), r.nodes))
+            .chain((!parts.tail.is_empty()).then_some((None, parts.tail)));
+        for (bookmark, pending) in runs {
             let pr = bookmark
                 .as_ref()
                 .and_then(|name| by_branch.get(name))
@@ -316,7 +406,7 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
                 bookmark: bookmark.clone(),
                 title,
                 base: base.clone(),
-                changes: std::mem::take(&mut pending),
+                changes: pending.into_iter().cloned().collect(),
                 pr,
                 taken_over,
             });
@@ -343,8 +433,8 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
                     .as_ref()
                     .map(|p| p.base_branch.clone())
                     .unwrap_or_else(|| snapshot.trunk_bookmark.clone()),
+                change_count: segments.iter().map(|s| s.changes.len() as u32).sum(),
                 segments,
-                change_count: chain.len() as u32,
                 pr_count: 0,
                 search_text: String::new(),
                 status: StackStatus::Local,
