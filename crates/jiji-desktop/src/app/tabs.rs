@@ -347,22 +347,14 @@ impl AppModel {
         // silently.
         let lens = self.store.repo_view(&repo_path);
         if lens != SnapshotView::Workstreams && lens != snapshot.view {
-            let applied = self.bg(cx, {
-                let repo_path = repo_path.clone();
-                move |host| host.set_snapshot_view(&repo_path, lens)
-            });
+            let applied = self.set_view_for(repo_path.clone(), lens, false, cx);
             cx.spawn(async move |this, cx| {
-                let result = applied.await;
-                let _ = this.update(cx, |this, cx| match result {
-                    Ok(snapshot) => this.apply_snapshot(snapshot, cx),
-                    // A tab closed meanwhile refuses because its session
-                    // is gone, not because the lens broke.
-                    Err(_) if this.tab_for_path(&repo_path).is_some() => {
+                if applied.await.is_err() {
+                    let _ = this.update(cx, |this, _| {
                         this.store
                             .set_repo_view(&repo_path, &SnapshotView::Workstreams);
-                    }
-                    Err(_) => {}
-                });
+                    });
+                }
             })
             .detach();
         }
@@ -720,6 +712,23 @@ mod tests {
                 .find(|tab| tab.path.as_ref() == Some(&fresh))
                 .unwrap();
             assert_eq!(tab.snapshot.as_ref().unwrap().view, SnapshotView::All);
+        });
+    }
+
+    #[gpui::test]
+    fn a_superseded_filter_neither_publishes_nor_persists(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-view-order");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        open(&model, &[&repo], cx);
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            m.set_snapshot_view(SnapshotView::All, true, cx).detach();
+            m.set_snapshot_view(SnapshotView::Trunk, false, cx).detach();
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.snapshot().unwrap().view, SnapshotView::Trunk);
+            assert_eq!(m.store.repo_view(&repo), SnapshotView::Workstreams);
         });
     }
 

@@ -670,12 +670,27 @@ impl AppModel {
         let Some(path) = self.repo_path() else {
             return Task::ready(Err(no_repo_open()));
         };
+        self.set_view_for(path, view, persist, cx)
+    }
+
+    fn set_view_for(
+        &self,
+        path: String,
+        view: SnapshotView,
+        persist: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<HostResult<()>> {
+        let ticket = self.host.request_view(&path);
         let applied = self.bg(cx, {
-            let (path, view) = (path.clone(), view.clone());
-            move |host| host.set_snapshot_view(&path, view)
+            let (path, view, ticket) = (path.clone(), view.clone(), ticket.clone());
+            move |host| host.set_snapshot_view(&path, view, ticket)
         });
         cx.spawn(async move |this, cx| {
-            let snapshot = applied.await?;
+            let result = applied.await;
+            if ticket.strong_count() == 0 {
+                return Ok(());
+            }
+            let snapshot = result?;
             let _ = this.update(cx, |this, cx| {
                 this.apply_snapshot(snapshot, cx);
                 if persist {

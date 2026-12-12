@@ -95,11 +95,18 @@ pub enum HostEvent {
     AutoLandError(String, CommandError),
 }
 
+enum Reload {
+    Watcher,
+    Command,
+    View(Weak<()>),
+}
+
 /// One open repo (one tab): its latest snapshot, the view lens its
 /// snapshots render, and the watcher that keeps it fresh while other tabs
 /// own the screen.
 struct RepoSession {
     snapshot: Arc<RepoSnapshot>,
+    view_request: Arc<()>,
     /// Held for its lifetime only: dropping the session stops the watcher.
     _watcher: Option<RepoWatcher>,
 }
@@ -184,9 +191,10 @@ impl Host {
     fn reload(
         &self,
         path: &str,
-        foreground: bool,
+        cause: Reload,
         mut read: impl FnMut(&SnapshotView) -> Result<RepoSnapshot, BackendError>,
     ) -> HostResult<Arc<RepoSnapshot>> {
+        let foreground = !matches!(cause, Reload::Watcher);
         let mut previous = self.snapshot_for(path);
         loop {
             let view = previous
@@ -194,6 +202,11 @@ impl Host {
                 .map_or(&SnapshotView::Workstreams, |s| &s.view);
             let snapshot = read(view)?;
             let mut sessions = self.sessions();
+            // A newer selection invalidates even a read that saw the same
+            // snapshot, for example switching back to the original view.
+            if matches!(&cause, Reload::View(ticket) if ticket.strong_count() == 0) {
+                return Ok(Arc::new(snapshot));
+            }
             let shared = match sessions.get_mut(path) {
                 Some(session) => {
                     if previous
@@ -222,7 +235,9 @@ impl Host {
 
     /// A mutation already synced the working copy and Git state.
     pub(crate) fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
-        self.reload(path, true, |view| self.backend.open_with(Path::new(path), view))
+        self.reload(path, Reload::Command, |view| {
+            self.backend.open_with(Path::new(path), view)
+        })
     }
 
     /// Watch the repo so edits, CLI commands, and git ref moves refresh the
@@ -257,7 +272,7 @@ impl Host {
         if head.is_some_and(|id| previous.operations.first().is_some_and(|op| op.id == id)) {
             return;
         }
-        if let Err(err) = self.reload(path, false, |view| {
+        if let Err(err) = self.reload(path, Reload::Watcher, |view| {
             self.backend.refresh_with(Path::new(path), view)
         }) {
             log::warn!("auto-refresh failed: {err}");
@@ -288,6 +303,7 @@ impl Host {
             canonical.clone(),
             RepoSession {
                 snapshot: snapshot.clone(),
+                view_request: Arc::new(()),
                 _watcher: watcher,
             },
         );
@@ -324,9 +340,20 @@ impl Host {
     /// working-copy edits, import externally-moved git state), then publish.
     pub fn refresh_snapshot(&self, repo_path: &str) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        self.reload(repo_path, true, |view| {
+        self.reload(repo_path, Reload::Command, |view| {
             self.backend.refresh_with(Path::new(repo_path), view)
         })
+    }
+
+    /// Record the choice before dispatching work. Only this session holds
+    /// the strong reference, so closing the tab cancels pending reads too.
+    pub fn request_view(&self, path: &str) -> Weak<()> {
+        let mut sessions = self.sessions();
+        let Some(session) = sessions.get_mut(path) else {
+            return Weak::new();
+        };
+        session.view_request = Arc::new(());
+        Arc::downgrade(&session.view_request)
     }
 
     /// Switch the view lens snapshots render. A custom revset that fails
@@ -336,9 +363,10 @@ impl Host {
         &self,
         repo_path: &str,
         view: SnapshotView,
+        ticket: Weak<()>,
     ) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        self.reload(repo_path, true, |_| {
+        self.reload(repo_path, Reload::View(ticket), |_| {
             self.backend.refresh_with(Path::new(repo_path), &view)
         })
     }
@@ -609,17 +637,31 @@ mod tests {
         // A watcher started on Workstreams finishes after a filter change.
         let mut attempts = 0;
         let filtered = host
-            .reload(&path, false, |view| {
+            .reload(&path, Reload::Watcher, |view| {
                 attempts += 1;
                 let snapshot = host.backend.open_with(Path::new(&path), view)?;
                 if attempts == 1 {
-                    host.set_snapshot_view(&path, SnapshotView::Trunk).unwrap();
+                    host.set_snapshot_view(&path, SnapshotView::Trunk, host.request_view(&path))
+                        .unwrap();
                 }
                 Ok(snapshot)
             })
             .unwrap();
         assert_eq!(attempts, 2);
         assert_eq!(filtered.view, SnapshotView::Trunk);
+        assert!(Arc::ptr_eq(&filtered, &host.snapshot_for(&path).unwrap()));
+        // A slow All read finishes after the user re-selected Trunk.
+        let pending = host.request_view(&path);
+        host.reload(&path, Reload::View(pending.clone()), |_| {
+            let all = host
+                .backend
+                .open_with(Path::new(&path), &SnapshotView::All)?;
+            host.set_snapshot_view(&path, SnapshotView::Trunk, host.request_view(&path))
+                .unwrap();
+            Ok(all)
+        })
+        .unwrap();
+        assert_eq!(pending.strong_count(), 0);
         assert!(Arc::ptr_eq(&filtered, &host.snapshot_for(&path).unwrap()));
         let workflow = host.workflow_snapshot(&path).unwrap();
         assert_eq!(workflow.nodes, full.nodes);
