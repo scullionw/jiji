@@ -35,11 +35,8 @@
 //! reads that from GitHub and keeps the stack in step with the local
 //! chain without being asked.
 //!
-//! Deliberately left out: foreign bases
-//! (a coworker's branch in the stack's ancestry — the snapshot does not
-//! carry remote-only bookmarks on nodes yet), and
-//! recognizing already-merged PRs (needs a per-bookmark merged-PR query;
-//! the land flow owns it).
+//! A remote-only base belongs to its owner. Only local segments get
+//! pushes, pull requests and comments. Land handles already-merged PRs.
 
 use jiji_core::snapshot::{GraphNode, RepoSnapshot, SyncState, TakenOver};
 use jiji_core::BackendError;
@@ -125,7 +122,7 @@ impl SubmitOptions {
 #[serde(rename_all = "camelCase")]
 pub struct SubmitSegment {
     pub bookmark: String,
-    /// Branch this segment's PR merges into: the trunk branch for the
+    /// Branch this segment's PR merges into: the stack base for the
     /// bottom segment, the bookmark below otherwise.
     pub base: String,
     /// Change ids in the segment, bottom-first.
@@ -246,7 +243,7 @@ pub struct SubmitPlan {
     pub head_bookmark: String,
     /// Git remote the pushes go to — the detected forge repo's remote.
     pub remote: String,
-    /// The trunk branch the bottom segment's PR targets.
+    /// Target of the bottom PR, either trunk or a remote-only base.
     pub base_branch: String,
     /// The options the plan was derived under.
     #[serde(default)]
@@ -468,9 +465,8 @@ struct PlannedSegment<'a> {
 fn planned_segments<'a>(
     snapshot: &'a RepoSnapshot,
     prs: &RepoPrState,
-    head: &SubmitHead,
-) -> Result<(Vec<PlannedSegment<'a>>, Vec<String>), ForgeError> {
-    let parts = crate::stacks::stack_segments(snapshot, prs, head).map_err(ForgeError::Plan)?;
+    parts: crate::stacks::Segments<'a>,
+) -> Vec<PlannedSegment<'a>> {
     let mut planned: Vec<_> = parts
         .named
         .into_iter()
@@ -496,7 +492,7 @@ fn planned_segments<'a>(
             nodes: parts.tail,
         });
     }
-    Ok((planned, parts.warnings))
+    planned
 }
 
 /// The remote position of the local bookmark `name` (`name@origin`), when
@@ -542,15 +538,33 @@ pub fn plan_submit(
     }
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
     let prs = chosen.as_ref();
-    let (planned, mut warnings) = planned_segments(snapshot, prs, head)?;
+    let mut parts = crate::stacks::stack_segments(snapshot, prs, head).map_err(ForgeError::Plan)?;
+    let mut warnings = std::mem::take(&mut parts.warnings);
+    let foreign = parts
+        .foreign_base(snapshot, &repo.remote, &prs.by_branch)
+        .map_err(ForgeError::Plan)?;
+    let mut blockers = Vec::new();
+    if let Some(base) = foreign {
+        if let (Some(pr), Some(parent)) = (prs.by_branch.get(base), parts.parent) {
+            if !crate::land::same_commit(&pr.head_commit, &parent.commit_id) {
+                blockers.push(format!(
+                    "{base} moved on GitHub. Fetch and check the base of this stack before publishing."
+                ));
+            }
+        }
+        warnings.push(format!(
+            "The bottom pull request targets {base}@{}. Publish leaves that branch alone.",
+            repo.remote
+        ));
+    }
+    let planned = planned_segments(snapshot, prs, parts);
     let head_bookmark = planned
         .last()
         .map(|seg| seg.name.clone())
         .expect("a resolved head always yields at least one segment");
-    let mut blockers: Vec<String> = Vec::new();
 
     // Compare each segment with the forge state, bottom-up, tracking the
-    // effective base like jjpr: trunk first, then each live segment's
+    // effective base: the stack base first, then each live segment's
     // bookmark.
     let mut segments: Vec<SubmitSegment> = Vec::new();
     let mut bookmark_creates: Vec<SubmitAction> = Vec::new();
@@ -563,7 +577,8 @@ pub fn plan_submit(
     // Segments that will have a PR once the plan runs (existing or being
     // created) — the stack the comment describes. Bottom-up.
     let mut live: Vec<(String, Option<PrSummary>)> = Vec::new();
-    let mut effective_base = snapshot.trunk_bookmark.clone();
+    let base_branch = foreign.unwrap_or(&snapshot.trunk_bookmark);
+    let mut effective_base = base_branch.to_owned();
     for seg in &planned {
         let name = seg.name.as_str();
         // The derived top segment has no bookmark yet — it reads as
@@ -574,7 +589,7 @@ pub fn plan_submit(
                 snapshot
                     .bookmarks
                     .iter()
-                    .find(|b| b.name == name)
+                    .find(|b| b.is_local && b.name == name)
                     .expect("segment bookmarks come from the snapshot"),
             ),
         };
@@ -1056,6 +1071,16 @@ pub fn plan_submit(
         !creates.is_empty(),
         &mut warnings,
     );
+    if let Some(pr) = foreign.and_then(|name| prs.by_branch.get(name)) {
+        if unstacks.iter().any(|action| {
+            matches!(action, SubmitAction::Unstack { members, .. } if members.contains(&pr.number))
+        }) {
+            blockers.push(format!(
+                "This would unlink the base pull request #{} from its GitHub stack. Wait for it to land first.",
+                pr.number
+            ));
+        }
+    }
     let mut parked: Vec<SubmitAction> = Vec::new();
     let mut retargets: Vec<SubmitAction> = Vec::new();
     for (number, bookmark, base) in slid {
@@ -1200,7 +1225,7 @@ pub fn plan_submit(
     Ok(SubmitPlan {
         head_bookmark,
         remote: repo.remote.clone(),
-        base_branch: snapshot.trunk_bookmark.clone(),
+        base_branch: base_branch.to_owned(),
         options: *options,
         segments,
         actions,
@@ -1797,7 +1822,7 @@ pub fn execute_submit(
     if failed {
         // What a stop in the middle left behind on GitHub, told where the
         // failure is told.
-        let notes = unfinished(plan, &steps);
+        let notes = unfinished(&steps);
         if let Some(step) = steps
             .iter_mut()
             .find(|step| step.status == SubmitStepStatus::Failed)
@@ -1817,12 +1842,11 @@ pub fn execute_submit(
 /// requests parked on trunk and not pointed back, and a GitHub stack
 /// dissolved and not linked again. Both are finished by publishing again,
 /// and each has something the user should know meanwhile.
-fn unfinished(plan: &SubmitPlan, steps: &[SubmitStep]) -> Vec<String> {
-    let trunk = plan.base_branch.as_str();
+fn unfinished(steps: &[SubmitStep]) -> Vec<String> {
     let done = |step: &SubmitStep| step.status == SubmitStepStatus::Done;
     let mut notes: Vec<String> = Vec::new();
 
-    let parked: Vec<u64> = steps
+    let parked: Vec<_> = steps
         .iter()
         .enumerate()
         .filter_map(|(at, step)| match &step.action {
@@ -1831,7 +1855,7 @@ fn unfinished(plan: &SubmitPlan, steps: &[SubmitStep]) -> Vec<String> {
                 from_base,
                 to_base,
                 ..
-            } if done(step) && to_base == trunk && from_base != trunk => {
+            } if done(step) && from_base != to_base => {
                 // Parked, with the retarget that points it back still to
                 // run. One whose new base is trunk is where it belongs.
                 steps[at + 1..]
@@ -1843,16 +1867,16 @@ fn unfinished(plan: &SubmitPlan, steps: &[SubmitStep]) -> Vec<String> {
                                 SubmitAction::RetargetPr { number: n, .. } if n == number
                             )
                     })
-                    .then_some(*number)
+                    .then_some((*number, to_base.as_str()))
             }
             _ => None,
         })
         .collect();
-    if !parked.is_empty() {
+    if let Some((_, trunk)) = parked.first() {
         notes.push(format!(
             "{} {} left pointing at \u{201c}{trunk}\u{201d}, where {} everything below \
              as well: publish again to finish, and do not merge {} until then",
-            crate::land::number_list(parked.iter().copied()),
+            crate::land::number_list(parked.iter().map(|(n, _)| *n)),
             if parked.len() == 1 { "is" } else { "are" },
             if parked.len() == 1 { "it shows" } else { "they show" },
             if parked.len() == 1 { "it" } else { "them" },
@@ -2150,6 +2174,70 @@ mod tests {
                 bookmark("profile", "b1", SyncState::Ahead, false),
             ],
         )
+    }
+
+    #[test]
+    fn publishing_on_their_branch_never_resubmits_it() {
+        let mut snap = stack_snapshot();
+        crate::test_support::on_their_branch(&mut snap);
+        let publish = |snap: &RepoSnapshot, prs| {
+            plan_submit(
+                snap,
+                &pr_state(prs, false),
+                &forge_repo(),
+                &by_bookmark("profile"),
+                &NoComments,
+                None,
+                &SubmitOptions::default(),
+            )
+        };
+        let mut theirs = open_pr(2, "kim/doc", "main");
+        let plan = publish(&snap, vec![theirs.clone()]).unwrap();
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+        assert_eq!(plan.base_branch, "kim/doc");
+        assert_eq!(
+            plan.segments
+                .iter()
+                .map(|s| s.base.as_str())
+                .collect::<Vec<_>>(),
+            ["kim/doc", "auth"]
+        );
+        assert!(plan.actions.iter().any(|a| matches!(a, SubmitAction::CreatePr { bookmark, base, .. } if bookmark == "auth" && base == "kim/doc")));
+        assert_eq!(
+            plan.actions
+                .iter()
+                .filter_map(|a| match a {
+                    SubmitAction::Push { bookmark, .. } => Some(bookmark.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["auth", "profile"]
+        );
+        theirs.head_commit = "ba5e".into();
+        assert!(publish(&snap, vec![theirs]).unwrap().blockers[0].contains("moved"));
+
+        let mut other = snap.bookmarks.last().unwrap().clone();
+        other.name = "alias".into();
+        snap.nodes
+            .last_mut()
+            .unwrap()
+            .remote_bookmarks
+            .push("alias@origin".into());
+        snap.bookmarks.push(other);
+        assert!(publish(&snap, vec![])
+            .unwrap_err()
+            .to_string()
+            .contains("Several branches"));
+        let plan = publish(&snap, vec![open_pr(3, "auth", "kim/doc")]).unwrap();
+        assert_eq!(plan.base_branch, "kim/doc");
+        assert!(!plan
+            .actions
+            .iter()
+            .any(|a| matches!(a, SubmitAction::RetargetPr { number: 3, .. })));
+        for b in snap.bookmarks.iter_mut().filter(|b| !b.is_local) {
+            b.is_merged = true;
+        }
+        assert_eq!(publish(&snap, vec![]).unwrap().base_branch, "main");
     }
 
     #[test]

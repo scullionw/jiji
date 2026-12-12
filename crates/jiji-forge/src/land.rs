@@ -1543,8 +1543,8 @@ pub fn plan_land(
     let chosen = crate::takeover::for_plans(prs, snapshot, Some(&repo.remote));
     let prs: &RepoPrState = &chosen;
     let head = crate::SubmitHead::Bookmark { name: head_bookmark.to_owned() };
-    let (mut raw_segments, mut warnings) = match stack_segments(snapshot, prs, &head) {
-        Ok(found) => (found.named, found.warnings),
+    let (mut raw_segments, mut warnings, below) = match stack_segments(snapshot, prs, &head) {
+        Ok(found) => (found.named, found.warnings, found.parent),
         Err(message) => {
             // Nothing mutable under the head. It may be a landed
             // bookmark left on trunk's history.
@@ -1554,11 +1554,6 @@ pub fn plan_land(
     };
     // A landed bookmark can also be what the stack sits on, with the
     // stack's bottom pull request still pointing at its branch.
-    let below = raw_segments
-        .first()
-        .and_then(|raw| raw.nodes.first())
-        .and_then(|bottom| bottom.parents.first())
-        .and_then(|id| snapshot.nodes.iter().find(|n| n.id == *id));
     let still_based_on = raw_segments
         .first()
         .and_then(|raw| prs.by_branch.get(raw.bookmark))
@@ -1570,6 +1565,9 @@ pub fn plan_land(
     }
     let trunk = snapshot.trunk_bookmark.clone();
     let mut blockers: Vec<LandBlocker> = Vec::new();
+    if let Some(reason) = crate::stacks::pending_base(snapshot, below, &repo.remote) {
+        blockers.push(LandBlocker::needs_user(reason));
+    }
     if prs.report.truncated {
         warnings.push(
             "The list of open pull requests is incomplete. A stack PR may appear to be missing."
@@ -5126,6 +5124,34 @@ mod tests {
             "{:?}",
             plan.warnings
         );
+    }
+
+    #[test]
+    fn a_stack_on_their_branch_cannot_land_or_ship_even_with_bypass() {
+        let mut snap = land_snapshot();
+        crate::test_support::on_their_branch(&mut snap);
+        let prs = pr_state(vec![open_pr(1, "auth", "kim/doc")], false);
+        let mut forge = StubLandForge::default();
+        forge.states.insert(1, ready_state());
+        let plan = plan_land(
+            &snap,
+            &prs,
+            &forge_repo(),
+            "auth",
+            &forge,
+            &at_plan(),
+            &LandOptions {
+                bypass: true,
+                ..opts()
+            },
+        )
+        .unwrap();
+        assert!(plan
+            .blockers
+            .iter()
+            .any(|b| !b.wait && b.message.contains("kim/doc@origin")));
+        let ship = crate::plan_ship(&snap, None, "origin", "a2").unwrap();
+        assert!(ship.blockers.iter().any(|b| b.contains("kim/doc@origin")));
     }
 
     /// A fetch that brings someone else's branch makes every change of

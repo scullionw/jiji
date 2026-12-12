@@ -342,7 +342,9 @@ pub fn plan_ship(
     // plan's counts and per-change checks cover the first-parent chain,
     // like submit and land.
     let (chain, base) = crate::stacks::chain(&node_by_id, head);
-    if base.is_none() {
+    if let Some(reason) = crate::stacks::pending_base(snapshot, base, remote) {
+        blockers.push(reason);
+    } else if base.is_none() {
         blockers.push(
             "the stack's base is outside this snapshot's view — refresh and try again".into(),
         );

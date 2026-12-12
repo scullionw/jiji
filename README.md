@@ -48,6 +48,8 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
   and reviews, land one round, or let auto-land merge the whole stack. Every
   landing is checked against trunk before anything local is rewritten, and a
   stack can be linked as one of GitHub's own stacked pull requests.
+  Build on a teammate's untracked branch to target it with your bottom PR.
+  Publish leaves their branch alone. Land and Ship wait for it to land.
 - **Use the terminal too.** The `jiji` CLI runs the same stack engine:
   `jiji status`, `jiji publish`, `jiji land`, `jiji watch`. See
   [the CLI guide](docs/cli.md).

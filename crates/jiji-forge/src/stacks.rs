@@ -222,9 +222,26 @@ pub(crate) struct RawSegment<'a> {
 
 #[derive(Default)]
 pub(crate) struct Segments<'a> {
+    pub parent: Option<&'a GraphNode>,
     pub named: Vec<RawSegment<'a>>,
     pub tail: Vec<&'a GraphNode>,
     pub warnings: Vec<String>,
+}
+
+impl Segments<'_> {
+    pub fn foreign_base<'a>(
+        &self,
+        snapshot: &'a RepoSnapshot,
+        remote: &str,
+        prs: &HashMap<String, PrSummary>,
+    ) -> Result<Option<&'a str>, String> {
+        let current = self
+            .named
+            .first()
+            .and_then(|s| prs.get(s.bookmark))
+            .map(|pr| pr.base_branch.as_str());
+        foreign_base(snapshot, self.parent, remote, current)
+    }
 }
 
 /// Index once for every lane. Publish, Submit and Land agree on the
@@ -261,8 +278,12 @@ impl<'a, 'p> Index<'a, 'p> {
     }
 
     fn segments(&self, top: &'a GraphNode, head: Option<&str>) -> Segments<'a> {
-        let mut out = Segments::default();
-        for node in chain(&self.nodes, top).0 {
+        let (changes, parent) = chain(&self.nodes, top);
+        let mut out = Segments {
+            parent,
+            ..Default::default()
+        };
+        for node in changes {
             out.tail.push(node);
             let names = self.names(node, head);
             let Some(&bookmark) = names.first() else {
@@ -325,6 +346,63 @@ pub(crate) fn stack_segments<'a>(
     Ok(parts)
 }
 
+/// A remote-only branch immediately under the local run is a PR base,
+/// never a segment. A leftover name on landed history is just cleanup.
+/// When several names share a tip, only an existing PR can choose one.
+fn foreign_base<'a>(
+    snapshot: &'a RepoSnapshot,
+    parent: Option<&GraphNode>,
+    remote: &str,
+    current: Option<&str>,
+) -> Result<Option<&'a str>, String> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    if parent.remote_bookmarks.is_empty() || snapshot.trunk_target.as_ref() == Some(&parent.id) {
+        return Ok(None);
+    }
+    let mut names = Vec::new();
+    for b in &snapshot.bookmarks {
+        if b.is_local || b.tracked || b.is_trunk || b.is_merged || b.target != parent.id {
+            continue;
+        }
+        if b.remote.as_deref() == Some(remote) && b.name != snapshot.trunk_bookmark {
+            names.push(b.name.as_str());
+        }
+    }
+    let name = match names.as_slice() {
+        [] => return Ok(None),
+        [name] => *name,
+        _ => names.iter().copied().find(|&n| Some(n) == current).ok_or_else(|| format!(
+            "Several branches on {remote} point at the same base ({}). Rebase onto a unique branch tip first.",
+            names.join(", ")
+        ))?,
+    };
+    if snapshot
+        .bookmarks
+        .iter()
+        .any(|b| b.name == name && b.is_local)
+    {
+        return Err(format!("The base {name}@{remote} has a separate local bookmark of the same name. Rename it first."));
+    }
+    Ok(Some(name))
+}
+
+pub(crate) fn pending_base(
+    snapshot: &RepoSnapshot,
+    parent: Option<&GraphNode>,
+    remote: &str,
+) -> Option<String> {
+    match foreign_base(snapshot, parent, remote, None) {
+        Ok(Some(name)) => Some(format!(
+            "This stack depends on {name}@{remote}. Wait for that branch to land, then fetch and rebase onto {}.",
+            snapshot.trunk_bookmark
+        )),
+        Ok(None) => None,
+        Err(message) => Some(message),
+    }
+}
+
 /// Discover local and remote-only stacks. `RepoPrState::new` filters fork
 /// PRs out of `by_branch`, so a fork's same-named branch cannot be adopted.
 pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Vec<PublishStack> {
@@ -337,6 +415,8 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
     let prs: Option<&RepoPrState> = chosen.as_deref();
     let empty = HashMap::new();
     let by_branch = prs.map(|p| &p.by_branch).unwrap_or(&empty);
+    let remote =
+        crate::ship_target(&snapshot.git_remotes).map_or("origin", |(r, _)| r.name.as_str());
     let index = Index::new(snapshot, by_branch);
     let nodes = &index.nodes;
     let mut result = Vec::new();
@@ -379,7 +459,11 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
             continue;
         }
         let mut segments = Vec::new();
-        let mut base = snapshot.trunk_bookmark.clone();
+        let mut base = parts
+            .foreign_base(snapshot, remote, by_branch)
+            .unwrap_or(Some("Ambiguous base"))
+            .unwrap_or(&snapshot.trunk_bookmark)
+            .to_owned();
         let runs = parts
             .named
             .into_iter()
@@ -432,7 +516,7 @@ pub fn discover_stacks(snapshot: &RepoSnapshot, prs: Option<&RepoPrState>) -> Ve
                     .pr
                     .as_ref()
                     .map(|p| p.base_branch.clone())
-                    .unwrap_or_else(|| snapshot.trunk_bookmark.clone()),
+                    .unwrap_or_else(|| segments[0].base.clone()),
                 change_count: segments.iter().map(|s| s.changes.len() as u32).sum(),
                 segments,
                 pr_count: 0,

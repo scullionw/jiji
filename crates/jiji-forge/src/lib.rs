@@ -25,6 +25,9 @@
 //! - [`readiness`]: marking a stack's PRs ready for review or back to drafts
 //! - [`prefs`]: the preferences the app and the command share
 
+#[cfg(test)]
+mod test_support;
+
 pub mod auth;
 pub mod autoland;
 pub mod ci;
