@@ -833,7 +833,7 @@ impl JjBackend {
         path: &Path,
         request: &TakeOverRequest<'_>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
         let request = TakeOverRequest {
             bookmark: request.bookmark.trim(),
             remote: request.remote.trim(),
@@ -1160,7 +1160,7 @@ impl JjBackend {
         remote: &str,
         number: u64,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
         let (name, remote) = (name.trim(), remote.trim());
         let record = LockedRecord::open(&workspace)?;
         let branches = record.read()?;

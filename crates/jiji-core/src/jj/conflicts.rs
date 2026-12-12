@@ -325,7 +325,7 @@ impl JjBackend {
         suffix: &str,
         select: impl FnOnce(&Conflict, &Store) -> Result<FileIds, BackendError>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path)?;
+        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
         let conflict = Conflict::read(repo.store(), &commit.tree(), change_id, file_path)?;

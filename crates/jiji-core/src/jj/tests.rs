@@ -2433,7 +2433,7 @@ fn abandon_changes_sweeps_a_chain_as_one_operation() {
             Some(&before.operations[0].id),
         )
         .unwrap_err();
-    assert!(stale.to_string().contains("check the selection again"));
+    assert!(matches!(stale, BackendError::StalePreview));
     assert_eq!(
         backend.open(dir.path()).unwrap().operations,
         unchanged.operations
@@ -4464,15 +4464,14 @@ fn rebase_preview_sees_hidden_descendants_without_touching_the_workspace() {
         "theirs\n"
     );
     std::fs::write(root.join("saved"), "after the preview").unwrap();
-    assert!(backend
-        .rebase_at_operation(
+    assert!(matches!(
+        backend.rebase_at_operation(
             root,
             &RebaseRequest::single(&theirs, std::slice::from_ref(&ours), true),
             Some(op)
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("check the rebase again"));
+        ),
+        Err(BackendError::StalePreview)
+    ));
     assert_eq!(
         std::fs::read_to_string(root.join("saved")).unwrap(),
         "after the preview"
@@ -6321,7 +6320,7 @@ fn colocated_recovery_keeps_a_committed_link_if_checkout_fails() {
     let added = backend.open(&root).unwrap().operations[0].id.clone();
     backend.forget_workspace(&root, "agent").unwrap();
     std::fs::write(root.join("file.txt"), "a different tree\n").unwrap();
-    let (_guard, mut workspace, repo) = backend.begin_mutation(&root).unwrap();
+    let (_guard, mut workspace, repo) = backend.begin_mutation(&root, None).unwrap();
     let target = resolve_operation(&repo, &added)
         .unwrap()
         .view()

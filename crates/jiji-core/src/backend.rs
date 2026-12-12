@@ -48,6 +48,8 @@ pub enum BackendError {
     },
     #[error("The working copy is stale: {0}")]
     StaleWorkspace(String),
+    #[error("The repository changed. Refresh and review your selection again.")]
+    StalePreview,
     #[error("Could not apply the change: {0}")]
     MutationFailed(String),
 }
@@ -70,6 +72,7 @@ impl BackendError {
             BackendError::OperationMissing(_) => "operation_missing",
             BackendError::OtherWorkspace { .. } => "other_workspace",
             BackendError::StaleWorkspace(_) => "stale_workspace",
+            BackendError::StalePreview => "plan_stale",
             BackendError::MutationFailed(_) => "mutation_failed",
         }
     }
@@ -1235,9 +1238,7 @@ impl MockBackend {
 
         let snapshot = self.overlaid_snapshot(path)?;
         if operation_id.is_some_and(|op| snapshot.operations.first().is_none_or(|o| o.id != op)) {
-            return Err(BackendError::MutationFailed(
-                "The repository changed. Refresh and try again.".into(),
-            ));
+            return Err(BackendError::StalePreview);
         }
         // The UI pins file actions to commits. The fixture history replays
         // them by node ID after validating the version currently shown.
