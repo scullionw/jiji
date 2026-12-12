@@ -6609,6 +6609,22 @@ fn snapshots_distinguish_push_destinations_from_fetch_urls() {
     assert_eq!(remote().push_url.as_deref(), Some("git@github.com:o/r.git"));
     add("remote.origin.pushurl", "git@github.com:them/r.git");
     assert_eq!(remote().push_url, None);
+    add(
+        "url.git@github.com:team/.insteadOf",
+        "https://github.com/o/",
+    );
+    assert_eq!(remote().url, git(root, &["remote", "get-url", "origin"]));
+    add("remote.origin.url", "git@github.com:another/r.git");
+    assert_eq!(remote().url, "git@github.com:team/r.git");
+    add(
+        "remote.secure.url",
+        "https://example:secret@github.com/me/repo",
+    );
+    let secure = backend.open(root).unwrap().git_remotes.remove(1);
+    assert_eq!(
+        secure,
+        GitRemote::new("secure", "https://github.com/me/repo")
+    );
 }
 
 #[test]

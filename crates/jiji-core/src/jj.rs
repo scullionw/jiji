@@ -3739,27 +3739,42 @@ struct TrunkRef {
 /// the colocated repo is excluded, like everywhere else it is hidden.
 /// Repos without a git backend have none.
 fn git_remotes(store: &Arc<Store>) -> Vec<GitRemote> {
+    use gix::remote::Direction::{Fetch, Push};
+    use gix::url::Scheme;
+
+    // Use Git's effective addresses in both directions. HTTP userinfo can
+    // contain a token in either field and never belongs in a snapshot.
+    let address = |url: &gix::Url| {
+        if matches!(url.scheme, Scheme::Http | Scheme::Https) && url.user().is_some() {
+            let mut url = url.clone();
+            url.set_password(None);
+            url.set_user(None);
+            url.to_string()
+        } else {
+            url.to_string()
+        }
+    };
     let Ok(git_backend) = git::get_git_backend(store) else {
         return Vec::new();
     };
     let git_repo = git_backend.git_repo();
-    let config = git_repo.config_snapshot();
     git_repo
         .remote_names()
         .iter()
         .map(|name| name.to_string())
         .filter(|name| name != REMOTE_NAME_FOR_LOCAL_GIT_REPO.as_str())
         .filter_map(|name| {
-            let url = config.string(format!("remote.{name}.url").as_str())?;
-            let push_url = git_repo.find_remote(name.as_str()).ok().and_then(|remote| {
-                let mut urls = remote.urls(gix::remote::Direction::Push);
-                let first = urls.next()?;
-                urls.next().is_none().then(|| first.to_string())
-            });
+            let remote = git_repo.find_remote(name.as_str()).ok()?;
+            let url = address(remote.url(Fetch)?);
+            let mut pushes = remote.urls(Push);
+            let push_url = pushes
+                .next()
+                .filter(|_| pushes.next().is_none())
+                .map(address);
             Some(GitRemote {
                 name,
                 push_url,
-                url: url.to_string(),
+                url,
             })
         })
         .collect()
