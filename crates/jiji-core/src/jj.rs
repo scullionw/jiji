@@ -286,6 +286,7 @@ impl JjBackend {
         path: &Path,
         change_ids: &[String],
         leaves_only: bool,
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         // Curated deviation: the CLI prints "No revisions to abandon." and
         // exits cleanly; an empty list from a confirmed plan is a stale
@@ -297,6 +298,7 @@ impl JjBackend {
         }
         let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
+        check_operation(&repo, operation_id, "selection")?;
         let mut commits: Vec<Commit> = Vec::new();
         let mut display_ids: Vec<String> = Vec::new();
         for change_id in change_ids {
@@ -1036,54 +1038,13 @@ impl RepoBackend for JjBackend {
         })
     }
 
-    fn abandon_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        let repo = sync_workspace(&mut workspace, repo)?;
-        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        check_mutable(&workspace, repo.as_ref(), &commit, change_id)?;
-        let parent = repo
-            .store()
-            .get_commit(&commit.parent_ids()[0])
-            .map_err(snapshot_err)?;
-        let parent_id = display_id(repo.as_ref(), &parent);
-
-        let mut tx = repo.start_transaction();
-        tx.repo_mut().record_abandoned_commit(&commit);
-        // Like the CLI, bookmarks pointing at the abandoned change are
-        // deleted rather than silently retargeted at its parent. An
-        // abandoned working copy is replaced by a new empty change on the
-        // parent (handled inside the rebase).
-        let options = RebaseOptions {
-            rewrite_refs: RewriteRefsOptions {
-                delete_abandoned_bookmarks: true,
-            },
-            ..Default::default()
-        };
-        pollster::block_on(tx.repo_mut().rebase_descendants_with_options(&RevsetExpression::none(), &options, |_, _| {}))
-            .map_err(mutation_err)?;
-        let new_repo = finish_mutation(
-            &mut workspace,
-            &repo,
-            tx,
-            format!("abandon commit {}", commit.id().hex()),
-        )?;
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Abandoned {change_id}"),
-            target_change: Some(parent_id),
-        })
-    }
-
-    fn abandon_changes(
+    fn abandon_at_operation(
         &self,
         path: &Path,
         change_ids: &[String],
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
-        self.abandon_set(path, change_ids, false)
+        self.abandon_set(path, change_ids, false, operation_id)
     }
 
     fn abandon_landed(
@@ -1091,7 +1052,7 @@ impl RepoBackend for JjBackend {
         path: &Path,
         commits: &[String],
     ) -> Result<MutationOutcome, BackendError> {
-        self.abandon_set(path, commits, true)
+        self.abandon_set(path, commits, true, None)
     }
 
     fn squash_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
@@ -9996,6 +9957,18 @@ mod tests {
         let side_id = node_by_description(&unchanged, "wip: side experiment")
             .id
             .clone();
+        let stale = backend
+            .abandon_at_operation(
+                dir.path(),
+                std::slice::from_ref(&side_id),
+                Some(&before.operations[0].id),
+            )
+            .unwrap_err();
+        assert!(stale.to_string().contains("check the selection again"));
+        assert_eq!(
+            backend.open(dir.path()).unwrap().operations,
+            unchanged.operations
+        );
         let outcome = backend
             .abandon_changes(dir.path(), &[side_id.clone(), side_id.clone()])
             .unwrap();

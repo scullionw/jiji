@@ -697,9 +697,12 @@ impl WorkbenchView {
             Confirm::Squash => self.mutate_node(window, cx, |backend, path, id| {
                 backend.squash_change(path, id)
             }),
-            Confirm::Abandon => self.mutate_node(window, cx, |backend, path, id| {
-                backend.abandon_change(path, id)
-            }),
+            Confirm::Abandon => {
+                let op = self.op_id();
+                self.mutate_node(window, cx, move |backend, path, id| {
+                    backend.abandon_at_operation(path, &[id.to_owned()], Some(&op))
+                });
+            }
         }
     }
 
@@ -993,9 +996,10 @@ impl WorkbenchView {
             return;
         };
         let (kept_id, kept_change) = (node.id.clone(), node.change_id.clone());
+        let op = self.op_id();
         let task = self.app.update(cx, |model, cx| {
             model.mutate(cx, move |backend, path| {
-                backend.abandon_change(path, &sibling)
+                backend.abandon_at_operation(path, &[sibling], Some(&op))
             })
         });
         self.header.acting = true;

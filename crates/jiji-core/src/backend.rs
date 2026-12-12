@@ -274,8 +274,13 @@ pub trait RepoBackend: Send + Sync {
     /// Abandon a mutable change (`jj abandon`): descendants rebase onto its
     /// parents, bookmarks pointing at it are deleted, and an abandoned
     /// working copy is replaced by a new empty change on its parent.
-    fn abandon_change(&self, path: &Path, change_id: &str)
-        -> Result<MutationOutcome, BackendError>;
+    fn abandon_change(
+        &self,
+        path: &Path,
+        change_id: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.abandon_changes(path, &[change_id.to_owned()])
+    }
 
     /// Abandon several changes as one operation (`jj abandon <rev> <rev>…`),
     /// pinned against jj 0.41: descendants outside the set rebase onto the
@@ -296,6 +301,16 @@ pub trait RepoBackend: Send + Sync {
         &self,
         path: &Path,
         change_ids: &[String],
+    ) -> Result<MutationOutcome, BackendError> {
+        self.abandon_at_operation(path, change_ids, None)
+    }
+
+    /// The selection and the bookmarks shown for deletion belong to this operation.
+    fn abandon_at_operation(
+        &self,
+        path: &Path,
+        change_ids: &[String],
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Abandon exactly these commits, as [`RepoBackend::abandon_changes`]
@@ -1348,23 +1363,11 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn abandon_change(
-        &self,
-        path: &Path,
-        change_id: &str,
-    ) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
-            path,
-            crate::mock::MockMutation::Abandon {
-                id: change_id.to_owned(),
-            },
-        )
-    }
-
-    fn abandon_changes(
+    fn abandon_at_operation(
         &self,
         path: &Path,
         change_ids: &[String],
+        operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         if change_ids.is_empty() {
             return Err(BackendError::MutationFailed(
@@ -1384,7 +1387,11 @@ impl RepoBackend for MockBackend {
                     .map_or_else(|| id.clone(), |node| node.id.clone())
             })
             .collect();
-        self.mutate(path, crate::mock::MockMutation::AbandonMany { ids })
+        self.mutate_at(
+            path,
+            operation_id,
+            crate::mock::MockMutation::Abandon { ids },
+        )
     }
 
     fn abandon_landed(

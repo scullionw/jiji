@@ -89,8 +89,7 @@ pub enum MockMutation {
         move_bookmarks: Vec<String>,
     },
     Edit { id: String },
-    Abandon { id: String },
-    AbandonMany { ids: Vec<String> },
+    Abandon { ids: Vec<String> },
     Squash { id: String },
     Split { id: String, selection: Vec<SplitSelection>, description: String },
     SquashInto { id: String, selection: Vec<SplitSelection>, destination: String },
@@ -341,13 +340,7 @@ pub fn mutation_outcome(
             require_mutable(node)?;
             Ok(recorded(format!("Editing {id}"), id))
         }
-        MockMutation::Abandon { id } => {
-            let node = find(id)?;
-            require_mutable(node)?;
-            let parent = node.parents.first().cloned().unwrap_or_default();
-            Ok(recorded(format!("Abandoned {id}"), &parent))
-        }
-        MockMutation::AbandonMany { ids } => {
+        MockMutation::Abandon { ids } => {
             let mut parent = String::new();
             for id in ids {
                 let node = find(id)?;
@@ -1196,40 +1189,7 @@ pub fn apply_mutation(
                 vec![wc_moved_effect()],
             );
         }
-        MockMutation::Abandon { id } => {
-            let Some(removed) = remove_node(snapshot, id) else {
-                return;
-            };
-            reparent_children(snapshot, id, &removed.parents);
-            // Like the real backend: bookmarks on the abandoned change are
-            // deleted, and an abandoned working copy respawns on the parent.
-            let mut effects: Vec<OpEffect> = Vec::new();
-            snapshot.bookmarks.retain(|b| {
-                if b.target == *id {
-                    effects.push(OpEffect {
-                        kind: OpEffectKind::Bookmark,
-                        label: format!("{} deleted", b.name),
-                    });
-                    false
-                } else {
-                    true
-                }
-            });
-            prune_workstreams(snapshot, id);
-            if snapshot.working_copy == *id {
-                if let Some(parent) = removed.parents.first() {
-                    spawn_working_copy(snapshot, &parent.clone(), index);
-                }
-                effects.push(wc_moved_effect());
-            }
-            push_op(
-                snapshot,
-                index,
-                format!("abandon commit {}", removed.commit_id),
-                effects,
-            );
-        }
-        MockMutation::AbandonMany { ids } => {
+        MockMutation::Abandon { ids } => {
             // One op sweeping the set, like the real backend: each removal
             // reparents children onto the removed node's parents, so chains
             // inside the set collapse transitively.
@@ -2177,8 +2137,7 @@ fn inactive_op_description(snapshot: &RepoSnapshot, mutation: &MockMutation) -> 
         MockMutation::New { .. } => "new empty commit".into(),
         MockMutation::NewMerge { .. } => "new merge commit".into(),
         MockMutation::Edit { id } => format!("edit commit {}", commit_of(id)),
-        MockMutation::Abandon { id } => format!("abandon commit {}", commit_of(id)),
-        MockMutation::AbandonMany { ids } => match &ids[..] {
+        MockMutation::Abandon { ids } => match &ids[..] {
             [id] => format!("abandon commit {}", commit_of(id)),
             ids => format!(
                 "abandon commit {} and {} more",
