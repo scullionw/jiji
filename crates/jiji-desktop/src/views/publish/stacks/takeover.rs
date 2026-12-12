@@ -42,14 +42,7 @@ impl PublishView {
         let Some(repo) = self.repo_path(cx) else {
             return;
         };
-        self.takeover_seq += 1;
-        let seq = self.takeover_seq;
         self.takeover_for = Some(number);
-        self.takeover = None;
-        self.takeover_outcome = None;
-        self.takeover_error = None;
-        self.takeover_loading = true;
-        cx.notify();
         let pr = giving_back.then(|| self.taken_over_pr(number)).flatten();
         let planned = self.app.read(cx).bg(cx, move |host| {
             if giving_back {
@@ -58,34 +51,20 @@ impl PublishView {
                 host.take_over_plan(&repo, number)
             }
         });
-        cx.spawn(async move |this, cx| {
-            let result = planned.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.takeover_seq != seq {
-                    return;
-                }
-                this.takeover_loading = false;
-                match result {
-                    Ok(plan) => this.takeover = Some(plan),
-                    Err(error) => this.takeover_error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.load_card(|view| &mut view.takeover, planned, cx);
     }
 
     /// Run the plan on the card. A take-over puts their pull request in a
     /// stack under its own branch's name, and that stack is shown next.
     pub(in crate::views::publish) fn confirm_take_over(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(repo)) = (self.takeover.clone(), self.repo_path(cx)) else {
+        let (Some(plan), Some(repo)) = (self.takeover.plan.clone(), self.repo_path(cx)) else {
             return;
         };
         if self.executing() || !plan.blockers.is_empty() {
             return;
         }
         self.taking_over = true;
-        self.takeover_error = None;
+        self.takeover.error = None;
         cx.notify();
         let confirmed = plan.clone();
         let ran = self
@@ -101,11 +80,11 @@ impl PublishView {
                         if !outcome.failed && !plan.giving_back {
                             this.follow = Some(plan.branch.clone());
                         }
-                        this.takeover_outcome = Some(outcome);
+                        this.takeover.outcome = Some(outcome);
                         // The stacks are read again for what GitHub has.
                         this.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
                     }
-                    Err(error) => this.takeover_error = Some(error.message),
+                    Err(error) => this.takeover.error = Some(error.message),
                 }
                 cx.notify();
             });
@@ -118,12 +97,8 @@ impl PublishView {
         if self.taking_over {
             return;
         }
-        self.takeover_seq += 1;
         self.takeover_for = None;
-        self.takeover = None;
-        self.takeover_outcome = None;
-        self.takeover_error = None;
-        self.takeover_loading = false;
+        self.takeover.clear();
         cx.notify();
     }
 }

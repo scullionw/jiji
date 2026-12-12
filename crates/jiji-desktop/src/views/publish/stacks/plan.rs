@@ -288,12 +288,13 @@ impl PublishView {
             }
             return sections;
         }
-        if self.land_loading {
+        if self.land.loading {
             return sections;
         }
-        if let Some(outcome) = &self.land_outcome {
+        if let Some(outcome) = &self.land.outcome {
             let remote = self
                 .land
+                .plan
                 .as_ref()
                 .map_or_else(|| self.job_remote(cx), |plan| plan.remote.clone());
             sections.ran = Some((
@@ -312,7 +313,7 @@ impl PublishView {
             ));
             return sections;
         }
-        let Some(plan) = self.land.clone() else {
+        let Some(plan) = self.land.plan.clone() else {
             return sections;
         };
         if !plan.actions.is_empty() {
@@ -342,11 +343,12 @@ impl PublishView {
     fn publish_sections(&self, stack: &PublishStack, cx: &mut Context<Self>) -> Sections {
         let t = theme(cx);
         let mut sections = Sections::default();
-        if self.plan_loading {
+        if self.submit.loading {
             return sections;
         }
-        if let Some(outcome) = &self.outcome {
+        if let Some(outcome) = &self.submit.outcome {
             let remote = self
+                .submit
                 .plan
                 .as_ref()
                 .map_or_else(|| self.job_remote(cx), |plan| plan.remote.clone());
@@ -358,7 +360,7 @@ impl PublishView {
                     .map(|step| {
                         (
                             step.status,
-                            match &self.plan {
+                            match &self.submit.plan {
                                 Some(plan) => submit_step_text(plan, &step.action),
                                 None => submit_action_text(&step.action, &remote),
                             },
@@ -369,7 +371,7 @@ impl PublishView {
             ));
             return sections;
         }
-        let Some(plan) = self.plan.clone() else {
+        let Some(plan) = self.submit.plan.clone() else {
             return sections;
         };
         if !plan.actions.is_empty() {
@@ -501,7 +503,7 @@ impl PublishView {
 
     fn ship_sections(&self, cx: &mut Context<Self>) -> Sections {
         let mut sections = Sections::default();
-        if let Some(outcome) = &self.ship_outcome {
+        if let Some(outcome) = &self.ship.outcome {
             sections.ran = Some((
                 "This ship",
                 outcome
@@ -518,7 +520,7 @@ impl PublishView {
             ));
             return sections;
         }
-        let Some(plan) = &self.ship else {
+        let Some(plan) = &self.ship.plan else {
             return sections;
         };
         if !plan.actions.is_empty() {
@@ -537,10 +539,10 @@ impl PublishView {
 
     fn take_over_sections(&self, cx: &mut Context<Self>) -> Sections {
         let mut sections = Sections::default();
-        let Some(plan) = &self.takeover else {
+        let Some(plan) = &self.takeover.plan else {
             return sections;
         };
-        if let Some(outcome) = &self.takeover_outcome {
+        if let Some(outcome) = &self.takeover.outcome {
             sections.ran = Some((
                 "What ran",
                 outcome
@@ -579,8 +581,8 @@ impl PublishView {
 
     pub(in crate::views::publish) fn finished(&self) -> Option<(&'static str, bool)> {
         match self.mode {
-            Mode::Land => Some(("Landing", self.land_outcome.as_ref()?.failed)),
-            Mode::Ship => Some(("Ship", self.ship_outcome.as_ref()?.failed)),
+            Mode::Land => Some(("Landing", self.land.outcome.as_ref()?.failed)),
+            Mode::Ship => Some(("Ship", self.ship.outcome.as_ref()?.failed)),
             Mode::Publish => None,
         }
     }
@@ -604,8 +606,8 @@ impl PublishView {
         );
         let done = Box::new(
             |this: &mut Self, _: &mut gpui::Window, cx: &mut Context<Self>| {
-                this.ship_outcome = None;
-                this.land_outcome = None;
+                this.ship.outcome = None;
+                this.land.outcome = None;
                 this.selected = None;
                 this.settle_selection(cx);
                 cx.notify();

@@ -50,6 +50,38 @@ enum Mode {
     Ship,
 }
 
+/// Keep the preview next to the outcome so each step can show what ran.
+struct Card<P, O> {
+    plan: Option<P>,
+    outcome: Option<O>,
+    error: Option<String>,
+    loading: bool,
+    seq: u64,
+}
+
+impl<P, O> Card<P, O> {
+    fn new() -> Self {
+        Self {
+            plan: None,
+            outcome: None,
+            error: None,
+            loading: false,
+            seq: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Self {
+            seq: self.seq + 1,
+            ..Self::new()
+        };
+    }
+
+    fn idle(&self) -> bool {
+        !self.loading && self.plan.is_none() && self.outcome.is_none() && self.error.is_none()
+    }
+}
+
 pub struct PublishView {
     app: Entity<AppModel>,
     focus: FocusHandle,
@@ -82,21 +114,13 @@ pub struct PublishView {
     open: HashSet<String>,
 
     plan_head: Option<SubmitHead>,
-    plan: Option<Preview<SubmitPlan>>,
-    plan_loading: bool,
-    plan_error: Option<String>,
+    submit: Card<Preview<SubmitPlan>, SubmitOutcome>,
     publishing: bool,
     changing_readiness: bool,
-    outcome: Option<SubmitOutcome>,
-    plan_seq: u64,
 
     land_for: Option<String>,
-    land: Option<Preview<LandPlan>>,
-    land_loading: bool,
-    land_error: Option<String>,
+    land: Card<Preview<LandPlan>, LandOutcome>,
     landing: bool,
-    land_outcome: Option<LandOutcome>,
-    land_seq: u64,
     /// The run's user-steerable rules. Changing either re-plans: the
     /// options shape the plan itself.
     land_method: Option<MergeMethod>,
@@ -105,12 +129,8 @@ pub struct PublishView {
     /// re-plans too.
     submit_options: SubmitOptions,
 
-    ship: Option<Preview<jiji_forge::ShipPlan>>,
-    ship_loading: bool,
-    ship_error: Option<String>,
+    ship: Card<Preview<jiji_forge::ShipPlan>, ShipOutcome>,
     shipping: bool,
-    ship_outcome: Option<ShipOutcome>,
-    ship_seq: u64,
 
     queueing: bool,
     queue_error: Option<String>,
@@ -121,12 +141,8 @@ pub struct PublishView {
     /// the plan for it once it is in. The plan is shown in the action
     /// column and runs only when confirmed there.
     takeover_for: Option<u64>,
-    takeover: Option<TakeOverPlan>,
-    takeover_loading: bool,
-    takeover_error: Option<String>,
+    takeover: Card<TakeOverPlan, TakeOverOutcome>,
     taking_over: bool,
-    takeover_outcome: Option<TakeOverOutcome>,
-    takeover_seq: u64,
     /// The stack to show once the stacks have been read again: the one a
     /// take-over just put their pull request in.
     follow: Option<String>,
@@ -272,40 +288,24 @@ impl PublishView {
             more: PopoverState::new(cx),
             open: HashSet::new(),
             plan_head: None,
-            plan: None,
-            plan_loading: false,
-            plan_error: None,
+            submit: Card::new(),
             publishing: false,
             changing_readiness: false,
-            outcome: None,
-            plan_seq: 0,
             land_for: None,
-            land: None,
-            land_loading: false,
-            land_error: None,
+            land: Card::new(),
             landing: false,
-            land_outcome: None,
-            land_seq: 0,
             land_method: None,
             land_bypass: false,
             submit_options: SubmitOptions::default(),
-            ship: None,
-            ship_loading: false,
-            ship_error: None,
+            ship: Card::new(),
             shipping: false,
-            ship_outcome: None,
-            ship_seq: 0,
             queueing: false,
             queue_error: None,
             resuming: false,
             resume_error: None,
             takeover_for: None,
-            takeover: None,
-            takeover_loading: false,
-            takeover_error: None,
+            takeover: Card::new(),
             taking_over: false,
-            takeover_outcome: None,
-            takeover_seq: 0,
             follow: None,
             review_for: None,
             review_name,
@@ -480,18 +480,9 @@ impl PublishView {
                 self.select_stack(&pick, cx);
             }
             Some(stack) => {
-                let idle = self.plan.is_none()
-                    && self.land.is_none()
-                    && self.ship.is_none()
-                    && !self.plan_loading
-                    && !self.land_loading
-                    && !self.ship_loading
-                    && self.plan_error.is_none()
-                    && self.land_error.is_none()
-                    && self.ship_error.is_none()
-                    && self.outcome.is_none()
-                    && self.land_outcome.is_none()
-                    && self.ship_outcome.is_none()
+                let idle = self.submit.idle()
+                    && self.land.idle()
+                    && self.ship.idle()
                     && self.takeover_for.is_none();
                 if connected && idle && stack.submit_head.is_some() {
                     self.plan_selected(stack.into_owned(), cx);
@@ -619,7 +610,7 @@ impl PublishView {
     /// re-deriving plans is its whole point, so the confirmed plan object
     /// is not sent.
     fn queue_autoland(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(head)) = (&self.land, self.land_for.clone()) else {
+        let (Some(plan), Some(head)) = (&self.land.plan, self.land_for.clone()) else {
             return;
         };
         if self.queueing || self.landing || !crate::logic::autoland::can_queue(plan) {
@@ -637,7 +628,7 @@ impl PublishView {
             let _ = this.update(cx, |this, cx| {
                 this.queueing = false;
                 match result {
-                    Ok(()) => this.land_outcome = None,
+                    Ok(()) => this.land.outcome = None,
                     Err(error) => this.queue_error = Some(error.message),
                 }
                 cx.notify();
@@ -1430,15 +1421,24 @@ mod tests {
         }
     }
 
+    impl<P, O> super::Card<P, O> {
+        #[track_caller]
+        fn expect_plan(&self) -> &P {
+            assert_eq!(self.error, None);
+            self.plan.as_ref().expect("missing preview")
+        }
+
+        #[track_caller]
+        fn expect_outcome(&self) -> &O {
+            assert_eq!(self.error, None);
+            self.outcome.as_ref().expect("missing outcome")
+        }
+    }
+
     impl Bench {
         fn land(&self, cx: &TestAppContext) -> jiji_forge::LandPlan {
-            self.publish.read_with(cx, |view, _| {
-                assert_eq!(view.land_error, None);
-                view.land
-                    .as_deref()
-                    .expect("a land plan is on the card")
-                    .clone()
-            })
+            self.publish
+                .read_with(cx, |view, _| (**view.land.expect_plan()).clone())
         }
 
         fn select(&self, key: &str, cx: &mut TestAppContext) {
@@ -1517,8 +1517,8 @@ mod tests {
         // pull request to open.
         bench.select("toznkvpq", cx);
         bench.publish.read_with(cx, |view, _| {
-            assert!(view.mode == Mode::Publish && view.land.is_none());
-            let plan = view.plan.as_ref().expect("a publish plan is on the card");
+            assert!(view.mode == Mode::Publish && view.land.plan.is_none());
+            let plan = view.submit.expect_plan();
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             assert!(plan
                 .actions
@@ -1532,7 +1532,7 @@ mod tests {
         });
         cx.run_until_parked();
         bench.publish.update(cx, |view, cx| {
-            assert!(view.plan.as_ref().unwrap().options.draft);
+            assert!(view.submit.expect_plan().options.draft);
             view.publish(cx);
         });
         cx.run_until_parked();
@@ -1560,7 +1560,7 @@ mod tests {
         });
         cx.run_until_parked();
         bench.publish.update(cx, |view, cx| {
-            let segments = &view.plan.as_ref().unwrap().segments;
+            let segments = &view.submit.expect_plan().segments;
             assert_eq!(segments.len(), 1);
             assert_eq!(segments[0].bookmark, "diff-model");
             view.target_through(None, cx);
@@ -1651,7 +1651,7 @@ mod tests {
         let bench = bench("publish-pages", &fixture, true, cx);
         let before = bench
             .publish
-            .read_with(cx, |view, _| (view.selected.clone(), view.land_seq));
+            .read_with(cx, |view, _| (view.selected.clone(), view.land.seq));
         bench.publish.update(cx, |view, cx| {
             view.page = Page::Review;
             cx.notify();
@@ -1664,8 +1664,8 @@ mod tests {
         cx.run_until_parked();
         // Back on the stacks: the same one chosen, its plan not asked again.
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!((view.selected.clone(), view.land_seq), before);
-            assert!(view.land.is_some());
+            assert_eq!((view.selected.clone(), view.land.seq), before);
+            assert!(view.land.plan.is_some());
         });
         let _ = std::fs::remove_dir_all(bench.dir);
     }
@@ -1701,7 +1701,7 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert!(view.mode == Mode::Publish);
-            let plan = view.plan.as_ref().expect("the publish plan is on screen");
+            let plan = view.submit.expect_plan();
             assert!(
                 plan.actions
                     .iter()
@@ -1709,7 +1709,7 @@ mod tests {
                 "{:?}",
                 plan.actions
             );
-            assert!(view.outcome.is_none(), "nothing was published yet");
+            assert!(view.submit.outcome.is_none(), "nothing was published yet");
         });
         assert!(fixture.take_asked().is_empty(), "GitHub was asked nothing");
         let _ = std::fs::remove_dir_all(bench.dir);
@@ -1785,15 +1785,15 @@ mod tests {
         // answers, another stack is chosen.
         bench.publish.update(cx, |view, cx| {
             view.load_land_plan("diff-virtualization".into(), cx);
-            assert!(view.land_loading);
+            assert!(view.land.loading);
             view.select_stack("toznkvpq", cx);
         });
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(view.selected.as_deref(), Some("toznkvpq"));
             assert!(view.mode == Mode::Publish);
-            assert!(view.land.is_none() && !view.land_loading);
-            assert!(view.plan.is_some());
+            assert!(view.land.plan.is_none() && !view.land.loading);
+            assert!(view.submit.plan.is_some());
         });
         let _ = std::fs::remove_dir_all(bench.dir);
     }
@@ -1902,9 +1902,9 @@ mod tests {
             assert_eq!(prs.by_branch[branch].number, 41);
         });
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.plan_error, None);
+            assert_eq!(view.submit.error, None);
             assert_eq!(view.selected.as_deref(), Some(branch));
-            let outcome = view.outcome.as_ref().expect("the publish's steps stay");
+            let outcome = view.submit.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
         let _ = std::fs::remove_dir_all(bench.dir);
@@ -1917,8 +1917,7 @@ mod tests {
         bench.publish.update(cx, |view, cx| view.land_stack(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.land_error, None);
-            let outcome = view.land_outcome.as_ref().expect("the land ran");
+            let outcome = view.land.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
         // #41 merged, and #42, rebased onto trunk here, targets it now.
@@ -2015,7 +2014,7 @@ mod tests {
         // repository.
         bench
             .publish
-            .read_with(cx, |view, _| assert_eq!(view.land_error, None));
+            .read_with(cx, |view, _| assert_eq!(view.land.error, None));
         // One request through the stacked endpoint; the plain one, which
         // GitHub refuses for a stack, was never asked.
         assert_eq!(
@@ -2040,9 +2039,8 @@ mod tests {
             name: "diff-virtualization".into(),
         };
         let link_steps = |view: &PublishView| -> Vec<SubmitAction> {
-            view.plan
-                .as_ref()
-                .expect("a publish plan is on the card")
+            view.submit
+                .expect_plan()
                 .actions
                 .iter()
                 .filter(|action| {
@@ -2082,8 +2080,7 @@ mod tests {
         bench.publish.update(cx, |view, cx| view.publish(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.plan_error, None);
-            let outcome = view.outcome.as_ref().expect("the publish ran");
+            let outcome = view.submit.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
         assert!(fixture
@@ -2116,9 +2113,8 @@ mod tests {
             name: "diff-virtualization".into(),
         };
         let links = |view: &PublishView| -> usize {
-            view.plan
-                .as_ref()
-                .expect("a publish plan is on the card")
+            view.submit
+                .expect_plan()
                 .actions
                 .iter()
                 .filter(|action| matches!(action, SubmitAction::LinkStack { .. }))
@@ -2135,7 +2131,7 @@ mod tests {
         replan(cx);
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(links(view), 0);
-            assert_eq!(view.plan.as_ref().unwrap().options.stack, StackLink::Follow);
+            assert_eq!(view.submit.expect_plan().options.stack, StackLink::Follow);
         });
         let data = bench.dir.join("data");
         assert!(!jiji_forge::prefs::link_new_stacks(&data));
@@ -2152,7 +2148,7 @@ mod tests {
         replan(cx);
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(
-                view.plan.as_ref().unwrap().options.stack,
+                view.submit.expect_plan().options.stack,
                 StackLink::LinkNew
             );
             assert_eq!(links(view), 1);
@@ -2178,8 +2174,7 @@ mod tests {
         bench.publish.update(cx, |view, cx| view.publish(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.plan_error, None);
-            let outcome = view.outcome.as_ref().expect("the publish ran");
+            let outcome = view.submit.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
         assert!(fixture
@@ -2205,16 +2200,14 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert!(view.mode == Mode::Ship);
-            assert_eq!(view.ship_error, None);
-            let plan = view.ship.as_ref().expect("a ship plan is on the card");
+            let plan = view.ship.expect_plan();
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             assert!(!plan.actions.is_empty());
         });
         bench.publish.update(cx, |view, cx| view.ship_stack(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.ship_error, None);
-            let outcome = view.ship_outcome.as_ref().expect("the ship ran");
+            let outcome = view.ship.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
         });
         // Shipping the final stack can leave no row to carry its result.
@@ -2259,8 +2252,7 @@ mod tests {
         cx.run_until_parked();
         // The card names each pull request and what happens to it.
         let steps: Vec<String> = bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.ship_error, None);
-            let plan = view.ship.as_ref().expect("a ship plan is on the card");
+            let plan = view.ship.expect_plan();
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             plan.actions
                 .iter()
@@ -2281,8 +2273,7 @@ mod tests {
         bench.publish.update(cx, |view, cx| view.ship_stack(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.ship_error, None);
-            let outcome = view.ship_outcome.as_ref().expect("the ship ran");
+            let outcome = view.ship.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
             assert!(outcome.steps.iter().any(|step| {
                 step.detail.as_deref() == Some("GitHub marked #41 and #42 merged")
@@ -2328,8 +2319,11 @@ mod tests {
             .update(cx, |view, cx| view.load_ship_plan(head.clone(), cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert!(view.ship.is_none(), "no plan is made around a failed read");
-            let told = view.ship_error.as_deref().unwrap_or_default();
+            assert!(
+                view.ship.plan.is_none(),
+                "no plan is made around a failed read"
+            );
+            let told = view.ship.error.as_deref().unwrap_or_default();
             assert!(told.contains("GitHub is having a moment"), "{told}");
         });
 
@@ -2339,8 +2333,7 @@ mod tests {
             .update(cx, |view, cx| view.load_ship_plan(head.clone(), cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.ship_error, None);
-            let plan = view.ship.as_ref().expect("a plan without pull requests");
+            let plan = view.ship.expect_plan();
             assert!(!plan
                 .actions
                 .iter()
@@ -2429,7 +2422,7 @@ mod tests {
         cx.run_until_parked();
         bench
             .publish
-            .read_with(cx, |view, _| assert_eq!(view.land_error, None));
+            .read_with(cx, |view, _| assert_eq!(view.land.error, None));
         let asked = fixture.take_asked();
         assert!(
             asked.contains(&"retarget #50 → main".to_owned()),
@@ -2500,7 +2493,7 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(view.takeover_for, Some(52));
-            let plan = view.takeover.as_ref().expect("the plan is on the card");
+            let plan = view.takeover.expect_plan();
             assert!(!plan.giving_back);
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             assert_eq!(plan.who(), "#52 by @alice");
@@ -2508,7 +2501,7 @@ mod tests {
             assert_eq!(plan.warnings.len(), 4, "{:?}", plan.warnings);
             assert!(plan.warnings[0].starts_with("Nothing is pushed now."));
             // And nothing ran.
-            assert!(view.takeover_outcome.is_none());
+            assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });
         assert!(fixture
@@ -2521,8 +2514,7 @@ mod tests {
             .update(cx, |view, cx| view.confirm_take_over(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.takeover_error, None);
-            let outcome = view.takeover_outcome.as_ref().expect("the take-over ran");
+            let outcome = view.takeover.expect_outcome();
             assert!(!outcome.failed, "{:?}", outcome.steps);
             assert_eq!(
                 outcome.steps.last().unwrap().detail.as_deref(),
@@ -2600,7 +2592,7 @@ mod tests {
         }
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            let plan = view.takeover.as_ref().expect("the plan is on the card");
+            let plan = view.takeover.expect_plan();
             assert!(plan.giving_back);
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             assert_eq!(plan.title, "Icon set for the palette rows");
@@ -2611,8 +2603,7 @@ mod tests {
             .update(cx, |view, cx| view.confirm_take_over(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.takeover_error, None);
-            assert!(!view.takeover_outcome.as_ref().unwrap().failed);
+            assert!(!view.takeover.expect_outcome().failed);
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
             // Theirs again: on the stack's top, and no station of it.
             let stack = view.selected_stack().expect("a stack is selected");
@@ -2648,6 +2639,7 @@ mod tests {
             assert_eq!(view.selected.as_deref(), Some("remote:alice/palette-icons"));
             assert!(view
                 .takeover
+                .plan
                 .as_ref()
                 .is_some_and(|plan| plan.blockers.is_empty()));
         });
@@ -2656,7 +2648,7 @@ mod tests {
             .update(cx, |view, cx| view.confirm_take_over(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            assert_eq!(view.takeover_error, None);
+            assert_eq!(view.takeover.error, None);
             let stack = view.selected_stack().expect("a stack is selected");
             assert_eq!(stack.key, "alice/palette-icons");
             assert!(stack.submit_head.is_some(), "a stack of the user's now");
@@ -2684,7 +2676,7 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(view.takeover_for, Some(52));
-            let plan = view.takeover.as_ref().expect("the plan is on the card");
+            let plan = view.takeover.expect_plan();
             assert_eq!(plan.blockers.len(), 1, "{:?}", plan.blockers);
             assert!(
                 plan.blockers[0].starts_with(
@@ -2702,8 +2694,8 @@ mod tests {
         bench.publish.read_with(cx, |view, _| {
             // Nothing was asked of the host at all: the card still shows
             // the reason, and no error took its place.
-            assert_eq!(view.takeover_error, None);
-            assert!(view.takeover_outcome.is_none());
+            assert_eq!(view.takeover.error, None);
+            assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });
         let _ = std::fs::remove_dir_all(bench.dir);
@@ -2724,6 +2716,7 @@ mod tests {
         bench.publish.read_with(cx, |view, _| {
             assert!(view
                 .takeover
+                .plan
                 .as_ref()
                 .is_some_and(|plan| plan.blockers.is_empty()));
         });
@@ -2734,13 +2727,13 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(
-                view.takeover_error.as_deref(),
+                view.takeover.error.as_deref(),
                 Some(
                     "The pull request or its branch changed since this plan was made; review \
                      the updated plan and take it over again"
                 )
             );
-            assert!(view.takeover_outcome.is_none());
+            assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });
         let _ = std::fs::remove_dir_all(bench.dir);
@@ -2762,7 +2755,7 @@ mod tests {
             .update(cx, |view, cx| view.ask_take_over(52, cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            let plan = view.takeover.as_ref().expect("the plan is on the card");
+            let plan = view.takeover.expect_plan();
             assert!(plan.actions.iter().any(|action| matches!(
                 action,
                 jiji_forge::TakeOverAction::TakeOver { base, head, .. }
@@ -2776,13 +2769,13 @@ mod tests {
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
             assert_eq!(
-                view.takeover_error.as_deref(),
+                view.takeover.error.as_deref(),
                 Some(
                     "The pull request or its branch changed since this plan was made; review \
                      the updated plan and take it over again"
                 )
             );
-            assert!(view.takeover_outcome.is_none());
+            assert!(view.takeover.outcome.is_none());
             assert!(view.snapshot.as_ref().unwrap().taken_over.is_empty());
         });
         let _ = std::fs::remove_dir_all(bench.dir);
@@ -2813,7 +2806,7 @@ mod tests {
             .update(cx, |view, cx| view.ask_take_over(52, cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
-            let plan = view.takeover.as_ref().expect("the plan is on the card");
+            let plan = view.takeover.expect_plan();
             assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
             assert!(
                 plan.warnings.last().is_some_and(|note| note.starts_with(

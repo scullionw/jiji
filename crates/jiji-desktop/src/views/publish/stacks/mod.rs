@@ -18,7 +18,8 @@ use jiji_forge::{
 };
 
 use self::ledger::{Columns, Line};
-use super::{Mode, Page, PublishView};
+use super::{Card, Mode, Page, PublishView};
+use crate::host::HostResult;
 use crate::logic::landing::{job_notes, land_notes, publish_notes, ship_notes};
 use crate::logic::text::counted;
 use crate::theme::{theme, TEXT_L, TEXT_S, TOOLBAR_H};
@@ -60,22 +61,10 @@ impl PublishView {
     pub(super) fn plan_selected(&mut self, stack: PublishStack, cx: &mut Context<Self>) {
         self.page = Page::Stacks;
         self.mode = Mode::Publish;
-        self.plan_seq += 1;
-        self.land_seq += 1;
-        self.ship_seq += 1;
-        self.plan = None;
-        self.land = None;
-        self.ship = None;
-        self.outcome = None;
-        self.land_outcome = None;
-        self.ship_outcome = None;
-        self.plan_error = None;
-        self.land_error = None;
-        self.ship_error = None;
+        self.submit.clear();
+        self.land.clear();
+        self.ship.clear();
         self.queue_error = None;
-        self.plan_loading = false;
-        self.land_loading = false;
-        self.ship_loading = false;
         self.land_method = None;
         self.land_bypass = false;
         self.submit_options = SubmitOptions::default();
@@ -84,7 +73,7 @@ impl PublishView {
         // asked on. What a take-over did stays on its card until it has
         // been read: the stacks are read again right after it, and the
         // selection moves with them.
-        if self.takeover_outcome.is_none() {
+        if self.takeover.outcome.is_none() {
             self.dismiss_take_over(cx);
         }
         if self.connected(cx) {
@@ -97,36 +86,29 @@ impl PublishView {
         cx.notify();
     }
 
-    pub(super) fn load_plan(&mut self, head: SubmitHead, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo_path(cx) else {
-            return;
-        };
-        self.mode = Mode::Publish;
-        self.plan_seq += 1;
-        let seq = self.plan_seq;
-        self.plan_head = Some(head.clone());
-        self.plan = None;
-        self.outcome = None;
-        self.plan_error = None;
-        self.plan_loading = true;
+    /// A late answer belongs only to the selection and options that asked for it.
+    fn load_card<P: 'static, O: 'static>(
+        &mut self,
+        card: fn(&mut Self) -> &mut Card<P, O>,
+        planned: gpui::Task<HostResult<P>>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = card(self);
+        state.clear();
+        state.loading = true;
+        let seq = state.seq;
         cx.notify();
-        // What this card was told wins; untouched, the setting decides.
-        let options = self
-            .submit_options
-            .under_setting(self.app.read(cx).link_new_stacks());
-        let planned = self.app.read(cx).bg(cx, move |host| {
-            host.submit_plan(&repo, &head, Some(options))
-        });
         cx.spawn(async move |this, cx| {
             let result = planned.await;
             let _ = this.update(cx, |this, cx| {
-                if this.plan_seq != seq {
+                let state = card(this);
+                if state.seq != seq {
                     return;
                 }
-                this.plan_loading = false;
+                state.loading = false;
                 match result {
-                    Ok(plan) => this.plan = Some(plan),
-                    Err(error) => this.plan_error = Some(error.message),
+                    Ok(plan) => state.plan = Some(plan),
+                    Err(error) => state.error = Some(error.message),
                 }
                 cx.notify();
             });
@@ -134,9 +116,25 @@ impl PublishView {
         .detach();
     }
 
+    pub(super) fn load_plan(&mut self, head: SubmitHead, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo_path(cx) else {
+            return;
+        };
+        self.mode = Mode::Publish;
+        self.plan_head = Some(head.clone());
+        // What this card was told wins; untouched, the setting decides.
+        let options = self
+            .submit_options
+            .under_setting(self.app.read(cx).link_new_stacks());
+        let planned = self.app.read(cx).bg(cx, move |host| {
+            host.submit_plan(&repo, &head, Some(options))
+        });
+        self.load_card(|view| &mut view.submit, planned, cx);
+    }
+
     pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
         let (Some(plan), Some(head), Some(repo)) = (
-            self.plan.clone(),
+            self.submit.plan.clone(),
             self.plan_head.clone(),
             self.repo_path(cx),
         ) else {
@@ -146,7 +144,7 @@ impl PublishView {
             return;
         }
         self.publishing = true;
-        self.plan_error = None;
+        self.submit.error = None;
         cx.notify();
         let ran = self
             .app
@@ -158,12 +156,12 @@ impl PublishView {
                 this.publishing = false;
                 match result {
                     Ok(outcome) => {
-                        this.outcome = Some(outcome);
+                        this.submit.outcome = Some(outcome);
                         // Fresh badges and PR counts follow what just
                         // landed on GitHub.
                         this.app.update(cx, |model, cx| model.refresh_forge_prs(cx));
                     }
-                    Err(error) => this.plan_error = Some(error.message),
+                    Err(error) => this.submit.error = Some(error.message),
                 }
                 cx.notify();
             });
@@ -176,33 +174,12 @@ impl PublishView {
             return;
         };
         self.mode = Mode::Land;
-        self.land_seq += 1;
-        let seq = self.land_seq;
         self.land_for = Some(head_bookmark.clone());
-        self.land = None;
-        self.land_outcome = None;
-        self.land_error = None;
-        self.land_loading = true;
-        cx.notify();
         let options = self.land_options();
         let planned = self.app.read(cx).bg(cx, move |host| {
             host.land_plan(&repo, &head_bookmark, Some(options))
         });
-        cx.spawn(async move |this, cx| {
-            let result = planned.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.land_seq != seq {
-                    return;
-                }
-                this.land_loading = false;
-                match result {
-                    Ok(plan) => this.land = Some(plan),
-                    Err(error) => this.land_error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.load_card(|view| &mut view.land, planned, cx);
     }
 
     pub(super) fn replan_land(&mut self, cx: &mut Context<Self>) {
@@ -225,7 +202,7 @@ impl PublishView {
 
     pub(super) fn land_stack(&mut self, cx: &mut Context<Self>) {
         let (Some(plan), Some(head), Some(repo)) =
-            (self.land.clone(), self.land_for.clone(), self.repo_path(cx))
+            (self.land.plan.clone(), self.land_for.clone(), self.repo_path(cx))
         else {
             return;
         };
@@ -233,7 +210,7 @@ impl PublishView {
             return;
         }
         self.landing = true;
-        self.land_error = None;
+        self.land.error = None;
         cx.notify();
         let ran = self.app.read(cx).bg(cx, {
             let repo = repo.clone();
@@ -245,10 +222,10 @@ impl PublishView {
                 this.landing = false;
                 match result {
                     Ok(outcome) => {
-                        this.land_outcome = Some(outcome);
+                        this.land.outcome = Some(outcome);
                         this.after_run(&repo, cx);
                     }
-                    Err(error) => this.land_error = Some(error.message),
+                    Err(error) => this.land.error = Some(error.message),
                 }
                 cx.notify();
             });
@@ -262,43 +239,22 @@ impl PublishView {
         };
         self.mode = Mode::Ship;
         self.more.reset();
-        self.ship_seq += 1;
-        let seq = self.ship_seq;
-        self.ship = None;
-        self.ship_outcome = None;
-        self.ship_error = None;
-        self.ship_loading = true;
-        cx.notify();
         let planned = self
             .app
             .read(cx)
             .bg(cx, move |host| host.ship_plan(&repo, &head_change));
-        cx.spawn(async move |this, cx| {
-            let result = planned.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.ship_seq != seq {
-                    return;
-                }
-                this.ship_loading = false;
-                match result {
-                    Ok(plan) => this.ship = Some(plan),
-                    Err(error) => this.ship_error = Some(error.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.load_card(|view| &mut view.ship, planned, cx);
     }
 
     pub(super) fn ship_stack(&mut self, cx: &mut Context<Self>) {
-        let (Some(plan), Some(repo)) = (self.ship.clone(), self.repo_path(cx)) else {
+        let (Some(plan), Some(repo)) = (self.ship.plan.clone(), self.repo_path(cx)) else {
             return;
         };
         if self.shipping || !plan.blockers.is_empty() || plan.actions.is_empty() {
             return;
         }
         self.shipping = true;
-        self.ship_error = None;
+        self.ship.error = None;
         cx.notify();
         let ran = self.app.read(cx).bg(cx, {
             let repo = repo.clone();
@@ -310,12 +266,12 @@ impl PublishView {
                 this.shipping = false;
                 match result {
                     Ok(outcome) => {
-                        this.ship_outcome = Some(outcome);
+                        this.ship.outcome = Some(outcome);
                         this.after_run(&repo, cx);
                     }
                     Err(error) => {
-                        this.ship = None;
-                        this.ship_error = Some(error.message);
+                        this.ship.plan = None;
+                        this.ship.error = Some(error.message);
                     }
                 }
                 cx.notify();
@@ -672,7 +628,7 @@ impl PublishView {
         });
         // The live job's segments lead; else the plan on screen overlays
         // its own.
-        let landing: Vec<LandSegment> = match (job, &self.land) {
+        let landing: Vec<LandSegment> = match (job, &self.land.plan) {
             (Some(job), _) => job.record.state.segments.clone(),
             (None, Some(plan)) if self.land_for.as_ref() == stack.head_bookmark.as_ref() => {
                 plan.segments.clone()
@@ -694,32 +650,37 @@ impl PublishView {
                 Mode::Land => (
                     if let Some(job) = job {
                         Some(job_notes(&job.record.state.segments))
-                    } else if self.land_outcome.is_some() {
+                    } else if self.land.outcome.is_some() {
                         settled()
-                    } else if self.land_loading {
+                    } else if self.land.loading {
                         None
                     } else {
-                        self.land.as_deref().map(land_notes).or_else(settled)
+                        self.land.plan.as_deref().map(land_notes).or_else(settled)
                     },
                     Some("This round"),
                 ),
                 Mode::Publish => (
-                    if self.outcome.is_some() {
+                    if self.submit.outcome.is_some() {
                         settled()
-                    } else if self.plan_loading {
+                    } else if self.submit.loading {
                         None
                     } else {
-                        self.plan.as_deref().map(publish_notes).or_else(settled)
+                        self.submit
+                            .plan
+                            .as_deref()
+                            .map(publish_notes)
+                            .or_else(settled)
                     },
                     Some("This publish"),
                 ),
                 Mode::Ship => (
-                    if self.ship_outcome.is_some() {
+                    if self.ship.outcome.is_some() {
                         settled()
-                    } else if self.ship_loading {
+                    } else if self.ship.loading {
                         None
                     } else {
                         self.ship
+                            .plan
                             .as_ref()
                             .map(|plan| {
                                 ship_notes(
@@ -736,7 +697,7 @@ impl PublishView {
                 ),
             }
         };
-        let retargets: HashMap<u64, String> = match (&self.land, self.mode) {
+        let retargets: HashMap<u64, String> = match (&self.land.plan, self.mode) {
             (Some(plan), Mode::Land) => plan
                 .actions
                 .iter()

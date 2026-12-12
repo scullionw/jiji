@@ -373,11 +373,11 @@ impl PublishView {
             }
             return verdict;
         }
-        if self.land_loading {
+        if self.land.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Checking readiness…")
                 .lede("Reading checks, reviews and branches from GitHub.");
         }
-        if let Some(outcome) = &self.land_outcome {
+        if let Some(outcome) = &self.land.outcome {
             let mut verdict = if outcome.failed {
                 Verdict::new(
                     t.danger,
@@ -398,13 +398,13 @@ impl PublishView {
             ));
             return verdict;
         }
-        let Some(plan) = &self.land else {
+        let Some(plan) = &self.land.plan else {
             let mut verdict = Verdict::new(
                 t.danger,
                 Glyph::Icon(IconName::CircleAlert),
                 "Could not check readiness",
             );
-            if let Some(error) = &self.land_error {
+            if let Some(error) = &self.land.error {
                 verdict.error = Some((
                     error.clone(),
                     Some(
@@ -556,7 +556,7 @@ impl PublishView {
         if job_active {
             verdict.footnote = Some("Another stack is auto-landing. Stop it to start this one.");
         }
-        if let Some(error) = &self.land_error {
+        if let Some(error) = &self.land.error {
             verdict.error = Some((
                 error.clone(),
                 Some(
@@ -588,11 +588,11 @@ impl PublishView {
             }
         };
         let published = stack.pr_count > 0;
-        if self.plan_loading {
+        if self.submit.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Checking for updates…")
                 .lede("Comparing your stack with GitHub.");
         }
-        let mut verdict = if let Some(outcome) = &self.outcome {
+        let mut verdict = if let Some(outcome) = &self.submit.outcome {
             if outcome.failed {
                 Verdict::new(
                     t.danger,
@@ -610,7 +610,7 @@ impl PublishView {
                     .large()
                     .on_click(cx.listener(move |this, _, _, cx| recheck(this, cx))),
             )
-        } else if let Some(plan) = &self.plan {
+        } else if let Some(plan) = &self.submit.plan {
             let (color, glyph) = if !plan.blockers.is_empty() {
                 (t.danger, IconName::CircleAlert)
             } else if plan.actions.is_empty() {
@@ -657,10 +657,10 @@ impl PublishView {
                 },
             )
         };
-        if job_active && self.outcome.is_none() {
+        if job_active && self.submit.outcome.is_none() {
             verdict.footnote = Some("Another stack is auto-landing. Stop it to publish this one.");
         }
-        if let Some(error) = &self.plan_error {
+        if let Some(error) = &self.submit.error {
             verdict.error = Some((
                 error.clone(),
                 Some(
@@ -677,12 +677,12 @@ impl PublishView {
         let t = theme(cx);
         let executing = self.executing();
         let job_active = self.job_active(cx);
-        if self.ship_loading {
+        if self.ship.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Checking trunk…")
                 .lede("Fetching the latest remote state.");
         }
         let back = cx.listener(|this, _, _, cx| this.leave_ship(cx));
-        let mut verdict = if let Some(outcome) = &self.ship_outcome {
+        let mut verdict = if let Some(outcome) = &self.ship.outcome {
             if outcome.failed {
                 Verdict::new(
                     t.danger,
@@ -695,7 +695,7 @@ impl PublishView {
                     .lede("The stack is on trunk locally and on the remote.")
             }
             .action(btn("ship-done", "Done").large().on_click(back))
-        } else if let Some(plan) = &self.ship {
+        } else if let Some(plan) = &self.ship.plan {
             let trunk = plan.trunk_bookmark.clone();
             let mut verdict = if !plan.blockers.is_empty() {
                 Verdict::new(
@@ -755,7 +755,7 @@ impl PublishView {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_selected(cx))),
                 )
         };
-        if let Some(error) = &self.ship_error {
+        if let Some(error) = &self.ship.error {
             verdict.error = Some((error.clone(), None));
         }
         verdict
@@ -769,24 +769,24 @@ impl PublishView {
                 .disabled(self.taking_over)
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_take_over(cx)))
         };
-        if self.takeover_loading {
+        if self.takeover.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Reading the pull request…")
                 .lede("Asking GitHub for it as it is now.");
         }
-        let Some(plan) = &self.takeover else {
+        let Some(plan) = &self.takeover.plan else {
             let mut verdict = Verdict::new(
                 t.danger,
                 Glyph::Icon(IconName::CircleAlert),
                 "Could not read the pull request",
             )
             .action(close("take-over-close", "Close", cx));
-            if let Some(error) = &self.takeover_error {
+            if let Some(error) = &self.takeover.error {
                 verdict.error = Some((error.clone(), None));
             }
             return verdict;
         };
         let who = plan.who();
-        if let Some(outcome) = &self.takeover_outcome {
+        if let Some(outcome) = &self.takeover.outcome {
             let title = match (outcome.failed, plan.giving_back) {
                 (true, false) => "Taking over interrupted".to_owned(),
                 (true, true) => "Giving back interrupted".to_owned(),
@@ -845,7 +845,7 @@ impl PublishView {
                 .disabled(self.executing())
                 .on_click(cx.listener(|this, _, _, cx| this.confirm_take_over(cx))),
             );
-        if let Some(error) = &self.takeover_error {
+        if let Some(error) = &self.takeover.error {
             verdict.error = Some((error.clone(), None));
         }
         verdict
@@ -856,11 +856,7 @@ impl PublishView {
         if self.shipping {
             return;
         }
-        self.ship = None;
-        self.ship_outcome = None;
-        self.ship_error = None;
-        self.ship_loading = false;
-        self.ship_seq += 1;
+        self.ship.clear();
         if let Some(stack) = self.selected_stack().map(std::borrow::Cow::into_owned) {
             self.plan_selected(stack, cx);
         }
