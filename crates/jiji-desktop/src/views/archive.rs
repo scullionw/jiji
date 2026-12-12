@@ -95,7 +95,7 @@ impl Panel {
             let result = job.await;
             if this.upgrade().is_none() && apply {
                 if let Err(err) = result {
-                    let _ = app.update(cx, |m, cx| {
+                    app.update(cx, |m, cx| {
                         if m.repo_path().as_ref() == Some(&path) {
                             m.set_error(err.message, cx);
                         }

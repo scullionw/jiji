@@ -595,7 +595,7 @@ impl WorkbenchView {
         let app = self.app.clone();
         let saved = cx.spawn(async move |_, cx| {
             let outcome = task.await?;
-            let _ = app.update(cx, |model, _| model.discard_draft(&repo, &id));
+            app.update(cx, |model, _| model.discard_draft(&repo, &id));
             Ok(outcome)
         });
         self.run_panel(saved, window, cx);
