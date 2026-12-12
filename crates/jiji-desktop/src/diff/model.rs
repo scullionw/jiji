@@ -239,6 +239,8 @@ pub struct Layout {
     pub tops: Vec<f32>,
     /// Row index of each file's header.
     pub file_rows: Vec<usize>,
+    /// Hunk starts in display order, excluding folded files and revealed context.
+    hunk_rows: Vec<usize>,
     /// The file each row belongs to.
     row_files: Vec<u32>,
     /// Display byte offsets of continuation rows. Unwrapped lines have no entry.
@@ -251,6 +253,7 @@ impl Layout {
             rows: Vec::new(),
             tops: vec![0.],
             file_rows: Vec::new(),
+            hunk_rows: Vec::new(),
             row_files: Vec::new(),
             wraps: HashMap::new(),
         }
@@ -308,29 +311,45 @@ impl Layout {
             } else {
                 end
             };
-            let mut hunks = picking
-                .map(|files| &files[file])
-                .filter(|f| f.pickable && f.hunks.len() > 1)
-                .map_or(&[][..], |f| &f.hunks)
-                .iter()
-                .enumerate()
-                .peekable();
-            for row in &self.rows[start..end] {
-                if let Some(&(index, lines)) = hunks.peek() {
-                    let first = match row {
-                        Row::Line { line, .. } => Some(*line),
-                        Row::Split { left, right } => left.or(*right).map(|cell| cell.line),
-                        _ => None,
-                    };
-                    if first.is_some_and(|id| lines.contains(&id)) {
+            let first = self.hunk_rows.partition_point(|&row| row < start);
+            let mut index = 0;
+            for row in start..end {
+                if self.hunk_rows.get(first + index) == Some(&row) {
+                    out.hunk_rows.push(out.rows.len());
+                    if picking
+                        .is_some_and(|files| files[file].pickable && files[file].hunks.len() > 1)
+                    {
                         out.push(Row::PickHunk(index));
-                        hunks.next();
                     }
+                    index += 1;
                 }
-                out.push(row.clone());
+                out.push(self.rows[row].clone());
             }
         }
         out
+    }
+
+    /// Keep the seam and sticky header above the hunk's first line.
+    pub fn jump(&self, y: f32, hunk: bool, forward: bool) -> Option<f32> {
+        let rows = if hunk {
+            &self.hunk_rows
+        } else {
+            &self.file_rows
+        };
+        let top = |&row: &usize| {
+            if hunk {
+                (self.tops[row] - HEADER_H - GAP_H - PAD_H).max(self.file_top(self.file_of(row)))
+            } else {
+                self.tops[row]
+            }
+        };
+        let index = if forward {
+            rows.partition_point(|row| top(row) <= y + 1.)
+        } else {
+            rows.partition_point(|row| top(row) < y - 1.)
+                .checked_sub(1)?
+        };
+        rows.get(index).map(top)
     }
 
     pub fn breaks(&self, id: LineId) -> &[usize] {
@@ -553,6 +572,11 @@ impl DiffDoc {
                                 new += u32::from(line.new_no.is_some());
                             }
                             next = (old, new);
+                            if !numbered.is_empty() {
+                                for layout in [&mut doc.unified, &mut doc.split] {
+                                    layout.hunk_rows.push(layout.rows.len());
+                                }
+                            }
                             doc.push_numbered(&numbered);
                         }
                         let i = hunks.len();
@@ -1591,6 +1615,13 @@ mod tests {
         let hunks = crate::logic::split::file_hunks(&diff.files[0]);
         for n in [3, 4, 19, 21] {
             assert!(crate::logic::menu::hunk_at(hunks, (Some(n), Some(n))).is_none());
+        }
+        for layout in [&doc.unified, &doc.split] {
+            let first = layout.jump(0., true, true).unwrap();
+            let second = layout.jump(first, true, true).unwrap();
+            assert_eq!(layout.jump(second, true, false), Some(first));
+            assert_eq!(layout.jump(second, true, true), None);
+            assert_eq!(layout.displayed(&[true], None).jump(0., true, true), None);
         }
         assert_eq!(hunks, two_hunks());
     }

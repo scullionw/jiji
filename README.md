@@ -26,7 +26,8 @@ Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
 - **Review diffs.** Unified or split, with syntax highlighting, expandable
   context, soft wrap, a read-only view that ignores whitespace, a file
   tree, combined diffs across a stack, a change's evolution
-  (`jj evolog`), and line annotation (`jj file annotate`).
+  (`jj evolog`), and line annotation (`jj file annotate`). With the diff focused,
+  `[` and `]` jump between files. Hold Option to jump between hunks.
 - **Rewrite directly.** Describe, new, edit, squash, split down to single
   lines, absorb, abandon, revert, and drag a change onto a new parent to
   rebase it. Merge trunk or other branches in with a change that has

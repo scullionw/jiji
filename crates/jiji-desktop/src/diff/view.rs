@@ -49,6 +49,8 @@ actions!(
         ScrollBottom,
         NextFile,
         PrevFile,
+        NextHunk,
+        PrevHunk,
     ]
 );
 
@@ -70,6 +72,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", ScrollBottom, diff),
         KeyBinding::new("]", NextFile, diff),
         KeyBinding::new("[", PrevFile, diff),
+        KeyBinding::new("alt-]", NextHunk, diff),
+        KeyBinding::new("alt-[", PrevHunk, diff),
     ]);
 }
 
@@ -947,25 +951,10 @@ impl DiffSurface {
         self.scroll_to(f32::MAX, cx);
     }
 
-    fn next_file(&mut self, _: &NextFile, _: &mut Window, cx: &mut Context<Self>) {
-        let layout = self.layout();
-        let file = layout.file_of(layout.row_at(self.scroll_y));
-        if file + 1 < layout.file_rows.len() {
-            self.scroll_to(layout.file_top(file + 1), cx);
+    fn jump(&mut self, hunk: bool, forward: bool, cx: &mut Context<Self>) {
+        if let Some(y) = self.layout().jump(self.scroll_y, hunk, forward) {
+            self.scroll_to(y, cx);
         }
-    }
-
-    fn prev_file(&mut self, _: &PrevFile, _: &mut Window, cx: &mut Context<Self>) {
-        let layout = self.layout();
-        let file = layout.file_of(layout.row_at(self.scroll_y));
-        let top = layout.file_top(file);
-        // Mid-file, go to its top first; at the top, go to the previous one.
-        let target = if self.scroll_y > top + 1. || file == 0 {
-            top
-        } else {
-            layout.file_top(file - 1)
-        };
-        self.scroll_to(target, cx);
     }
 
     // ── Input ──
@@ -2977,8 +2966,10 @@ impl Render for DiffSurface {
             .on_action(cx.listener(Self::scroll_top))
             .on_action(cx.listener(Self::scroll_bottom))
             .on_key_down(cx.listener(Self::region_key))
-            .on_action(cx.listener(Self::next_file))
-            .on_action(cx.listener(Self::prev_file))
+            .on_action(cx.listener(|s, _: &NextFile, _, cx| s.jump(false, true, cx)))
+            .on_action(cx.listener(|s, _: &PrevFile, _, cx| s.jump(false, false, cx)))
+            .on_action(cx.listener(|s, _: &NextHunk, _, cx| s.jump(true, true, cx)))
+            .on_action(cx.listener(|s, _: &PrevHunk, _, cx| s.jump(true, false, cx)))
             .child(DiffElement { view: cx.entity() })
             .when(ringed, |el| {
                 el.child(
