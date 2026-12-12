@@ -132,7 +132,6 @@ pub struct PublishView {
     ship: Card<Preview<jiji_forge::ShipPlan>, ShipOutcome>,
 
     queueing: bool,
-    queue_error: Option<String>,
     resuming: bool,
     resume_error: Option<String>,
 
@@ -295,7 +294,6 @@ impl PublishView {
             submit_options: SubmitOptions::default(),
             ship: Card::new(),
             queueing: false,
-            queue_error: None,
             resuming: false,
             resume_error: None,
             takeover_for: None,
@@ -341,6 +339,7 @@ impl PublishView {
             || self.land.running
             || self.ship.running
             || self.queueing
+            || self.resuming
             || self.takeover.running
     }
 
@@ -604,11 +603,11 @@ impl PublishView {
         let Some(plan) = &self.land.plan else {
             return;
         };
-        if self.queueing || self.land.running || !crate::logic::autoland::can_queue(plan) {
+        if self.executing() || self.job_active(cx) || !crate::logic::autoland::can_queue(plan) {
             return;
         }
         self.queueing = true;
-        self.queue_error = None;
+        self.land.error = None;
         cx.notify();
         let request = Watch::Queue(Box::new(plan.clone()));
         let task = self
@@ -620,7 +619,12 @@ impl PublishView {
                 this.queueing = false;
                 match result {
                     Ok(()) => this.land.outcome = None,
-                    Err(error) => this.queue_error = Some(error.message),
+                    Err(error) => {
+                        if error.code == "plan_stale" {
+                            this.land.clear();
+                        }
+                        this.land.error = Some(error.message);
+                    }
                 }
                 cx.notify();
             });
@@ -629,7 +633,7 @@ impl PublishView {
     }
 
     fn resume_autoland(&mut self, record: AutoLandRecord, cx: &mut Context<Self>) {
-        if self.resuming {
+        if self.executing() || self.job_active(cx) {
             return;
         }
         self.resuming = true;
@@ -1093,7 +1097,7 @@ impl PublishView {
                             "Resume watching"
                         },
                     )
-                    .disabled(self.resuming || job_active)
+                    .disabled(self.executing() || job_active)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.resume_autoland(record.clone(), cx)
                     })),
@@ -2819,8 +2823,10 @@ mod tests {
         bench.publish.update(cx, |view, cx| view.queue_autoland(cx));
         cx.run_until_parked();
         bench.publish.read_with(cx, |view, _| {
+            assert!(view.land.plan.is_none());
             assert!(view
-                .queue_error
+                .land
+                .error
                 .as_deref()
                 .unwrap()
                 .contains("repository changed"));
@@ -2843,10 +2849,23 @@ mod tests {
                 .read_with(cx, |model, _| model.autoland.jobs.clone())
         };
         let lock = || jiji_forge::MutationLock::in_dir(&bench.dir.join("data"));
+        bench.publish.update(cx, |view, cx| {
+            view.changing_readiness = true;
+            view.queue_autoland(cx);
+            assert!(!view.queueing);
+            view.changing_readiness = false;
+        });
         let cli = lock().unwrap();
         bench.publish.update(cx, |view, cx| view.queue_autoland(cx));
         cx.run_until_parked();
-        bench.publish.read_with(cx, |view,_| assert!(view.queue_error.as_deref().unwrap().contains("Another Jiji workflow")));
+        bench.publish.read_with(cx, |view, _| {
+            assert!(view
+                .land
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Another Jiji workflow"))
+        });
         assert!(!records.exists());
         assert!(fixture.take_asked().is_empty());
         drop(cli);
@@ -2866,7 +2885,7 @@ mod tests {
         assert_eq!(fixture.take_asked(), ["auto-merge #41 by squash"]);
         bench.publish.read_with(cx, |view, cx| {
             assert!(view.job_active(cx));
-            assert_eq!(view.queue_error, None);
+            assert_eq!(view.land.error, None);
         });
         // The job of the stack on screen is told by its verdict, with its
         // Stop there; away from the stack, its band says it.

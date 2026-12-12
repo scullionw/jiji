@@ -480,6 +480,9 @@ impl PublishView {
                  lets you.",
             );
         }
+        if let Some(error) = &self.land.error {
+            verdict.error = Some((error.clone(), None));
+        }
         let queueable = can_queue(plan) && !job_active;
         match standing {
             Standing::Ready | Standing::Handoff | Standing::Waiting => {
@@ -513,7 +516,7 @@ impl PublishView {
                         .primary()
                         .large()
                         .trailing(icon(IconName::ArrowRight, 14., t.accent_contrast))
-                        .disabled(self.queueing || executing)
+                        .disabled(executing)
                         .on_click(cx.listener(|this, _, _, cx| this.queue_autoland(cx))),
                     );
                     verdict.footnote =

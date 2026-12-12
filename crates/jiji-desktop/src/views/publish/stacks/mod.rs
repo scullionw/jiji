@@ -64,7 +64,6 @@ impl PublishView {
         self.submit.clear();
         self.land.clear();
         self.ship.clear();
-        self.queue_error = None;
         self.land_method = None;
         self.land_bypass = false;
         self.submit_options = SubmitOptions::default();
