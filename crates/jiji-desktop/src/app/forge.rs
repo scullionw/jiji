@@ -31,7 +31,7 @@ pub enum ForgePhase {
 /// A repo's remotes, as (name, url) pairs.
 type RemotesKey = Vec<(String, String)>;
 /// What a tab's forge state was when the screen last left it.
-type Remembered = (Option<ForgeStatus>, Option<Arc<RepoPrState>>);
+type Remembered = (ForgeStatus, Option<Arc<RepoPrState>>);
 
 #[derive(Default)]
 pub struct ForgeUi {
@@ -160,11 +160,18 @@ impl AppModel {
         if self.forge.remotes_key.as_ref() == Some(&remotes) {
             return;
         }
-        if let Some(Some(previous)) = self.forge.remotes_key.take() {
-            self.forge.cache.insert(
-                cache_key(&previous),
-                (self.forge.status.clone(), self.forge.prs.clone()),
-            );
+        // An unverified or rejected token needs discovery again on return.
+        if let (Some(Some(previous)), Some(status)) =
+            (self.forge.remotes_key.take(), self.forge.status.take())
+        {
+            if self.forge.phase == ForgePhase::Ready
+                && self.forge.error.is_none()
+                && (status.auth.source.is_none() || status.auth.login.is_some())
+            {
+                self.forge
+                    .cache
+                    .insert(cache_key(&previous), (status, self.forge.prs.take()));
+            }
         }
         if matches!(self.overlay, Some(Overlay::Feedback(_))) {
             self.overlay = None;
@@ -180,13 +187,12 @@ impl AppModel {
         cx.notify();
         let Some(remotes) = remotes else {
             // No open repo: back to the blank slate.
-            self.forge.status = None;
             self.forge.phase = ForgePhase::Idle;
             return;
         };
         // A repo seen this session comes back as it left, then re-fetches
         // PRs quietly so badges stay honest.
-        if let Some((Some(status), prs)) = self.forge.cache.get(&cache_key(&remotes)).cloned() {
+        if let Some((status, prs)) = self.forge.cache.remove(&cache_key(&remotes)) {
             self.forge.status = Some(status);
             self.forge.prs = prs;
             self.forge.phase = ForgePhase::Ready;
@@ -196,7 +202,6 @@ impl AppModel {
         let Some(path) = self.repo_path() else {
             return;
         };
-        self.forge.status = None;
         self.forge.phase = ForgePhase::Loading;
         let status = self.bg(cx, {
             let path = path.clone();
@@ -607,6 +612,33 @@ mod tests {
         // The run's checks are off; the saved choice is not touched.
         let saved = Store::at(dir.join("data")).pref::<u32>("upstream.interval");
         assert_eq!(saved, Some(5));
+    }
+
+    #[gpui::test]
+    fn leaving_during_verification_or_after_rejection_rechecks_on_return(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("auth-retry");
+        let fixture = crate::testing::forge::Fixture::mock_stack();
+        let (model, repo) = crate::testing::install_mock_over(&dir, fixture.boxed(), cx);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        cx.run_until_parked();
+        for phase in [ForgePhase::Verifying, ForgePhase::Ready] {
+            model.update(cx, |m, cx| {
+                let id = m.active_id;
+                let auth = &mut m.forge.status.as_mut().unwrap().auth;
+                assert!(auth.source.is_some());
+                auth.login = None;
+                m.forge.phase = phase;
+                m.forge.error = (phase == ForgePhase::Ready).then(|| "Token rejected".into());
+                m.new_tab(cx);
+                assert!(m.forge.cache.is_empty());
+                m.activate_tab(id, cx);
+            });
+            cx.run_until_parked();
+            model.read_with(cx, |m, _| {
+                assert!(m.forge.connection_ready());
+                assert!(m.forge.prs.is_some());
+            });
+        }
     }
 
     #[gpui::test]
