@@ -203,6 +203,22 @@ pub(crate) fn read_open_prs(
     base: Option<&str>,
     mut fetch: impl FnMut(Option<&str>) -> Result<Value, ForgeError>,
 ) -> Result<PrStateReport, ForgeError> {
+    // If a PR opens or closes between pages, discard the entire read
+    // and try once from the start. Transport and API errors propagate.
+    for _ in 0..2 {
+        if let Some(report) = read_listing(base, &mut fetch)? {
+            return Ok(report);
+        }
+    }
+    Err(ForgeError::Api(
+        "The list of open pull requests changed while loading. Refresh and try again.".into(),
+    ))
+}
+
+fn read_listing(
+    base: Option<&str>,
+    fetch: &mut impl FnMut(Option<&str>) -> Result<Value, ForgeError>,
+) -> Result<Option<PrStateReport>, ForgeError> {
     let mut after = None;
     let mut cursors = HashSet::new();
     let mut seen = HashSet::new();
@@ -215,14 +231,8 @@ pub(crate) fn read_open_prs(
         let count = conn["totalCount"]
             .as_u64()
             .ok_or_else(|| malformed("pullRequests.totalCount missing"))?;
-        let changed = || {
-            ForgeError::Api(
-                "The list of open pull requests changed while loading. Refresh and try again."
-                    .into(),
-            )
-        };
         if count != *total.get_or_insert(count) || (page.truncated && page.prs.is_empty()) {
-            return Err(changed());
+            return Ok(None);
         }
         for (index, pr) in page.prs.into_iter().enumerate() {
             if pr.state != PrState::Open
@@ -230,7 +240,7 @@ pub(crate) fn read_open_prs(
                 || !seen.insert(pr.number)
                 || seen.len() as u64 > count
             {
-                return Err(changed());
+                return Ok(None);
             }
             let updated = conn["nodes"][index]["updatedAt"]
                 .as_str()
@@ -239,7 +249,7 @@ pub(crate) fn read_open_prs(
         }
         if !page.truncated {
             if rows.len() as u64 != count {
-                return Err(changed());
+                return Ok(None);
             }
             break;
         }
@@ -253,10 +263,10 @@ pub(crate) fn read_open_prs(
         after = Some(cursor.to_owned());
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0));
-    Ok(PrStateReport {
+    Ok(Some(PrStateReport {
         prs: rows.into_iter().map(|(_, pr)| pr).collect(),
         truncated: false,
-    })
+    }))
 }
 
 fn parse_pr_node(node: &Value) -> Result<PrSummary, ForgeError> {
@@ -695,6 +705,29 @@ mod tests {
         assert_eq!(all.report.prs.len(), 101);
         assert_eq!(all.report.prs[0].number, 1);
         assert_eq!(all.by_branch["branch-2"].number, 1);
+    }
+
+    #[test]
+    fn restarts_a_changing_listing_once_and_discards_the_old_pages() {
+        let mut starts = 0;
+        let report = read_open_prs(None, |after| {
+            if after.is_none() {
+                starts += 1;
+                if starts == 1 {
+                    return Ok(page(2001..=2100, Some("101")));
+                }
+            }
+            let start = after.unwrap_or("1").parse::<u64>().unwrap();
+            let end = (start + 99).min(1123);
+            let next = (end < 1123).then(|| (end + 1).to_string());
+            let mut answer = page(start..=end, next.as_deref());
+            answer["repository"]["pullRequests"]["totalCount"] = json!(1123);
+            Ok(answer)
+        })
+        .unwrap();
+        assert_eq!(starts, 2);
+        assert_eq!(report.prs.len(), 1123);
+        assert!(report.prs.iter().all(|pr| pr.number <= 1123));
     }
 
     #[test]
