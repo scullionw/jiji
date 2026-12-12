@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use futures::future::{FutureExt as _, Shared};
 use gpui::{BackgroundExecutor, SharedString, Task};
 use jiji_core::snapshot::{
-    ChangeDiff, ConflictSection, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffContent,
+    ChangeDiff, ConflictSection, DiffLine, DiffLineKind, FileDiff, FileDiffContent,
     FileStatus,
 };
 
@@ -549,7 +549,7 @@ impl DiffDoc {
                 lang,
                 hunks: Vec::new(),
             });
-            let (mut added, mut removed) = (0, 0);
+            let before = (doc.added, doc.removed);
             match &file.content {
                 FileDiffContent::Text {
                     hunks,
@@ -571,22 +571,17 @@ impl DiffDoc {
                                 doc.push_gap(gap, context, Some(next), false, &mut job);
                             }
                             let start = doc.lines.len() as LineId;
-                            let numbered = doc.number_hunk(hunk, true, &mut job);
-                            ranges.push(start..doc.lines.len() as LineId);
-                            let (mut old, mut new) = (hunk.old_start, hunk.new_start);
-                            for line in &numbered {
-                                added += u32::from(line.kind == Kind::Added);
-                                removed += u32::from(line.kind == Kind::Removed);
-                                old += u32::from(line.old_no.is_some());
-                                new += u32::from(line.new_no.is_some());
-                            }
-                            next = (old, new);
-                            if !numbered.is_empty() {
+                            if !hunk.lines.is_empty() {
                                 for layout in [&mut doc.unified, &mut doc.split] {
                                     layout.hunk_rows.push(layout.rows.len());
                                 }
                             }
-                            doc.push_numbered(&numbered);
+                            next = doc.push_lines(
+                                &hunk.lines,
+                                Some((hunk.old_start, hunk.new_start)),
+                                &mut job,
+                            );
+                            ranges.push(start..doc.lines.len() as LineId);
                         }
                         let i = hunks.len();
                         if let Some(tail) = gaps.get(i).filter(|text| !text.is_empty()) {
@@ -632,8 +627,7 @@ impl DiffDoc {
                     false,
                 ),
             }
-            doc.added += added;
-            doc.removed += removed;
+            let (added, removed) = (doc.added - before.0, doc.removed - before.1);
             let max_cols = doc.lines[first_line..].iter().map(|line| line.cols).max();
             let mut model = file_model(file, added, removed, max_cols.unwrap_or(0));
             if let FileDiffContent::Image { old, new } = &file.content {
@@ -681,43 +675,55 @@ impl DiffDoc {
         );
     }
 
-    /// Stores a hunk's lines and numbers them: context advances both sides,
-    /// removed only the old side, added only the new side.
-    fn number_hunk(
+    /// Store each line once. Only numbered lines form split pairs and
+    /// count toward a file's totals. Conflict sections span both layouts.
+    fn push_lines(
         &mut self,
-        hunk: &DiffHunk,
-        numbered: bool,
+        lines: &[DiffLine],
+        start: Option<(u32, u32)>,
         job: &mut Option<HighlightJob>,
-    ) -> Vec<Numbered> {
-        let mut old_no = hunk.old_start;
-        let mut new_no = hunk.new_start;
-        let mut out = Vec::with_capacity(hunk.lines.len());
-        let mut job_lines = Vec::with_capacity(hunk.lines.len());
-        for line in &hunk.lines {
+    ) -> (u32, u32) {
+        let (mut old, mut new) = start.unwrap_or_default();
+        let mut numbered = Vec::with_capacity(start.map_or(0, |_| lines.len()));
+        let mut job_lines = job.as_ref().map(|_| Vec::with_capacity(lines.len()));
+        for line in lines {
             let kind = Kind::from(line.kind);
             let id = self.lines.len() as LineId;
             let stored = Line::new(line);
-            job_lines.push((id, kind, stored.text.clone()));
+            if let Some(hunk) = &mut job_lines {
+                hunk.push((id, kind, stored.text.clone()));
+            }
             self.lines.push(stored);
-            let (old, new) = match kind {
-                Kind::Context => (Some(old_no), Some(new_no)),
-                Kind::Removed => (Some(old_no), None),
-                Kind::Added => (None, Some(new_no)),
-            };
-            old_no += old.is_some() as u32;
-            new_no += new.is_some() as u32;
-            out.push(Numbered {
-                id,
+            let old_no = (start.is_some() && kind != Kind::Added).then_some(old);
+            let new_no = (start.is_some() && kind != Kind::Removed).then_some(new);
+            let row = || Row::Line {
+                line: id,
                 kind,
-                old_no: old.filter(|_| numbered),
-                new_no: new.filter(|_| numbered),
-                pair: line.pair,
-            });
+                old_no,
+                new_no,
+            };
+            self.unified.push(row());
+            if start.is_some() {
+                self.added += u32::from(kind == Kind::Added);
+                self.removed += u32::from(kind == Kind::Removed);
+                old += u32::from(old_no.is_some());
+                new += u32::from(new_no.is_some());
+                numbered.push(Numbered {
+                    id,
+                    kind,
+                    old_no,
+                    new_no,
+                    pair: line.pair,
+                });
+            } else {
+                self.split.push(row());
+            }
         }
-        if let Some(job) = job {
-            job.hunks.push(job_lines);
+        if let (Some(job), Some(hunk)) = (job, job_lines) {
+            job.hunks.push(hunk);
         }
-        out
+        split_rows(&numbered, &mut self.split);
+        (old, new)
     }
 
     /// A conflicted file's merge structure: resolved runs as context, each
@@ -730,12 +736,6 @@ impl DiffDoc {
         expansion: &Expansion,
         job: &mut Option<HighlightJob>,
     ) {
-        let pseudo = |lines: &[DiffLine]| DiffHunk {
-            old_start: 0,
-            new_start: 0,
-            context: None,
-            lines: lines.to_vec(),
-        };
         let total = sections
             .iter()
             .filter(|section| matches!(section, ConflictSection::Region { .. }))
@@ -744,8 +744,7 @@ impl DiffDoc {
         for (i, section) in sections.iter().enumerate() {
             match section {
                 ConflictSection::Resolved { lines } => {
-                    let numbered = self.number_hunk(&pseudo(lines), false, job);
-                    self.push_lines(&numbered);
+                    self.push_lines(lines, None, job);
                 }
                 ConflictSection::Elided { lines, text } => {
                     let gap = Gap::new(i, *lines, text, expansion.get(&(file, i)));
@@ -786,24 +785,11 @@ impl DiffDoc {
                             },
                             false,
                         );
-                        let numbered = self.number_hunk(&pseudo(&side.lines), false, job);
-                        self.push_lines(&numbered);
+                        self.push_lines(&side.lines, None, job);
                     }
                 }
             }
         }
-    }
-
-    fn push_numbered(&mut self, numbered: &[Numbered]) {
-        for line in numbered {
-            self.unified.push(Row::Line {
-                line: line.id,
-                kind: line.kind,
-                old_no: line.old_no,
-                new_no: line.new_no,
-            });
-        }
-        split_rows(numbered, &mut self.split);
     }
 
     fn push_gap(
@@ -829,42 +815,17 @@ impl DiffDoc {
         // Grow toward the nearest hunk. Keep the band at the boundary
         // of the lines that are still hidden.
         let offset = if trailing { 0 } else { hidden };
-        let lines = gap
+        let lines: Vec<_> = gap
             .text
             .split_terminator('\n')
             .skip(offset as usize)
             .take(gap.shown as usize)
             .map(|text| DiffLine::plain(DiffLineKind::Context, text))
             .collect();
-        let (old, new) = start.unwrap_or_default();
-        let display = DiffHunk {
-            old_start: old + offset,
-            new_start: new + offset,
-            context: None,
-            lines,
-        };
-        let numbered = self.number_hunk(&display, start.is_some(), job);
-        if start.is_some() {
-            self.push_numbered(&numbered);
-        } else {
-            self.push_lines(&numbered);
-        }
+        let start = start.map(|(old, new)| (old + offset, new + offset));
+        self.push_lines(&lines, start, job);
         if trailing {
             self.push_both(band, false);
-        }
-    }
-
-    fn push_lines(&mut self, numbered: &[Numbered]) {
-        for line in numbered {
-            self.push_both(
-                || Row::Line {
-                    line: line.id,
-                    kind: line.kind,
-                    old_no: None,
-                    new_no: None,
-                },
-                false,
-            );
         }
     }
 }
@@ -1081,7 +1042,7 @@ fn binary_note(old: Option<u64>, new: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiji_core::snapshot::DiffSegment;
+    use jiji_core::snapshot::{DiffHunk, DiffSegment};
 
     fn line(kind: DiffLineKind, text: &str, pair: Option<u32>) -> DiffLine {
         DiffLine {
