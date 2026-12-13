@@ -4303,6 +4303,7 @@ dependencies = [
  "tree-sitter-yaml",
  "tree-sitter-zig",
  "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

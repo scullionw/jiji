@@ -5,30 +5,96 @@
 use super::*;
 use std::sync::Weak;
 
-/// Keep long, unwrapped fixed-pitch lines in small overlapping windows.
-/// The byte and column indices coincide only for ASCII after tab expansion.
-/// GPUI shapes wrapped and multi-byte text as before, with its own glyph
-/// widths and cluster boundaries. Overscan keeps ligatures at a window
-/// edge outside the viewport and shares shapes during short pans.
+/// GPUI measures fallback fonts in pixels. For long Unicode lines,
+/// interpolate the pan between two measured grapheme boundaries. The
+/// leading edge at zero and trailing edge at maximum stay exact even
+/// when the fallback font isn't a multiple of the code font's advance.
+pub(super) enum Origin {
+    Fixed(f32),
+    Measured {
+        left: usize,
+        right: usize,
+        fraction: f32,
+        screen: f32,
+    },
+}
+
+impl Origin {
+    pub(super) fn x(&self, shape: &ShapedLine) -> f32 {
+        match *self {
+            Self::Fixed(x) => x,
+            Self::Measured {
+                left,
+                right,
+                fraction,
+                screen,
+            } => {
+                let a = f32::from(shape.x_for_index(left));
+                let b = f32::from(shape.x_for_index(right));
+                screen - (a + fraction * (b - a))
+            }
+        }
+    }
+}
+
+/// Shape a small area around the visible text. Overscan keeps ligatures
+/// at a window edge outside the viewport and shares shapes during pans.
 pub(super) fn visible_span(
     line: &crate::diff::model::Line,
     span: Range<usize>,
     pan: f32,
     width: f32,
     ch: f32,
-) -> (Range<usize>, f32) {
+) -> (Range<usize>, Origin) {
     const STEP: usize = 128;
-    if span.len() <= 2048
-        || span.len() != line.text.len()
-        || line.text.len() != line.cols as usize
-        || ch <= 0.
-    {
-        return (span, -pan);
+    if span.len() != line.text.len() || ch <= 0. {
+        return (span, Origin::Fixed(-pan));
+    }
+    let stops = &line.stops;
+    if !stops.is_empty() {
+        let visible = (width - CODE_PAD_L - CODE_PAD_R).max(1.);
+        let total = line.cols as f32 * ch;
+        if total <= visible {
+            return (span, Origin::Fixed(-pan));
+        }
+        if pan >= total {
+            return (span.end..span.end, Origin::Fixed(-pan));
+        }
+        // Keep the cursor's anchor at the same fraction of the column
+        // as the thumb is along its track. Beyond a shorter cell's end
+        // keep sliding it with the rest of the file.
+        let ratio = (pan / (total - visible)).min(1.);
+        let col = ratio * line.cols as f32;
+        let hi = stops
+            .partition_point(|stop| (stop.col as f32) < col)
+            .clamp(1, stops.len() - 1);
+        let (left, right) = (stops[hi - 1], stops[hi]);
+        let from = stops
+            .partition_point(|p| p.col as f32 * ch < pan)
+            .saturating_sub(3);
+        let until =
+            (stops.partition_point(|p| p.col as f32 * ch < pan + width) + 2).min(stops.len() - 1);
+        let start = stops[from].byte;
+        return (
+            start as usize..stops[until].byte as usize,
+            Origin::Measured {
+                left: (left.byte - start) as usize,
+                right: (right.byte - start) as usize,
+                fraction: (col - left.col as f32) / (right.col - left.col) as f32,
+                screen: col * ch - pan,
+            },
+        );
+    }
+    if span.len() <= 2048 {
+        return (span, Origin::Fixed(-pan));
     }
     let from = ((pan / ch) as usize / STEP).saturating_sub(1) * STEP;
     let until = (((pan + width) / ch).ceil() as usize).next_multiple_of(STEP) + STEP;
     let from = from.min(span.end);
-    (from..until.min(span.end), from as f32 * ch - pan)
+    (
+        from..until.min(span.end),
+        Origin::Fixed(from as f32 * ch - pan),
+    )
 }
 
 type Fragment = (LineId, usize, usize, bool);

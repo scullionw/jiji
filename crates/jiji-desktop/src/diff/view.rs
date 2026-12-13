@@ -771,7 +771,7 @@ impl DiffSurface {
         layout.wrap(|id, split| {
             let width = if split { widths.1 } else { widths.0 };
             let line = &self.doc.lines[id as usize];
-            if line.text.len() == line.cols as usize {
+            if line.ascii() {
                 if line.cols as f32 * metrics.ch <= width {
                     return Wraps::Measured(Vec::new());
                 }
@@ -994,17 +994,7 @@ impl DiffSurface {
         let Some(line) = self.doc.lines.get(line as usize) else {
             return;
         };
-        // The code face is fixed-pitch: a column is a character.
-        let x_of = |byte: u32| {
-            let cols = if line.text.len() == line.cols as usize {
-                byte as usize
-            } else {
-                line.text
-                    .get(..byte as usize)
-                    .map_or(0, |head| head.chars().count())
-            };
-            CODE_PAD_L + cols as f32 * metrics.ch
-        };
+        let x_of = |byte| CODE_PAD_L + line.column(byte) as f32 * metrics.ch;
         let (from, to) = (x_of(range.start), x_of(range.end));
         let visible = self.code_width(&geo, file) - THUMB_ZONE;
         let pan = self.pan_of(file);
@@ -1133,12 +1123,8 @@ impl DiffSurface {
             // edge and respect any manual pan, including a return to zero.
             for id in model.lines.clone() {
                 let line = &self.doc.lines[id as usize];
-                if let Some(change) = line
-                    .changed
-                    .first()
-                    .filter(|_| line.text.len() == line.cols as usize)
-                {
-                    let x = change.start as f32 * metrics.ch;
+                if let Some(change) = line.changed.first() {
+                    let x = line.column(change.start) as f32 * metrics.ch;
                     let width = self.code_width(&geo, file);
                     if x > width - THUMB_ZONE - CODE_PAD_L - CODE_PAD_R {
                         return (x - width / 3.).clamp(0., max);
@@ -1622,7 +1608,7 @@ impl DiffSurface {
                     self.layout()
                         .fragment(id, part, self.doc.lines[id as usize].text.len());
                 let file = self.layout().file_of(row);
-                let (range, dx) = shaping::visible_span(
+                let (range, origin) = shaping::visible_span(
                     &self.doc.lines[id as usize],
                     range,
                     self.pan_of(file),
@@ -1642,7 +1628,7 @@ impl DiffSurface {
                 let line = self
                     .shaped
                     .code(&self.doc, id, range, metrics, &theme, window);
-                start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L + dx)))
+                start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L + origin.x(line))))
             }
             _ => 0,
         };
@@ -2286,11 +2272,11 @@ impl DiffSurface {
                     for part in first_part..last_part {
                         let y = top + part as f32 * layout.line_h;
                         let span = layout.fragment(id, part, line.text.len());
-                        let (span, dx) =
+                        let (span, origin) =
                             shaping::visible_span(line, span, pan, end - code_x, metrics.ch);
-                        let origin_x = code_x + CODE_PAD_L + dx;
                         let text = (!span.is_empty())
                             .then(|| shaped.code(doc, id, span.clone(), metrics, theme, window));
+                        let origin_x = code_x + CODE_PAD_L + text.map_or(0., |t| origin.x(t));
                         let x_at = |index: usize| {
                             origin_x
                                 + text.as_ref().map_or(0., |t| {
@@ -3571,6 +3557,57 @@ mod tests {
             cx.simulate_resize(gpui::size(px(width - 120.), px(650.)));
             cx.run_until_parked();
             surface.read_with(cx, |s, _| assert_eq!(s.scroll_y, 0.));
+        }
+    }
+
+    #[gpui::test]
+    fn reaching_the_end_of_a_long_unicode_line_hits_the_displayed_source(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::testing::scratch("diff-unicode-pan");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        cx.simulate_resize(gpui::size(px(900.), px(650.)));
+        for body in ["日本語が分かります。", "👩‍💻👩‍👩‍👧‍👦 é東京 ", "ab🇨🇦cd"]
+        {
+            let text = format!("{} LAST", body.repeat(1_000));
+            let first = text.len() - 4;
+            let prepared = Prepared::new(Arc::new(diff_of(&[("log", None, &[&text])])));
+            surface.update(cx, |s, cx| s.set_doc(&prepared, false, cx));
+            cx.run_until_parked();
+            surface.update(cx, |s, cx| {
+                assert_eq!(s.set_find("last", cx), 1);
+                s.reveal_match(cx);
+            });
+            cx.run_until_parked();
+            let at = surface.read_with(cx, |s, _| {
+                let geo = s.geo.unwrap();
+                let row = s.layout().row_of_line(0, 0).unwrap();
+                let line = &s.doc.lines[0];
+                let ch = s.metrics.as_ref().unwrap().ch;
+                assert_eq!(line.column(first as u32) + 4, line.cols);
+                assert_eq!(s.pan_of(0), s.max_pan(0));
+                let (span, _) = shaping::visible_span(
+                    line,
+                    0..text.len(),
+                    s.pan_of(0),
+                    s.code_width(&geo, 0),
+                    ch,
+                );
+                assert!(span.len() < 2048 && span.end == text.len());
+                point(
+                    px(geo.right - CODE_PAD_R - 4. * ch),
+                    px(geo.top + s.layout().tops[row] + 3.),
+                )
+            });
+            cx.simulate_click(at, gpui::Modifiers::none());
+            surface.update(cx, |s, _| {
+                let mut selection = s.selection.unwrap();
+                assert_eq!(selection.anchor.col, first);
+                selection.head.col += 4;
+                s.selection = Some(selection);
+                assert_eq!(s.selected_text().as_deref(), Some("LAST"));
+            });
         }
     }
 

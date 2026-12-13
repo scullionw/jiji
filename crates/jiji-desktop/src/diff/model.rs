@@ -76,6 +76,7 @@ pub struct Line {
     /// unchanged segments: a wholly added/removed line stays a flat tint.
     pub changed: Vec<Range<u32>>,
     pub cols: u32,
+    pub(super) stops: Box<[super::columns::Stop]>,
 }
 
 impl Line {
@@ -118,11 +119,13 @@ impl Line {
                 .collect::<String>()
                 .into_boxed_str()
         });
+        let (cols, stops) = super::columns::measure(&text, col);
         Self {
             text: text.into(),
             source,
             changed,
-            cols: col as u32,
+            cols,
+            stops,
         }
     }
 
@@ -1069,6 +1072,7 @@ impl Prepared {
                     288 + line.text.len() * 2
                         + line.source.as_ref().map_or(0, |s| s.len())
                         + line.changed.capacity() * 8
+                        + std::mem::size_of_val(&*line.stops)
                 })
                 .sum::<usize>();
         Self(Arc::new(PreparedInner {
