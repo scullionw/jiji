@@ -27,3 +27,6 @@ whoami.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"

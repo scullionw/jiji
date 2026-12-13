@@ -28,6 +28,9 @@ pub struct Args {
     /// Allow request preview via configured remotes and, with --workspace-dir, checkout
     #[arg(long)]
     requests: bool,
+    /// Add workspace-scoped navigation in the running Jiji desktop
+    #[arg(long)]
+    desktop: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +128,54 @@ fn tools(args: &Args) -> Vec<Value> {
             true,
         ),
     ];
+    if args.desktop {
+        list.push(tool(
+            "desktop_selection",
+            "Read the selected change and visible file in this workspace, without opening a tab.",
+            &[],
+            &[],
+            true,
+        ));
+        if !args.read_only {
+            list.extend([
+                tool(
+                    "desktop_open",
+                    "Open this workspace in the running desktop.",
+                    &[],
+                    &[],
+                    false,
+                ),
+                tool(
+                    "desktop_overview",
+                    "Open the overview window in the running desktop.",
+                    &[],
+                    &[],
+                    false,
+                ),
+                tool(
+                    "desktop_revset",
+                    "Show a temporary graph filter. Does not change the saved lens.",
+                    &["revset"],
+                    &[],
+                    false,
+                ),
+                tool(
+                    "desktop_select",
+                    "Show a revision. Optionally require a matching commit ID.",
+                    &[],
+                    &["revision", "commit_id"],
+                    false,
+                ),
+                tool(
+                    "desktop_show_file",
+                    "Jump to a changed file. Optionally require a matching commit ID.",
+                    &["path"],
+                    &["revision", "commit_id"],
+                    false,
+                ),
+            ]);
+        }
+    }
     if args.requests {
         list.push(tool("request_preview","Look up the advertised head of a PR or MR by URL, #number or !number. Only configured Git remotes are used.",
             &["request"], &["remote"], true));
@@ -221,6 +272,24 @@ impl Server<'_> {
         let limit = args["limit"].as_u64().unwrap_or(30) as usize;
         let path = string("path");
         let vcs = self.vcs;
+        if name.starts_with("desktop_") {
+            use crate::desktop::Navigation;
+            let action = match name {
+                "desktop_open" => Navigation::Open,
+                "desktop_selection" => Navigation::Selection,
+                "desktop_overview" => Navigation::Overview,
+                "desktop_revset" => Navigation::Revset {
+                    expression: string("revset").to_owned(),
+                },
+                "desktop_select" | "desktop_show_file" => Navigation::Select {
+                    revision: rev.to_owned(),
+                    file: args["path"].as_str().map(str::to_owned),
+                    commit_id: args["commit_id"].as_str().map(str::to_owned),
+                },
+                _ => return Err(Error::usage("Unknown desktop request")),
+            };
+            return crate::desktop::send(vcs, action);
+        }
         if matches!(name, "request_preview" | "request_checkout") {
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let network = std::env::var("JIJI_OFFLINE").as_deref() != Ok("1");

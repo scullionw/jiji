@@ -12,6 +12,7 @@ pub mod backend;
 pub mod bisect;
 pub mod checkout;
 pub mod completion;
+pub mod control;
 pub mod convergence;
 pub mod formatting;
 pub mod funcname;

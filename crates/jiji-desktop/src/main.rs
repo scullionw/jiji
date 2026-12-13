@@ -195,6 +195,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the main window opens");
             cx.update(|cx| {
+                app::app(cx).update(cx, |model, cx| model.start_navigation(window.into(), cx));
                 if headless {
                     headless::pump_frames(window.into(), cx);
                 } else {
@@ -217,7 +218,13 @@ fn main() {
         cx.on_app_quit(|cx| {
             diagnostics::take_crash_mark(app::app(cx).read(cx).store.dir());
             // GPUI may keep the app global alive until process exit.
-            app::app(cx).update(cx, |m, _| drop(m.demo.take()));
+            app::app(cx).update(cx, |m, _| {
+                m.navigation = None;
+                for tab in &mut m.tabs {
+                    tab.ui.bisect = None;
+                }
+                drop(m.demo.take());
+            });
             async {}
         })
         .detach();

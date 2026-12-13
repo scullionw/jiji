@@ -920,6 +920,7 @@ impl Shell {
         let check_only = model.upstream.check_only;
         let auto_prs = model.auto_prs();
         let link_new_stacks = model.link_new_stacks();
+        let allow_navigation = model.navigation.is_some();
         let cli = model.cli.status.clone();
         let installing = model.cli.installing;
         let update_alpha = model.update.alpha;
@@ -1132,6 +1133,26 @@ impl Shell {
             .child(note(
                 "Change this per publish with --stack or --no-stack.".into(),
             ));
+        let app = self.app.clone();
+        let hint="Local programs can read the selection, open workspaces and change views. MCP needs --desktop.";
+        machine = machine
+            .child(setting_label(IconName::Terminal, "Local control", cx))
+            .child(
+                checkbox(
+                    "desktop-navigation",
+                    "Allow desktop navigation",
+                    Some(allow_navigation),
+                    cx,
+                    move |_, window, cx| {
+                        app.update(cx, |m, cx| m.toggle_navigation(window.window_handle(), cx));
+                    },
+                )
+                .mx(px(8.))
+                .h(px(26.))
+                .text_size(px(TEXT_S))
+                .child("Allow desktop navigation"),
+            )
+            .child(note(hint.into()));
         sections.push(("repository", machine));
         if let Some(cli) = cli {
             let mut machine = section().child(setting_label(IconName::Command, "Command line", cx));

@@ -1,5 +1,6 @@
 //! First-class terminal host for Jiji's shared workflow engine.
 mod args;
+mod desktop;
 mod file;
 mod mcp;
 mod output;
@@ -281,6 +282,14 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             Ok(0)
         }
         Command::File(args) => file::execute(&vcs, args, out),
+        Command::Desktop(nav) => {
+            let state = desktop::send(&vcs, nav)?;
+            out.emit(
+                &state,
+                format!("{}\n", serde_json::to_string_pretty(&state)?),
+            )?;
+            Ok(0)
+        }
         Command::Mcp(args) => mcp::serve(&vcs, args),
         Command::Review(args) => review::execute(&vcs, args, out),
         Command::Hide {

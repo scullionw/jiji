@@ -806,6 +806,20 @@ impl WorkbenchView {
             .update(cx, |surface, cx| surface.scroll_to_file(index, cx));
     }
 
+    pub(crate) fn visible_path(&self, repo: &str, id: &str, cx: &gpui::App) -> Option<String> {
+        if self.snapshot.repo_path != repo
+            || self.diff.want.as_ref()?.id != id
+            || !self.diff.fresh()
+        {
+            return None;
+        }
+        self.surface
+            .read(cx)
+            .files()
+            .get(self.diff.active_file)
+            .map(|f| f.path.to_string())
+    }
+
     fn reveal_file(&mut self, cx: &mut Context<Self>) {
         let Some((id, path)) = self.diff.open_file.take() else {
             return;

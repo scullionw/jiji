@@ -111,6 +111,19 @@ path under the allowed folder. See [review checkout](cli.md#review-a-pr-or-mr-in
    name, revision and expected commit ID. The folder must be new. It
    creates a working copy on top of the specified revision.
 
+### Let an agent show a file on screen
+
+Enable [desktop navigation](cli.md#navigate-a-running-desktop) and add
+`--desktop` to the MCP arguments. Without it, the server never connects
+to a window. The desktop must be running. Use `desktop_open` to activate
+the server’s workspace. Call `desktop_revset` with `revset` to filter it.
+Use `desktop_select` with `revision`, or `desktop_show_file` with a changed
+`path`. Both accept the full `commit_id` from a review as a guard.
+Call `desktop_selection` to check what the user sees. It reports an inactive
+workspace without exposing another tab’s selection. `desktop_overview`
+opens the local overview for the user. Only `desktop_selection` is exposed
+when combining `--read-only` and `--desktop`.
+
 ## Inspect a file
 
 With a file in the diff, press **⌘⇧I**. Choose a commit that touched the

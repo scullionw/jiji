@@ -32,6 +32,8 @@ jobs:
             tiny wide dense beyond single rename large stack
       - name: Exercise blocking tools on disposable inputs
         run: python3 scripts/test-tools.py
+      - name: Check a live CLI and MCP session against the desktop
+        run: python3 scripts/test-control.py
       - uses: actions/upload-artifact@v4
         with:
           name: review-samples

@@ -9,6 +9,28 @@ The standalone `jiji` executable and the desktop app share `jiji-core` and
 classification, `trunk()` configuration, publishing, and landing use the same
 Rust implementation. Stack commands run without a desktop window.
 
+## Navigate a running desktop
+
+Turn on **Allow desktop navigation** in Settings under Local control.
+Use the same OS account and data directory for the app and CLI. Set
+`JIJI_CONTROL=1` when starting the app for a single session instead.
+
+```sh
+jiji desktop open
+jiji desktop revset 'trunk()..@'
+jiji desktop select @-
+jiji desktop select @ --file 'src/main.rs'
+jiji desktop selection --json
+jiji desktop overview
+```
+
+Navigation uses a private local socket. Enabling it lets programs running
+as your user read the active selection and navigate Jiji. It is off on a
+fresh install. Use `-R` to target one workspace. The revset is temporary.
+Selection reports the visible file at the reading line once the diff
+loads. A jump also echoes `requested_file` while paging catches up.
+Specify `--commit-id` on select to refuse a rewritten revision.
+
 ## Clone a repository
 
 ```sh

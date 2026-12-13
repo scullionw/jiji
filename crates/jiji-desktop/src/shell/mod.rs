@@ -488,7 +488,6 @@ impl Shell {
     }
 
     /// The section view on screen, when it is a `V`.
-    #[cfg(test)]
     pub fn section<V: 'static>(&self) -> Option<Entity<V>> {
         let (_, view) = self.content.as_ref()?;
         view.clone().downcast().ok()

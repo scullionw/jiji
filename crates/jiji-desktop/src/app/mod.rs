@@ -6,6 +6,7 @@
 
 mod diffs;
 pub(crate) mod bisect;
+mod control;
 mod forge;
 mod menu;
 mod mutations;
@@ -335,6 +336,7 @@ pub struct AppModel {
     pub upstream: UpstreamUi,
     pub autoland: AutoLandUi,
     pub cli: CliUi,
+    pub navigation: Option<Task<()>>,
     pub editors: Vec<AppInfo>,
     pub terminals: Vec<AppInfo>,
     pub license: LicenseUi,
@@ -410,6 +412,7 @@ impl AppModel {
                 recent_repos: store.recent_repos(),
                 upstream: UpstreamUi::new(&store, offline),
                 cli: CliUi::new(&store),
+                navigation: None,
                 update: UpdateUi::new(&store),
                 license,
                 host,
