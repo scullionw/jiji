@@ -13,6 +13,41 @@ use crate::error::ForgeError;
 #[serde(rename_all = "camelCase")]
 pub enum ForgeProvider {
     GitHub,
+    GitLab,
+    Codeberg,
+    CursorOrigin,
+}
+
+impl ForgeProvider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+            Self::Codeberg => "Codeberg",
+            Self::CursorOrigin => "Cursor Origin",
+        }
+    }
+
+    pub fn login_help(self) -> &'static str {
+        match self {
+            Self::GitHub => "Connect here, set GITHUB_TOKEN or run gh auth login.",
+            Self::GitLab => "Connect here, set GITLAB_TOKEN or run glab auth login.",
+            Self::Codeberg => {
+                "Connect here, set CODEBERG_TOKEN or run tea login add for codeberg.org."
+            }
+            Self::CursorOrigin => "Run origin auth login or set CURSOR_ORIGIN_TOKEN.",
+        }
+    }
+
+    pub fn for_host(host: &str) -> Option<Self> {
+        match host {
+            "gitlab.com" => Some(Self::GitLab),
+            "codeberg.org" => Some(Self::Codeberg),
+            "origin.cursor.com" => Some(Self::CursorOrigin),
+            _ if is_github_host(host) => Some(Self::GitHub),
+            _ => None,
+        }
+    }
 }
 
 /// The forge-side identity of a repository, derived from one git remote.
@@ -34,15 +69,76 @@ impl ForgeRepo {
     }
 
     pub(crate) fn same_project(&self, other: &Self) -> bool {
-        self.host.eq_ignore_ascii_case(&other.host)
-            && self.owner.eq_ignore_ascii_case(&other.owner)
-            && self.name.eq_ignore_ascii_case(&other.name)
+        if self.provider != other.provider || !self.host.eq_ignore_ascii_case(&other.host) {
+            return false;
+        }
+        if self.provider == ForgeProvider::GitHub {
+            self.owner.eq_ignore_ascii_case(&other.owner)
+                && self.name.eq_ignore_ascii_case(&other.name)
+        } else {
+            self.owner == other.owner && self.name == other.name
+        }
     }
 
-    /// A watch may keep its GitHub client while the Git remote changes.
+    pub fn project_url(&self) -> String {
+        match self.provider {
+            ForgeProvider::CursorOrigin => format!("https://cursor.com/codebase/{}", self.slug()),
+            _ => format!("https://{}/{}", self.host, self.slug()),
+        }
+    }
+
+    pub fn request_url(&self, number: u64) -> String {
+        let path = match self.provider {
+            ForgeProvider::GitHub | ForgeProvider::CursorOrigin => "pull",
+            ForgeProvider::GitLab => "-/merge_requests",
+            ForgeProvider::Codeberg => "pulls",
+        };
+        format!("{}/{path}/{number}", self.project_url())
+    }
+
+    pub fn compose_url(&self, base: &str, head: &str) -> Option<String> {
+        let project = self.project_url();
+        let encoded = |branch: &str| {
+            url::form_urlencoded::byte_serialize(branch.as_bytes()).collect::<String>()
+        };
+        match self.provider {
+            ForgeProvider::GitHub => Some(format!(
+                "{project}/compare/{}...{}?expand=1",
+                encoded(base),
+                encoded(head)
+            )),
+            ForgeProvider::GitLab => {
+                let mut url = url::Url::parse(&format!("{project}/-/merge_requests/new")).ok()?;
+                url.query_pairs_mut()
+                    .append_pair("merge_request[source_branch]", head)
+                    .append_pair("merge_request[target_branch]", base);
+                Some(url.into())
+            }
+            ForgeProvider::Codeberg => Some(format!(
+                "{project}/compare/{}...{}",
+                encoded(base),
+                encoded(head)
+            )),
+            ForgeProvider::CursorOrigin => None,
+        }
+    }
+
+    pub fn no_token(&self) -> ForgeError {
+        if self.provider == ForgeProvider::GitHub {
+            ForgeError::NoToken
+        } else {
+            ForgeError::Service(format!(
+                "No {} token. {}",
+                self.provider.name(),
+                self.provider.login_help()
+            ))
+        }
+    }
+
+    /// A watch may keep its authenticated client while the Git remote changes.
     pub(crate) fn check_remote(&self, snap: &jiji_core::RepoSnapshot) -> Result<(), ForgeError> {
         let remote = configured(snap, &self.remote)?;
-        if !parse_github_url(&self.remote, &remote.url).is_some_and(|r| self.same_project(&r)) {
+        if !parse_forge_url(&self.remote, &remote.url).is_some_and(|r| self.same_project(&r)) {
             return Err(ForgeError::Plan(format!(
                 "Remote {} no longer points to {}/{}. Check the remote before continuing.",
                 self.remote,
@@ -55,6 +151,12 @@ impl ForgeRepo {
 
     /// REST API root for this repo's host.
     pub fn api_root(&self) -> String {
+        match self.provider {
+            ForgeProvider::GitLab => return "https://gitlab.com/api/v4/".to_owned(),
+            ForgeProvider::Codeberg => return "https://codeberg.org/api/v1/".to_owned(),
+            ForgeProvider::CursorOrigin => return "https://api.cursor.com/v1/origin/".to_owned(),
+            ForgeProvider::GitHub => {}
+        }
         if self.host == "github.com" {
             "https://api.github.com/".to_owned()
         } else {
@@ -113,6 +215,59 @@ pub fn parse_github_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
     })
 }
 
+/// Only recognized Git hosts get API credentials. Both origin and push URL
+/// have to resolve to the same project before the planner can push.
+pub fn parse_forge_url(remote_name: &str, url: &str) -> Option<ForgeRepo> {
+    if let Some(github) = parse_github_url(remote_name, url) {
+        return Some(github);
+    }
+    let (host, path) = split_host_and_path(url)?;
+    let host = host.to_ascii_lowercase();
+    let provider = ForgeProvider::for_host(&host)?;
+    if provider == ForgeProvider::GitHub || url.starts_with("http://") {
+        return None;
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = if provider == ForgeProvider::CursorOrigin {
+        path.strip_prefix("git/").unwrap_or(path)
+    } else {
+        path
+    };
+    let (owner, name) = path.rsplit_once('/')?;
+    if (provider != ForgeProvider::GitLab && owner.contains('/'))
+        || !path.split('/').all(|s| {
+            !matches!(s, "" | "." | "..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    {
+        return None;
+    }
+    Some(ForgeRepo {
+        provider,
+        host,
+        owner: owner.to_owned(),
+        name: name.to_owned(),
+        remote: remote_name.to_owned(),
+    })
+}
+
+pub fn detect_forge_repo<'a>(
+    remotes: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<ForgeRepo> {
+    remotes
+        .into_iter()
+        .filter_map(|(name, url)| parse_forge_url(name, url))
+        .min_by(|a, b| {
+            (remote_rank(&a.remote), &a.remote).cmp(&(remote_rank(&b.remote), &b.remote))
+        })
+}
+
+pub fn no_forge_remote() -> ForgeError {
+    ForgeError::Service("No GitHub, GitLab, Codeberg or Cursor Origin remote was found.".into())
+}
+
 fn configured<'a>(
     snapshot: &'a jiji_core::RepoSnapshot,
     name: &str,
@@ -128,17 +283,18 @@ fn configured<'a>(
 /// to the same GitHub repository, never another project or a mirror.
 pub(crate) fn check_push(snapshot: &jiji_core::RepoSnapshot, name: &str) -> Result<(), ForgeError> {
     let remote = configured(snapshot, name)?;
-    let repo = parse_github_url(name, &remote.url);
+    let repo = parse_forge_url(name, &remote.url);
     let matches = match (&repo, remote.push_url.as_deref()) {
         (Some(repo), Some(push)) => {
-            parse_github_url(name, push).is_some_and(|target| repo.same_project(&target))
+            parse_forge_url(name, push).is_some_and(|target| repo.same_project(&target))
         }
         // Plain Git Ship still requires exactly one destination. A malformed
         // GitHub remote cannot silently become a plain Git target.
         (None, Some(push)) => {
             push == remote.url
-                && !split_host_and_path(push)
-                    .is_some_and(|(h, _)| is_github_host(&h.to_ascii_lowercase()))
+                && !split_host_and_path(push).is_some_and(|(h, _)| {
+                    ForgeProvider::for_host(&h.to_ascii_lowercase()).is_some()
+                })
         }
         (_, None) => false,
     };
@@ -218,6 +374,41 @@ fn strip_ssh_port(host: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_forge_is_addressed_by_exact_host_and_project() {
+        let gl = detect_forge_repo([
+            ("upstream", "git@github.com:me/proj.git"),
+            ("origin", "ssh://git@gitlab.com:22/team/sub/proj.git"),
+        ])
+        .unwrap();
+        assert_eq!(gl.owner, "team/sub");
+        assert_eq!(
+            gl.request_url(3),
+            "https://gitlab.com/team/sub/proj/-/merge_requests/3"
+        );
+        let url = url::Url::parse(&gl.compose_url("main", "a/b&c").unwrap()).unwrap();
+        assert_eq!(url.query_pairs().next().unwrap().1, "a/b&c");
+        let cb = parse_forge_url("origin", "git@codeberg.org:me/proj.git").unwrap();
+        assert_eq!(cb.request_url(9), "https://codeberg.org/me/proj/pulls/9");
+        let cursor =
+            parse_forge_url("origin", "https://origin.cursor.com/git/me/proj.git").unwrap();
+        assert_eq!(
+            cursor.request_url(20),
+            "https://cursor.com/codebase/me/proj/pull/20"
+        );
+        assert!(cursor.compose_url("main", "topic").is_none());
+        for url in [
+            "https://gitlab.com.evil.invalid/team/x",
+            "https://codeberg.org/a/b/c",
+            "https://u:p@gitlab.com/a/b",
+            "https://gitlab.com/a/../b",
+            "git@origin.cursor.com:a/b?q",
+        ] {
+            assert!(parse_forge_url("origin", url).is_none(), "{url}");
+        }
+        assert!(parse_github_url("origin", "https://gitlab.com/a/b").is_none());
+    }
 
     fn repo(url: &str) -> Option<ForgeRepo> {
         parse_github_url("origin", url)

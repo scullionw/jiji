@@ -1139,14 +1139,7 @@ fn auth(command: AuthCommand, out: &mut Output) -> Result<i32> {
                     source: Some(token.source),
                     login: Some(login.clone()),
                 },
-                format!(
-                    "Connected as @{login} via {}\n",
-                    match token.source {
-                        TokenSource::Keychain => "the system keychain",
-                        TokenSource::Environment => "the environment",
-                        TokenSource::GhCli => "the gh CLI",
-                    }
-                ),
+                format!("Connected as @{login} via {}\n", token.source.description()),
             )?;
         }
         AuthCommand::Login { .. } => {

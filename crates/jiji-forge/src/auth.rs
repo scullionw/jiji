@@ -1,4 +1,4 @@
-//! GitHub authentication: where the token lives and how it resolves.
+//! Forge authentication by service host.
 //!
 //! Jiji's own storage is the system keychain (macOS Keychain Services via
 //! the `keyring` crate) — the desktop-app equivalent of `gh auth login`.
@@ -9,12 +9,14 @@
 //! clears the keychain).
 
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{atomic::AtomicBool, Mutex};
+use std::time::Duration;
+use jiji_core::process::{executable, run};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::ForgeError;
-use crate::remote::ForgeRepo;
+use crate::remote::{ForgeRepo, ForgeProvider};
 
 /// Where the active token came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +28,22 @@ pub enum TokenSource {
     Environment,
     /// Read from the `gh` CLI's credential store (`gh auth token`).
     GhCli,
+    GlabCli,
+    TeaCli,
+    OriginCli,
+}
+
+impl TokenSource {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Keychain => "the system keychain",
+            Self::Environment => "the environment",
+            Self::GhCli => "the gh CLI",
+            Self::GlabCli => "the glab CLI",
+            Self::TeaCli => "the tea CLI",
+            Self::OriginCli => "the origin CLI",
+        }
+    }
 }
 
 /// Authentication state for the UI: which token would be used, and the
@@ -142,15 +160,18 @@ impl TokenStore for MemoryTokenStore {
 /// the keychain is locked) and is logged, not returned.
 pub fn resolve_token(store: &dyn TokenStore) -> Result<Option<ResolvedToken>, ForgeError> {
     resolve_token_impl(store, &|var| std::env::var(var).ok(), &|| {
-        gh_auth_token(store.host())
+        cli_token(store.host())
     })
 }
 
 fn resolve_token_impl(
     store: &dyn TokenStore,
     env: &dyn Fn(&str) -> Option<String>,
-    gh: &dyn Fn() -> Option<String>,
+    cli: &dyn Fn() -> Option<String>,
 ) -> Result<Option<ResolvedToken>, ForgeError> {
+    let Some(service) = ForgeProvider::for_host(store.host()) else {
+        return Ok(None);
+    };
     match store.get() {
         Ok(Some(token)) => {
             return Ok(Some(ResolvedToken {
@@ -161,52 +182,89 @@ fn resolve_token_impl(
         Ok(None) => {}
         Err(err) => log::warn!("keychain token read failed; trying fallbacks: {err}"),
     }
-    // GH_HOST is gh's default destination. It doesn't change the scope
-    // of the public GitHub token variables.
-    if store.host() == "github.com" {
-        if let Some(token) = ["GITHUB_TOKEN", "GH_TOKEN"]
-            .into_iter()
-            .filter_map(env)
-            .find(|t| !t.is_empty())
-        {
-            return Ok(Some(ResolvedToken {
-                token,
-                source: TokenSource::Environment,
-            }));
-        }
-    }
-    if let Some(token) = gh() {
+    // No public token variable applies to an enterprise host. Never fall
+    // back to another forge's CLI just because an environment key is unset.
+    let keys: &[&str] = match store.host() {
+        "github.com" => &["GITHUB_TOKEN", "GH_TOKEN"],
+        "gitlab.com" => &["GITLAB_TOKEN", "GLAB_TOKEN"],
+        "codeberg.org" => &["CODEBERG_TOKEN", "FORGEJO_TOKEN"],
+        "origin.cursor.com" => &["CURSOR_ORIGIN_TOKEN"],
+        _ => &[],
+    };
+    if let Some(token) = keys
+        .iter()
+        .filter_map(|key| env(key))
+        .find(|t| !t.trim().is_empty())
+    {
         return Ok(Some(ResolvedToken {
-            token,
-            source: TokenSource::GhCli,
+            token: token.trim().to_owned(),
+            source: TokenSource::Environment,
         }));
     }
-    Ok(None)
+    Ok(cli().map(|token| ResolvedToken {
+        token,
+        source: match service {
+            ForgeProvider::GitHub => TokenSource::GhCli,
+            ForgeProvider::GitLab => TokenSource::GlabCli,
+            ForgeProvider::Codeberg => TokenSource::TeaCli,
+            ForgeProvider::CursorOrigin => TokenSource::OriginCli,
+        },
+    }))
 }
 
-/// `gh auth token`, looked up like the merge tool looks up Sublime Merge:
-/// PATH first, then the usual install locations — GUI-launched macOS apps
-/// get launchd's minimal PATH, which misses Homebrew.
-fn gh_auth_token(host: &str) -> Option<String> {
-    const CANDIDATES: [&str; 3] = ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"];
-    for program in CANDIDATES {
-        let Ok(output) = Command::new(program)
-            .args(["auth", "token", "--hostname", host])
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_TOKEN")
-            .output()
-        else {
-            continue;
-        };
-        if !output.status.success() {
-            // gh exists but has no token; the other candidates are the same
-            // binary, so stop here.
+/// Read only the selected host's noninteractive CLI credential. Never log
+/// output or include the returned credential in an argument or an error.
+fn cli_token(host: &str) -> Option<String> {
+    let (program, args): (_, &[&str]) = match ForgeProvider::for_host(host)? {
+        ForgeProvider::GitHub => ("gh", &["auth", "token", "--hostname", host]),
+        ForgeProvider::GitLab => ("glab", &["config", "get", "token", "--host", host]),
+        ForgeProvider::Codeberg => ("tea", &["login", "helper", "get"]),
+        ForgeProvider::CursorOrigin => ("origin", &["auth", "token"]),
+    };
+    let binary = executable(program).ok().or_else(|| {
+        ["/opt/homebrew/bin", "/usr/local/bin"]
+            .into_iter()
+            .map(|dir| std::path::Path::new(dir).join(program))
+            .find(|p| p.is_absolute() && p.is_file())
+    })?;
+    let mut command = Command::new(binary);
+    command
+        .args(args)
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GLAB_PROMPT_DISABLED", "1");
+    let input = (host == "codeberg.org").then(|| b"protocol=https\nhost=codeberg.org\n\n".to_vec());
+    let output = run(
+        &mut command,
+        input,
+        64 * 1024,
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+    )
+    .ok()?;
+    if !output.success() || output.truncated {
+        return None;
+    }
+    parse_cli_token(host, std::str::from_utf8(&output.stdout).ok()?)
+}
+
+fn parse_cli_token(host: &str, output: &str) -> Option<String> {
+    let token = if host == "codeberg.org" {
+        if output
+            .lines()
+            .filter_map(|line| line.strip_prefix("host="))
+            .any(|name| name != host)
+        {
             return None;
         }
-        let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        return (!token.is_empty()).then_some(token);
-    }
-    None
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix("password="))?
+    } else {
+        output.trim()
+    };
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())).then(|| token.to_string())
 }
 
 #[cfg(test)]
@@ -301,6 +359,35 @@ mod tests {
             "GITHUB_TOKEN" => Some("env-token".into()),
             _ => None,
         };
+        for (host, var) in [
+            ("gitlab.com", "GITLAB_TOKEN"),
+            ("codeberg.org", "CODEBERG_TOKEN"),
+            ("origin.cursor.com", "CURSOR_ORIGIN_TOKEN"),
+        ] {
+            assert!(resolve_token_impl(&BrokenStore(host), &env, &no_gh)
+                .unwrap()
+                .is_none());
+            let token = resolve_token_impl(&BrokenStore(host), &|key| Some(key.to_owned()), &no_gh)
+                .unwrap()
+                .unwrap();
+            assert_eq!(token.token, var);
+        }
+        assert!(
+            resolve_token_impl(&BrokenStore("gitlab.com.example"), &env, &|| Some(
+                "wrong".into()
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(
+            parse_cli_token("codeberg.org", "host=codeberg.org\npassword=test\n").as_deref(),
+            Some("test")
+        );
+        assert_eq!(
+            parse_cli_token("codeberg.org", "host=elsewhere\npassword=test\n"),
+            None
+        );
+        assert_eq!(parse_cli_token("gitlab.com", "unexpected\nmessage"), None);
         let resolved = resolve_token_impl(&BrokenStore("github.com"), &env, &no_gh)
             .unwrap()
             .unwrap();

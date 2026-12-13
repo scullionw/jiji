@@ -181,8 +181,11 @@ pub fn bind_keys(cx: &mut gpui::App) {
 fn token_source_label(source: TokenSource) -> &'static str {
     match source {
         TokenSource::Keychain => "stored in your keychain",
-        TokenSource::Environment => "from GITHUB_TOKEN",
+        TokenSource::Environment => "from the environment",
         TokenSource::GhCli => "from the gh CLI",
+        TokenSource::GlabCli => "from the glab CLI",
+        TokenSource::TeaCli => "from the tea CLI",
+        TokenSource::OriginCli => "from the origin CLI",
     }
 }
 

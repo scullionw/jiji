@@ -74,7 +74,10 @@ pub use readiness::{
     execute_readiness, plan_readiness, PrDraftState, PrReadiness, ReadinessAction,
     ReadinessForge, ReadinessOutcome, ReadinessPlan, ReadinessStep, ReadinessUnchanged,
 };
-pub use remote::{detect_github_repo, no_github_remote, parse_github_url, ForgeProvider, ForgeRepo};
+pub use remote::{
+    detect_forge_repo, parse_forge_url, no_forge_remote, detect_github_repo, no_github_remote,
+    parse_github_url, ForgeProvider, ForgeRepo,
+};
 pub use ship::{
     execute_ship, plan_ship, ship_target, ShipAction, ShipForge, ShipOutcome, ShipPlan, ShipStep, ShipVcs,
     SHIPPED_WITHOUT_GITHUB,

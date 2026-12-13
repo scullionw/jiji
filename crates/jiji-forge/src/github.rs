@@ -179,6 +179,13 @@ pub struct GitHubClient {
 impl GitHubClient {
     /// A client for the host a detected repo lives on.
     pub fn for_repo(repo: &ForgeRepo, token: &str) -> Result<Self, ForgeError> {
+        if repo.provider != crate::ForgeProvider::GitHub
+            || crate::ForgeProvider::for_host(&repo.host) != Some(crate::ForgeProvider::GitHub)
+        {
+            return Err(ForgeError::Service(
+                "This remote is not a GitHub repository.".into(),
+            ));
+        }
         Self::new(repo.api_root(), repo.graphql_url(), token)
     }
 
