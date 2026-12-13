@@ -97,7 +97,6 @@ See the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/),
 [Origin API](https://docs.grok.com/build/agents-window/api/origin) and
 [Origin CLI](https://docs.grok.com/build/agents-window/origin/cli/reference/commands).
 
-
 ## Gerrit
 
 Right-click a mutable change and choose **Upload to Gerrit** or **Update
@@ -150,4 +149,3 @@ controls, plugins or email notifications.
 
 See [jj’s Gerrit workflow](https://docs.jj-vcs.dev/latest/gerrit/) and
 [Gerrit’s change refs](https://gerrit-review.googlesource.com/Documentation/intro-user.html).
-

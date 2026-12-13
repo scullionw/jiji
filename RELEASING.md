@@ -11,7 +11,9 @@ Jiji ships outside the Mac App Store through GitHub Releases. Pushing an `app-v*
 
 Jiji ships for Apple Silicon only, which keeps the download small. If another architecture is ever added, it is a separate build with its own DMG, archive and manifest entry (`JIJI_TARGET` in `scripts/bundle.sh`), never a second half of a universal binary. An Intel install finds no entry for itself in the manifest and stays on 0.5.0, the last universal release.
 
-The app binary is `jiji-desktop`, and it embeds the `jiji` command line from `crates/jiji-cli`: the `jiji` entry point the app installs forwards to it, so the DMG carries the CLI without a second executable.
+The app binary `jiji-desktop` embeds the CLI from `crates/jiji-cli`.
+The launcher forwards to that binary. A separately signed Swift helper
+in the bundle, `jiji-describe`, handles Apple Intelligence requests.
 
 Helper builds use native [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 Linux x86-64, Linux ARM64 and Windows x64 jobs have read-only permissions.
@@ -22,41 +24,58 @@ helpers installed from a trusted file or the host's PATH.
 
 ## Release flow
 
-1. Set the version in `Cargo.toml` (`[workspace.package]`); every crate inherits it.
-2. Give the version its own `## <version> - <date>` section in `CHANGELOG.md`. The workflow publishes that section as the release notes (and the notes the updater shows), and fails a tag that has none.
-3. Verify, commit, tag and push:
+1. Set the new stable version under `[workspace.package]` in `Cargo.toml`.
+   The four Jiji crates inherit it. Leave the XIM compatibility version alone.
+2. Add a matching `## <version> - <date>` section to `CHANGELOG.md`.
+   Move the release notes there from Unreleased. The workflow uses that
+   section for GitHub Releases and the app updater.
+3. Verify the new build. Run the following blocks from the repository root
+   in the same shell so the tools and cask use the same version.
 
 ```bash
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+tag="app-v$version"
 cargo test --workspace
-scripts/release-preflight app-v0.5.0
+scripts/release-preflight "$tag"
 open target/release/bundle/Jiji.app
-
-git commit -am "release 0.5.0"
-git tag app-v0.5.0
-git push origin HEAD app-v0.5.0
 ```
 
-The workflow refuses a tag that does not match the workspace version.
-
-4. The workflow leaves the release as a draft, so nothing reaches installed copies or the download link yet. Open the build it made, then publish:
+After the preflight passes and the local app works, include the updated
+lockfile in the release commit. Push the commit and tag from the release
+branch to start the workflow.
 
 ```bash
-gh release download app-v0.5.0 --pattern '*.dmg' --dir /tmp/jiji-0.5.0
-open /tmp/jiji-0.5.0/Jiji_darwin_aarch64.dmg
-
-gh release edit app-v0.5.0 --draft=false --latest
+git commit -m "release $version" -- Cargo.toml Cargo.lock CHANGELOG.md
+git tag "$tag"
+git push origin HEAD "$tag"
 ```
 
-Publishing is the moment every install is offered the update. A draft that turns out wrong costs nothing: delete it (`gh release delete app-v0.5.0 --cleanup-tag`), fix, and tag again.
-
-5. After publishing, bump the [cask](https://docs.brew.sh/Cask-Cookbook)
-in a separate commit on the default branch. Reuse the DMG you just opened.
-The script checks its bytes against the stable GitHub release and refuses
-drafts, alphas and mismatched versions.
+4. Inspect the draft and open its DMG. Check the installed copy and the
+   four SSH helper assets before publishing.
 
 ```bash
-gh api repos/scullionw/jiji/releases/tags/app-v0.5.0 | python3 scripts/update-cask.py /tmp/jiji-0.5.0/Jiji_darwin_aarch64.dmg
+downloads="$(mktemp -d)"
+gh release download "$tag" --pattern '*.dmg' --dir "$downloads"
+dmg="$downloads/Jiji_darwin_aarch64.dmg"
+open "$dmg"
+```
+
+Keep a failed build in draft until the problem is resolved. Publishing
+offers the update to installed copies and changes the latest download.
+
+```bash
+gh release edit "$tag" --draft=false --latest
+```
+
+5. Update the [cask](https://docs.brew.sh/Cask-Cookbook) in a separate
+   commit on the default branch. Reuse the DMG you tested. The script
+   checks its digest against the published asset and refuses drafts,
+   prereleases and mismatched versions.
+
+```bash
+gh api "repos/scullionw/jiji/releases/tags/$tag" | python3 scripts/update-cask.py "$dmg"
 ruby -c Casks/jiji.rb
+git diff -- Casks/jiji.rb
 ```
 
 ## Preflight
