@@ -7,6 +7,9 @@ use crate::{
 };
 
 pub fn connect(repo: Option<&ForgeRepo>, token: &str) -> Result<Box<dyn ForgeClient>, ForgeError> {
+    if let Some(repo) = repo.filter(|r| r.provider != crate::ForgeProvider::GitHub) {
+        return Ok(Box::new(crate::hosted::Hosted::new(repo, token)?));
+    }
     Ok(Box::new(match repo {
         Some(repo) => GitHubClient::for_repo(repo, token)?,
         None => GitHubClient::for_github_com(token)?,

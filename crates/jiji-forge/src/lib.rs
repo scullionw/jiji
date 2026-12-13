@@ -35,6 +35,7 @@ pub mod client;
 pub mod comment;
 pub mod error;
 pub mod github;
+mod hosted;
 pub mod land;
 pub mod naming;
 pub mod pr;

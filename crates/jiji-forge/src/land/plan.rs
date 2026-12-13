@@ -458,6 +458,12 @@ pub fn plan_land(
     options: &LandOptions,
 ) -> Result<LandPlan, ForgeError> {
     repo.check_remote(snapshot)?;
+    if options.bypass && repo.provider != crate::ForgeProvider::GitHub {
+        return Err(ForgeError::Land(format!(
+            "Bypass is unavailable on {}.",
+            repo.provider.name()
+        )));
+    }
     prs.require_complete()?;
     // A branch that was taken over has the pull request it was taken
     // over for, whatever else was opened from it since.

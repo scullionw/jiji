@@ -538,6 +538,15 @@ pub fn plan_submit(
     pr_template: Option<&PrTemplate>,
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
+    let mut options = *options;
+    if repo.provider != crate::ForgeProvider::GitHub {
+        match options.stack {
+            StackLink::Link | StackLink::Unlink => return Err(ForgeError::Plan(format!(
+                "GitHub-native stack links are unavailable on {}. Publish a dependent chain instead.",repo.provider.name()
+            ))),
+            StackLink::LinkNew | StackLink::Follow => options.stack=StackLink::Follow,
+        }
+    }
     repo.check_remote(snapshot)?;
     crate::remote::check_push(snapshot, &repo.remote)?;
     prs.require_complete()?;
@@ -812,7 +821,7 @@ pub fn plan_submit(
         head_bookmark,
         remote: repo.remote.clone(),
         base_branch: base_branch.to_owned(),
-        options: *options,
+        options,
         segments,
         actions,
         blockers,
