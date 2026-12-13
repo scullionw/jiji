@@ -31,6 +31,7 @@ mod test_support;
 pub mod auth;
 pub mod autoland;
 pub mod ci;
+pub mod client;
 pub mod comment;
 pub mod error;
 pub mod github;

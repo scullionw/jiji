@@ -426,7 +426,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             out.preflight(&output::land_plan(&plan))?;
             let side = forge.land_side();
             let outcome = execute_if_ready(args.write.dry_run, !plan.blockers.is_empty(), || {
-                execute_land(&plan, &vcs, &side)
+                execute_land(&plan, &vcs, &*side)
             })?;
             let mut text = String::new();
             if let Some(outcome) = &outcome {
@@ -495,9 +495,15 @@ fn planning_snapshot(vcs: &LocalVcs, dry_run: bool) -> Result<RepoSnapshot> {
 
 struct ForgeContext {
     repo: ForgeRepo,
-    client: GitHubClient,
+    client: Box<dyn client::ForgeClient>,
     prs: RepoPrState,
 }
+impl AutoLandPrs for ForgeContext {
+    fn open_prs(&self) -> std::result::Result<RepoPrState, ForgeError> {
+        self.client.open_prs(&self.repo)
+    }
+}
+
 impl ForgeContext {
     fn connect(snapshot: &RepoSnapshot) -> Result<Self> {
         let repo = detect_github_repo(
@@ -509,15 +515,12 @@ impl ForgeContext {
         .ok_or_else(no_github_remote)?;
         let token =
             resolve_token(&KeychainTokenStore::new(&repo.host))?.ok_or(ForgeError::NoToken)?;
-        let client = GitHubClient::for_repo(&repo, &token.token)?;
-        let prs = RepoPrState::new(client.open_prs(&repo.owner, &repo.name)?, &repo.owner);
+        let client = client::connect(Some(&repo), &token.token)?;
+        let prs = client.open_prs(&repo)?;
         Ok(Self { repo, client, prs })
     }
-    fn land_side(&self) -> LandRepoForge<'_> {
-        LandRepoForge {
-            repo: &self.repo,
-            client: &self.client,
-        }
+    fn land_side(&self) -> Box<dyn LandForge + '_> {
+        self.client.land(&self.repo)
     }
     fn land_plan(
         &self,
@@ -531,7 +534,7 @@ impl ForgeContext {
             &self.prs,
             &self.repo,
             head,
-            &self.land_side(),
+            &*self.land_side(),
             vcs,
             options,
         )?)
@@ -695,22 +698,19 @@ fn publish(vcs: &LocalVcs, args: PublishArgs, out: &mut Output) -> Result<i32> {
         .backend
         .trunk_text_file(&vcs.path, &pr_template_candidates())?
         .map(|(path, text)| PrTemplate { path, text });
-    let side = RepoForge {
-        client: &forge.client,
-        repo: &forge.repo,
-    };
+    let side = forge.client.publishing(&forge.repo);
     let plan = plan_submit(
         &snapshot,
         &forge.prs,
         &forge.repo,
         &head,
-        &side,
+        &*side,
         template.as_ref(),
         &options,
     )?;
     out.preflight(&output::submit_plan(&plan))?;
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {
-        execute_submit(&plan, vcs, &side)
+        execute_submit(&plan, vcs, &*side)
     })?;
     let mut text = String::new();
     if let Some(outcome) = &outcome {
@@ -739,11 +739,7 @@ fn take_over(vcs: &LocalVcs, args: TakeOverArgs, out: &mut Output) -> Result<i32
     let pr = match &target {
         // Asked for by number, so that one that is closed or merged is
         // told as that.
-        TakeOverTarget::Number(number) => {
-            forge
-                .client
-                .pr_by_number(&forge.repo.owner, &forge.repo.name, *number)?
-        }
+        TakeOverTarget::Number(number) => forge.client.pr(&forge.repo, *number)?,
         TakeOverTarget::Branch(branch) => {
             pr_of_branch(&forge.prs, &forge.repo.owner, branch).map_err(Error::usage)?
         }
@@ -871,12 +867,9 @@ fn readiness(
     let stacks = discover_stacks(&snapshot, Some(&forge.prs));
     let plan = plan_readiness(&select_stack(&stacks, args.head.as_deref())?, target);
     out.preflight(&output::readiness_plan(&plan))?;
-    let side = RepoForge {
-        client: &forge.client,
-        repo: &forge.repo,
-    };
+    let side = forge.client.publishing(&forge.repo);
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {
-        execute_readiness(&plan, &side)
+        execute_readiness(&plan, &*side)
     })?;
     let mut text = String::new();
     if let Some(outcome) = &outcome {
@@ -944,12 +937,13 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
     out.preflight(&output::ship_plan(&plan))?;
     // GitHub, for a plan that finishes pull requests. A plan made without
     // it has none to finish.
-    let side = forge.as_ref().map(|f| RepoForge {
-        client: &f.client,
-        repo: &f.repo,
-    });
+    let side = forge.as_ref().map(|f| f.client.publishing(&f.repo));
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {
-        execute_ship(&plan, vcs, side.as_ref().map(|side| side as &dyn ShipForge))
+        execute_ship(
+            &plan,
+            vcs,
+            side.as_deref().map(|side| side as &dyn ShipForge),
+        )
     })?;
     let mut text = String::new();
     if let Some(outcome) = &outcome {
@@ -1038,9 +1032,7 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
         return Ok(0);
     }
     let number = number.unwrap();
-    let pr = forge
-        .client
-        .pr_by_number(&forge.repo.owner, &forge.repo.name, number)?;
+    let pr = forge.client.pr(&forge.repo, number)?;
     match command {
         PrCommand::Show { .. } => out.emit(
             &pr,
@@ -1092,11 +1084,7 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
             let report = if dry_run {
                 None
             } else {
-                Some(rerun_failed_ci(
-                    &forge.client,
-                    &forge.repo,
-                    &pr.head_commit,
-                )?)
+                Some(forge.client.rerun_failed_ci(&forge.repo, &pr.head_commit)?)
             };
             let text = match &report {
                 Some(r) => {

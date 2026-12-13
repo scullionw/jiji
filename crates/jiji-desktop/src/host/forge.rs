@@ -15,11 +15,10 @@ use jiji_forge::{
     detect_github_repo, execute_land, execute_ship, execute_submit, execute_take_over,
     no_github_remote, plan_give_back, plan_land, plan_ship, plan_submit, plan_take_over,
     pr_template_candidates, resolve_token, AutoLandPrs, CiRerunReport, ForgeAuth, ForgeError,
-    ForgeRepo, ForgeStatus, GitHubClient, KeychainTokenStore, LandForge, LandOptions, LandOutcome,
-    LandPlan, LandRepoForge, PrSummary, PrTemplate, PublishStack, ReadinessForge, ReadinessPlan,
-    RepoForge, RepoPrState, ResolvedToken, ShipOutcome, ShipPlan, SubmitForge, SubmitHead,
-    SubmitOptions, SubmitOutcome, SubmitPlan, TakeOverOutcome, TakeOverPlan, TakeOverTarget,
-    TokenSource, TokenStore as _,
+    ForgeRepo, ForgeStatus, KeychainTokenStore, LandOptions, LandOutcome, LandPlan, PrSummary,
+    PrTemplate, PublishStack, ReadinessPlan, RepoPrState, ResolvedToken, ShipOutcome, ShipPlan,
+    SubmitHead, SubmitOptions, SubmitOutcome, SubmitPlan, TakeOverOutcome, TakeOverPlan,
+    TakeOverTarget, TokenSource, TokenStore as _,
 };
 
 use super::{CommandError, Host, HostResult};
@@ -51,25 +50,7 @@ pub trait Forge: Send + Sync {
     }
 }
 
-pub trait Publishing: SubmitForge + ReadinessForge + jiji_forge::ShipForge {}
-impl<T: SubmitForge + ReadinessForge + jiji_forge::ShipForge> Publishing for T {}
-
-/// What the host asks of the forge with a token in hand, and the engines'
-/// own seams over the same connection.
-pub trait ForgeClient: Send + Sync {
-    /// The login the token authenticates as.
-    fn viewer(&self) -> Result<String, ForgeError>;
-    /// The repo's open pull requests, the one batched query badges and
-    /// every plan hang on.
-    fn open_prs(&self, repo: &ForgeRepo) -> Result<RepoPrState, ForgeError>;
-    /// One pull request by number, open or not.
-    fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary, ForgeError>;
-    /// Re-run the failed CI on a pull request's head commit.
-    fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback, ForgeError>;
-    fn rerun_failed_ci(&self, repo: &ForgeRepo, head: &str) -> Result<CiRerunReport, ForgeError>;
-    fn publishing<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn Publishing + 'a>;
-    fn land<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn LandForge + 'a>;
-}
+pub use jiji_forge::client::{ForgeClient, Publishing};
 
 /// GitHub, with the user's own token: the keychain's, the environment's,
 /// or the `gh` CLI's. Every read of the user's credentials comes through
@@ -110,41 +91,7 @@ impl Forge for GitHub {
         repo: Option<&ForgeRepo>,
         token: &str,
     ) -> Result<Box<dyn ForgeClient>, ForgeError> {
-        Ok(Box::new(match repo {
-            Some(repo) => GitHubClient::for_repo(repo, token)?,
-            None => GitHubClient::for_github_com(token)?,
-        }))
-    }
-}
-
-impl ForgeClient for GitHubClient {
-    fn viewer(&self) -> Result<String, ForgeError> {
-        GitHubClient::viewer(self)
-    }
-
-    fn open_prs(&self, repo: &ForgeRepo) -> Result<RepoPrState, ForgeError> {
-        let report = GitHubClient::open_prs(self, &repo.owner, &repo.name)?;
-        Ok(RepoPrState::new(report, &repo.owner))
-    }
-
-    fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary, ForgeError> {
-        self.pr_by_number(&repo.owner, &repo.name, number)
-    }
-
-    fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback, ForgeError> {
-        self.feedback(repo, number)
-    }
-
-    fn rerun_failed_ci(&self, repo: &ForgeRepo, head: &str) -> Result<CiRerunReport, ForgeError> {
-        jiji_forge::rerun_failed_ci(self, repo, head)
-    }
-
-    fn publishing<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn Publishing + 'a> {
-        Box::new(RepoForge { client: self, repo })
-    }
-
-    fn land<'a>(&'a self, repo: &'a ForgeRepo) -> Box<dyn LandForge + 'a> {
-        Box::new(LandRepoForge { client: self, repo })
+        jiji_forge::client::connect(repo, token)
     }
 }
 
