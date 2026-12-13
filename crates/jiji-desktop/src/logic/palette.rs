@@ -269,6 +269,19 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                 .hint(at.clone())
                 .keywords("describe message commit text"),
             );
+            if snapshot.backend == "jj-lib" && !selected.is_empty {
+                items.push(
+                    item(
+                        "change.suggest",
+                        "Change",
+                        "Generate description…",
+                        IconName::Edit,
+                        intent(UiIntent::Show(crate::app::Overlay::Description)),
+                    )
+                    .hint(at.clone())
+                    .keywords("AI suggest draft commit message codex claude apple intelligence"),
+                );
+            }
         }
         items.push(
             item(

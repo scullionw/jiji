@@ -80,6 +80,23 @@ impl WorkbenchView {
                     .child(truncated(error.clone())),
             );
         }
+        if self.snapshot.backend == "jj-lib"
+            && self.header_node().is_some_and(|node| !node.is_empty)
+        {
+            row = row.child(
+                btn("editor-generate", "Suggest…")
+                    .disabled(saving)
+                    .tooltip("Preview a generated description")
+                    .on_click(|_, _, cx| {
+                        crate::app::app(cx).update(cx, |m, cx| {
+                            m.send_intent(
+                                crate::app::UiIntent::Show(crate::app::Overlay::Description),
+                                cx,
+                            )
+                        })
+                    }),
+            );
+        }
         row = row
             .child(
                 btn("editor-cancel", "Cancel")

@@ -3,6 +3,7 @@
 #
 #   scripts/bundle.sh             for this Mac, ad-hoc signed: enough to run
 #                                 it here
+#   JIJI_BUNDLE_DIR=<directory> …  write a separate Jiji.app for validation
 #   JIJI_TARGET=<rust target> …   for that target instead of this Mac's (the
 #                                 release names aarch64-apple-darwin, whatever
 #                                 it is built on)
@@ -22,7 +23,7 @@ cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 TARGET="${CARGO_TARGET_DIR:-target}"
 RESOURCES="crates/jiji-desktop/resources"
-APP="$TARGET/release/bundle/Jiji.app"
+APP="${JIJI_BUNDLE_DIR:-$TARGET/release/bundle}/Jiji.app"
 
 # Built for the oldest macOS the bundle says it runs on, so the system
 # turns away the same Macs the binary would fail on.
@@ -37,7 +38,14 @@ else
   BINARY="$TARGET/release/jiji-desktop"
 fi
 
-rm -rf "$APP"
+if [ -n "${JIJI_BUNDLE_DIR:-}" ]; then
+  if [ -e "$APP" ] || [ -L "$APP" ]; then
+    echo "Choose a fresh JIJI_BUNDLE_DIR, $APP already exists" >&2
+    exit 1
+  fi
+else
+  rm -rf "$APP"
+fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BINARY" "$APP/Contents/MacOS/jiji-desktop"
 # Drop the map to this build's object files: it only resolves on the Mac
@@ -48,9 +56,18 @@ cp "$RESOURCES/Info.plist" "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 
+# Keep Foundation Models in a small weak-linked helper. SDKs without
+# the module build the same command with an unavailable exit status.
+HELPER="$APP/Contents/MacOS/jiji-describe"
+ARCH="$(lipo -archs "$BINARY")"
+xcrun swiftc -parse-as-library -O -target "$ARCH-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
+  "$RESOURCES/Describe.swift" -o "$HELPER"
+
 if [ -n "${JIJI_SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$JIJI_SIGN_IDENTITY" "$HELPER"
   codesign --force --options runtime --timestamp --sign "$JIJI_SIGN_IDENTITY" "$APP"
 else
+  codesign --force --sign - "$HELPER"
   codesign --force --sign - "$APP"
 fi
 

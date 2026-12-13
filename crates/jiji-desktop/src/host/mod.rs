@@ -16,6 +16,7 @@
 pub mod autoland;
 pub mod cli;
 pub mod command;
+pub mod describe;
 pub mod forge;
 pub mod integrations;
 pub mod license;

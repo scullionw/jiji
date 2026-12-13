@@ -451,6 +451,7 @@ impl Shell {
                 }
                 let view = match kind {
                     Overlay::Bisect => crate::views::bisect::build(window, cx),
+                    Overlay::Description => crate::views::description::build(window, cx),
                     Overlay::Formatters => crate::views::formatters::build(window, cx),
                     Overlay::Tags => crate::views::tags::build(window, cx),
                     Overlay::Request => crate::views::request::build(window, cx),

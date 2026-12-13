@@ -341,6 +341,13 @@ impl TextInput {
         cx.notify();
     }
 
+    /// A user-accepted suggestion is one undoable edit.
+    pub fn replace_all(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.last_edit = None;
+        self.edit(0..self.text.len(), text, cx);
+        self.last_edit = None;
+    }
+
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selection = 0..self.text.len();
         self.reversed = false;

@@ -169,3 +169,37 @@ project that uses Cargo, try `cargo test --locked regression_name`.
   locally per workspace, except in the demo. Commands and output are
   never saved. Resume in the palette after restarting. **End search**
   forgets the checkpoint.
+
+## Suggesting a description
+
+Open **Generate description** in the palette, or choose Suggest in the
+description editor. Jiji prepares a local title from the change’s paths
+and statuses. No sign-in is required. **Use in editor** replaces the draft
+in a single undoable edit. Review and save with Command-Return. Saving
+checks that this is still the same commit, including after an external edit.
+
+You can also choose optional providers. Click to enable them in the order
+Jiji should try them. Click again to remove one. Jiji remembers that order
+on this machine. The first successful reply wins. If the providers fail,
+the local summary stays available. Each attempt has a 75-second timeout.
+No provider runs from opening the palette, selecting a change, or editing
+a draft.
+
+- The macOS app can use the [on-device language model](https://developer.apple.com/documentation/foundationmodels/generating-content-and-performing-tasks-with-foundation-models)
+  on supported Macs with Apple Intelligence available. The bundled helper
+  is optional for source builds. A plain Cargo build omits it.
+- [Codex CLI](https://developers.openai.com/codex/noninteractive/) and
+  [Claude Code](https://code.claude.com/docs/en/cli-reference) use your
+  existing command-line installations and accounts. Install and authenticate
+  the CLI separately. Jiji invokes non-interactive commands in an empty
+  temporary directory. Codex runs in read-only, ephemeral mode without
+  user config. Claude runs with built-in tools, slash commands, hooks and
+  session persistence disabled. Jiji does not configure your accounts.
+
+Read the entire sample before choosing **Send sample and generate**.
+Each enabled CLI in the fallback order may send this input to its service
+and incur charges. The visible prompt contains up to 5,600 UTF-8 bytes
+with paths and a sample of added and removed lines. Choose Names only to
+omit patch lines. Jiji skips some likely credential paths and lines, but
+names and content can still contain secrets. Use only the local summary
+for sensitive work. `JIJI_OFFLINE=1` disables both external CLIs.

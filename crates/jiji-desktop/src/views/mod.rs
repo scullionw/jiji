@@ -7,6 +7,7 @@ pub mod checkout;
 pub mod command;
 mod dialog;
 pub mod bisect;
+pub mod description;
 pub mod formatters;
 pub mod feedback;
 pub mod menu;

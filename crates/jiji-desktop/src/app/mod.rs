@@ -114,6 +114,10 @@ pub enum WorkbenchMode {
 /// acting; intents it does not own it leaves alone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiIntent {
+    UseDescription {
+        commit: String,
+        text: String,
+    },
     Describe,
     Bookmark,
     Rebase,
@@ -286,6 +290,7 @@ pub enum AppEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
     Bisect,
+    Description,
     Formatters,
     Tags,
     Overview,

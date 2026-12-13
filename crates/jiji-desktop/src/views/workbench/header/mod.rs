@@ -93,6 +93,8 @@ pub(super) struct HeaderState {
     draft_restored: bool,
     /// The (repo, change, description) the open editor started from.
     editing_from: Option<(String, String, String)>,
+    /// Pin the description to the revision that opened the editor.
+    editing_commit: String,
     bookmark_name: Entity<TextInput>,
     rename: Entity<TextInput>,
     rebase_mode: RebaseMode,
@@ -179,6 +181,7 @@ impl HeaderState {
             }),
             draft_restored: false,
             editing_from: None,
+            editing_commit: String::new(),
             bookmark_name: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .placeholder("new-bookmark-name")
@@ -618,6 +621,7 @@ impl WorkbenchView {
             return;
         };
         let (id, description) = (node.id.clone(), node.description.clone());
+        let commit = node.commit_id.clone();
         let repo = self.snapshot.repo_path.clone();
         let kept = self
             .app
@@ -629,6 +633,7 @@ impl WorkbenchView {
         self.header.draft_restored = kept.is_some();
         let text = kept.unwrap_or_else(|| description.clone());
         self.header.editing_from = Some((repo, id, description));
+        self.header.editing_commit = commit;
         self.header.tray = Tray::Edit;
         self.header.error = None;
         self.header.more.close(window, cx);
@@ -700,9 +705,17 @@ impl WorkbenchView {
         };
         let text = self.header.editor.read(cx).text().to_owned();
         let change = id.clone();
+        let commit = self.header.editing_commit.clone();
         let task = self.app.update(cx, |model, cx| {
             model.mutate(cx, move |backend, path| {
-                backend.describe(path, &change, &text)
+                backend.edit_metadata(
+                    path,
+                    &change,
+                    jiji_core::snapshot::MetadataEdit::DescribeVersion {
+                        text: &text,
+                        commit: &commit,
+                    },
+                )
             })
         });
         let app = self.app.clone();
@@ -1168,6 +1181,24 @@ impl WorkbenchView {
         let avail = action_availability(&self.snapshot, node);
         let id = node.id.clone();
         match intent {
+            UiIntent::UseDescription { commit, text } if avail.describe => {
+                if !commit.starts_with(&node.commit_id) || self.header.acting {
+                    self.app.update(cx, |model, cx| {
+                        model.set_error("The change moved. Generate a new suggestion.", cx)
+                    });
+                    return;
+                }
+                if self.header.tray != Tray::Edit {
+                    self.open_editor(window, cx);
+                }
+                self.header.editing_commit = commit;
+                self.header.editor.update(cx, |editor, cx| {
+                    editor.replace_all(&text, cx);
+                    editor.focus(window, cx);
+                });
+                self.header.error = None;
+                cx.notify();
+            }
             UiIntent::Describe if avail.describe && self.header.tray != Tray::Edit => {
                 self.open_editor(window, cx)
             }
