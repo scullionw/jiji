@@ -9,6 +9,7 @@ on:
       - "Cargo.*"
       - "scripts/package-beta.py"
       - "scripts/test-control.py"
+      - "scripts/test-windows.py"
       - "skills/jiji-review/**"
 
 permissions:
@@ -61,7 +62,9 @@ jobs:
         run: cargo build --release --locked -p jiji-cli -p jiji-desktop
       - name: Exercise the shipping window and CLI together under X11
         if: runner.os == 'Linux'
-        run: xvfb-run -a python3 scripts/test-control.py --windowed
+        run: |
+          xvfb-run -a python3 scripts/test-control.py --windowed
+          xvfb-run -a python3 scripts/test-windows.py --windowed
       - name: Assemble portable beta and checksum
         run: python scripts/package-beta.py
       - uses: actions/upload-artifact@v4

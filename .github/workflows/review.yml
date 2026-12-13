@@ -57,6 +57,8 @@ jobs:
           cargo build --locked --release -p jiji-core --bin jiji-ssh
           python3 scripts/test-ssh-install.py
           python3 scripts/test-ssh.py
+      - name: Restore independent windows and finish the offline landing walkthrough
+        run: python3 scripts/test-windows.py
       - name: Check a live CLI and MCP session against the desktop
         run: python3 scripts/test-control.py
       - uses: actions/upload-artifact@v4

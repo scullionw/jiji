@@ -21,6 +21,31 @@ the selected query, plus anchors. **Load older changes** extends the
 window in steps of 1,000. Refresh and edits keep that window. Selecting
 a different view or closing the repository resets it.
 
+## Windows and tabs
+
+Use **⌘N** for a new window, **⌘T** for a tab, **⌘W** to close a tab and
+**⌘⇧W** to close a window. On Linux and Windows use Ctrl in place of ⌘.
+From a local workspace, choose **Open this repository in a new window**
+in the command palette to compare two changes or views side by side.
+
+A second view of a checkout sees the same files and repository history.
+Each window has its own tabs, selection, dialogs and undo preview. Use a
+separate jj workspace if you need independent working copies. Preferences,
+recent projects, pinned entries and local review notes are shared. The
+overview includes permanent local checkouts open in other windows.
+
+Quit with the windows open to restore their local tabs and positions on
+the next launch. Closing one window while another is open removes the
+closed window from the saved session. A running auto-land watch belongs
+to its window. Closing that window stops the watch after the current
+round. Check the saved job before resuming. Demos, empty tabs and SSH
+sessions are temporary. Desktop control and the MCP navigation tools
+target the front window and keep the target fixed during a request.
+
+On macOS, right-click Jiji in the Dock to open a new window, show the
+repository list or reopen a recent local project. Stars identify pinned
+repositories. If a project is already open, its window comes forward.
+
 ## Keyboard shortcuts
 
 Press **⌘/** or choose **Keyboard shortcuts** from Help, Settings or
