@@ -260,7 +260,7 @@ enum HunkPick {
 /// the surface — refused, because rewriting anyway could touch content
 /// the user never saw. Binary and oversized files are refused too: their
 /// hunks were never rendered, so there are no coordinates to trust.
-fn splice_hunks(
+pub(super) fn splice_hunks(
     before_content: &[u8],
     after_content: &[u8],
     wanted: &[SplitHunk],

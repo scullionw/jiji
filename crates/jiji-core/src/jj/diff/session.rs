@@ -565,7 +565,7 @@ impl DiffStat {
 }
 
 impl DiffBudget {
-    fn new(expanded: bool) -> Self {
+    pub(super) fn new(expanded: bool) -> Self {
         Self {
             lines: if expanded {
                 EXPANDED_LINES

@@ -32,6 +32,7 @@ fn entry_status(
 
 mod session;
 mod session_cache;
+pub mod tool;
 pub use session::{DiffSession, DiffStat};
 pub(super) use session::ReadCache;
 
@@ -158,6 +159,17 @@ fn file_diff_content(
     }
     let left = pollster::block_on(git_diff_part(path, values.before, options)).map_err(snapshot_err)?;
     let right = pollster::block_on(git_diff_part(path, values.after, options)).map_err(snapshot_err)?;
+    diff_parts(path, renamed_from, left, right, mode, budget)
+}
+
+fn diff_parts(
+    path: &RepoPath,
+    renamed_from: Option<&str>,
+    left: GitDiffPart,
+    right: GitDiffPart,
+    mode: LineCompareMode,
+    budget: &mut DiffBudget,
+) -> Result<FileDiffContent, BackendError> {
     if left.content.is_binary || right.content.is_binary {
         // Compare as pictures when every present side sits at an image
         // path. Gated on binary content so image-named text (an LFS
@@ -299,6 +311,20 @@ fn conflict_diff_content(
         return None;
     };
 
+    conflict_sections(
+        &hunks,
+        |i| file.labels.get_add(i).map(str::to_owned),
+        || conflicts::revision(file, &options.merge),
+        budget,
+    )
+}
+
+fn conflict_sections<T: AsRef<[u8]>>(
+    hunks: &[Merge<T>],
+    label: impl Fn(usize) -> Option<String>,
+    revision: impl FnOnce() -> Option<String>,
+    budget: &mut DiffBudget,
+) -> Option<FileDiffContent> {
     let mut sections = Vec::new();
     let mut truncated = false;
     for (index, hunk) in hunks.iter().enumerate() {
@@ -309,7 +335,7 @@ fn conflict_diff_content(
             } else {
                 DIFF_CONTEXT_LINES
             };
-            let mut lines = content.split_inclusive(|b| *b == b'\n');
+            let mut lines = content.as_ref().split_inclusive(|b| *b == b'\n');
             let count = lines.clone().count();
             let skip = count.saturating_sub(head + tail);
             let Some(remaining) = budget.lines.checked_sub(count - skip) else {
@@ -349,8 +375,8 @@ fn conflict_diff_content(
                 .map(|(index, side)| {
                     let base = bases[index.min(bases.len() - 1)];
                     Some(ConflictSideDiff {
-                        label: file.labels.get_add(index).map(str::to_owned),
-                        lines: conflict_side(base, side, &mut remaining)?,
+                        label: label(index),
+                        lines: conflict_side(base.as_ref(), side.as_ref(), &mut remaining)?,
                     })
                 })
                 .collect::<Option<_>>();
@@ -363,9 +389,7 @@ fn conflict_diff_content(
         }
     }
     Some(FileDiffContent::Conflict {
-        revision: (!truncated)
-            .then(|| conflicts::revision(file, &options.merge))
-            .flatten(),
+        revision: (!truncated).then(revision).flatten(),
         sections,
         truncated,
     })

@@ -74,7 +74,7 @@ use crate::snapshot::*;
 
 mod conflicts;
 mod diff;
-pub use diff::{DiffSession, DiffStat};
+pub use diff::{tool, DiffSession, DiffStat};
 mod graph;
 pub mod hidden;
 mod history;
