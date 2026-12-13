@@ -54,6 +54,7 @@ impl DiffKey {
         let read = self.clone();
         executor
             .spawn_with_priority(priority, async move {
+                crate::headless::timing("worker", &read.id, 0);
                 let path = Path::new(&read.repo);
                 if let Some(reader) = host.backend_for(path).paged_diff(
                     path,
@@ -62,7 +63,10 @@ impl DiffKey {
                     &read.id,
                     read.ignore_whitespace,
                 )? {
-                    return Ok(crate::diff::page::Page::first(reader)?);
+                    crate::headless::timing("index", &read.id, reader.file_count());
+                    let first = crate::diff::page::Page::first(reader)?;
+                    crate::headless::timing("prepared", &read.id, first.doc().lines.len());
+                    return Ok(first);
                 }
                 let diff = host.backend_for(path).diff_at_operation(
                     path,

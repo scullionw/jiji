@@ -1719,6 +1719,10 @@ impl DiffSurface {
         if self.layout().rows.is_empty() {
             return;
         }
+        #[cfg(feature = "headless")]
+        if let Some(source) = &self.source {
+            crate::headless::timing("paint-start", &source.id, self.doc.lines.len());
+        }
         // Snap to device pixels so glyphs land on the same grid every frame.
         let scale = window.scale_factor();
         let scroll = (self.scroll_y * scale).round() / scale;
