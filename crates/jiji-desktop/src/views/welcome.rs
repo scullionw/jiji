@@ -528,10 +528,11 @@ impl Render for WelcomeView {
                     );
                 list = list.child(focus.stop(row, &self.scroll, window, cx));
             }
+            let overview_app = self.app.clone();
             stage = stage.child(
                 v_flex()
                     .child(
-                        div()
+                        h_flex()
                             .pb(px(8.))
                             .mb(px(4.))
                             .border_b_1()
@@ -543,7 +544,20 @@ impl Render for WelcomeView {
                                 "Pinned repositories"
                             } else {
                                 "Recent repositories"
-                            }),
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                btn("recent-overview", "Overview")
+                                    .small()
+                                    .ghost()
+                                    .tooltip(format!(
+                                        "Open and pinned repositories ({})",
+                                        crate::shortcuts::display(cx, "⌘⇧O")
+                                    ))
+                                    .on_click(move |_, _, cx| {
+                                        overview_app.update(cx, |m, cx| m.show_overview(cx))
+                                    }),
+                            ),
                     )
                     .child(list),
             );

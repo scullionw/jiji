@@ -116,6 +116,11 @@ pub enum UiIntent {
     Describe,
     Bookmark,
     Rebase,
+    /// Widen a workstream selection only after verifying its composition.
+    OverviewLane {
+        changes: Vec<String>,
+        rebase: bool,
+    },
     /// Open the New Merge Change panel on the selected change, which is
     /// the merge's first parent.
     Merge,
@@ -135,6 +140,7 @@ pub enum UiIntent {
     Evolog,
     Layout(DiffLayout),
     FileTree,
+    File(String),
     Conflict(String),
     Find,
     View(WorkbenchMode),
@@ -192,7 +198,7 @@ pub struct TabUi {
     pub file_panel: Option<(String, String)>,
     pub file_pin: Option<jiji_core::inspect::FileKey>,
     /// A tab opened to review this exact commit selects it once it has a snapshot.
-    pub opening_commit: Option<String>,
+    pub opening_commit: Option<(String, Option<UiIntent>)>,
     pub file_drafts:
         std::collections::HashMap<(String, String), (jiji_core::inspect::FileKey, Arc<str>)>,
     /// The evolution pane: which change's rewrite history is on the diff
@@ -276,6 +282,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Overview,
     Request,
     Clone,
     Command,

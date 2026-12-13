@@ -49,3 +49,28 @@ shell variables, pipes or redirections. Use a terminal for interactive
 sessions. Output is limited to 64 KiB per stream and two minutes per
 command. Closing the dialog stops a running command. Any changes it
 already made may remain. Refresh after a failed command if needed.
+
+## Pins and repository overview
+
+Pin a recent repository on a new tab, or run **Pin this repository** from
+the palette. Pinned projects stay above the eight ordinary recent entries.
+Sibling workspaces with a known default workspace stay together within
+each group. Removing a recent row never removes files.
+
+Press ⌘⇧O for an overview of mutable work across open and pinned projects.
+The overview reads recorded jj operations, without snapshotting closed
+working copies or contacting their remotes. Refresh reloads that recorded
+state. **Load more** expands a truncated graph. Filter by repository,
+workspace, bookmark, change ID, base or status. **Needs attention** shows
+work behind trunk, conflicts, divergence, stale workspaces, undescribed
+changes and empty checkouts.
+
+Use ↑ and ↓ to navigate. With an empty filter, → expands a stack and ←
+collapses it. Return opens the selected change in a nearby workspace.
+Click a file to see it in the diff, or copy all its paths from the header.
+Rebase and Abandon open plans for the selected change or the whole stack when its title is selected.
+Jiji checks the stack again before showing a multi-change plan.
+
+Run `jiji overview [FILTER] [--attention] [--more 1000] [--json]` for
+one repository. MCP's `overview` tool returns the same recorded lane
+summaries with optional `offset` and `limit`.

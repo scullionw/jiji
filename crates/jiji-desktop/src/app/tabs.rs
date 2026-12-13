@@ -270,12 +270,22 @@ impl AppModel {
     }
 
     pub fn open_review(&mut self, path: &str, commit: String, cx: &mut Context<Self>) {
+        self.open_target(path, commit, None, cx);
+    }
+
+    pub fn open_target(
+        &mut self,
+        path: &str,
+        commit: String,
+        intent: Option<super::UiIntent>,
+        cx: &mut Context<Self>,
+    ) {
         if !std::path::Path::new(path).join(".jj").is_dir() {
             self.set_error(format!("No workspace found at {path}"), cx);
             return;
         }
         self.open_repo_at(path.to_owned(), cx);
-        self.tab_mut().ui.opening_commit = Some(commit);
+        self.tab_mut().ui.opening_commit = Some((commit, intent));
         self.select_review_head(cx);
     }
 
@@ -283,17 +293,20 @@ impl AppModel {
         let Some(snapshot) = self.snapshot().cloned() else {
             return;
         };
-        let Some(head) = self.tab_mut().ui.opening_commit.take() else {
+        let Some((head, intent)) = self.tab_mut().ui.opening_commit.take() else {
             return;
         };
         let find = |s: &RepoSnapshot, head: &str| {
             s.nodes
                 .iter()
-                .find(|n| head.starts_with(&n.commit_id))
+                .find(|n| head == n.id || head.starts_with(&n.commit_id))
                 .map(|n| n.id.clone())
         };
         if let Some(id) = find(&snapshot, &head) {
             self.jump_to_change(&id, cx);
+            if let Some(intent) = intent {
+                self.send_intent(intent, cx);
+            }
             return;
         }
         // A saved or configured filter may omit a review from a fork.
@@ -311,6 +324,9 @@ impl AppModel {
                     this.set_error(error.message, cx);
                 } else if let Some(id) = this.snapshot().and_then(|s| find(s, &head)) {
                     this.jump_to_change(&id, cx);
+                    if let Some(intent) = intent {
+                        this.send_intent(intent, cx);
+                    }
                 }
             });
         })
@@ -359,6 +375,7 @@ impl AppModel {
     pub(super) fn open_repo_into(&mut self, tab_id: u64, path: String, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_by_id(tab_id) {
             tab.opening = Some(path.clone());
+            tab.ui.opening_commit = None;
             tab.opening_preview = None;
             tab.ui.error = None;
         }

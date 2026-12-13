@@ -193,6 +193,7 @@ impl Palette {
                     cx.notify();
                 }
                 PaletteAction::Shortcuts => model.show_shortcuts(cx),
+                PaletteAction::Overview => model.show_overview(cx),
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
                 PaletteAction::Request => model.show_request(String::new(), cx),
                 PaletteAction::Clone => model.show_clone(cx),

@@ -85,6 +85,8 @@ fn tool(name: &str, description: &str, required: &[&str], optional: &[&str], rea
 
 fn tools(args: &Args) -> Vec<Value> {
     let mut list = vec![
+        tool("overview","List local lanes with workspaces, base revisions and review attention flags.",
+            &[], &["offset","limit"],true),
         tool("file_history","Follow a path through up to 10,000 recorded revisions. An offset skips newer matches.",
             &["path"],&["revision","offset","limit"],true),
         tool(
@@ -259,6 +261,12 @@ impl Server<'_> {
             return Ok(
                 json!({"revisions":history.revisions,"truncated":history.truncated,"next_offset":next}),
             );
+        }
+        if name == "overview" {
+            let snap = vcs.backend.open(&vcs.path)?;
+            let mut lanes = jiji_core::overview::lanes(&snap);
+            let next = page(&mut lanes, offset, limit);
+            return Ok(json!({"lanes":lanes,"next_offset":next,"truncated":snap.truncated}));
         }
         if matches!(name, "lanes" | "workspaces") {
             let mut snap = if let Some(revset) = args["revset"].as_str() {

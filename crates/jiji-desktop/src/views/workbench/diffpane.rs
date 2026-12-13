@@ -150,6 +150,7 @@ pub(super) struct DiffState {
     find_input: Entity<TextInput>,
     resolve_error: Option<String>,
     open_conflict: Option<(String, String)>,
+    open_file: Option<(String, String)>,
     /// The selection a change-pinned comparison was picked for.
     pub(super) pinned_to: Option<String>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -198,6 +199,7 @@ impl DiffState {
             find_input,
             resolve_error: None,
             open_conflict: None,
+            open_file: None,
             pinned_to: None,
             bounds: Rc::default(),
         }
@@ -541,6 +543,7 @@ impl WorkbenchView {
         self.select_dropped_files();
         self.rebuild_tree(cx);
         self.refind(cx);
+        self.reveal_file(cx);
         self.reveal_conflict(cx);
         self.sync_resolve_offer(cx);
         // Keep cache hits and the first hunk immediate. During a held
@@ -803,6 +806,25 @@ impl WorkbenchView {
             .update(cx, |surface, cx| surface.scroll_to_file(index, cx));
     }
 
+    fn reveal_file(&mut self, cx: &mut Context<Self>) {
+        let Some((id, path)) = self.diff.open_file.take() else {
+            return;
+        };
+        if self.diff.want.as_ref().is_some_and(|k| k.id == id) {
+            let index = self
+                .surface
+                .read(cx)
+                .files()
+                .iter()
+                .position(|f| f.path == path);
+            if let Some(index) = index {
+                self.jump_to_file(index, cx);
+            } else {
+                self.diff.resolve_error = Some(format!("{path} is no longer in this change."));
+            }
+        }
+    }
+
     fn reveal_conflict(&mut self, cx: &mut Context<Self>) {
         let Some((id, path)) = self.diff.open_conflict.take() else {
             return;
@@ -880,6 +902,18 @@ impl WorkbenchView {
         match intent {
             UiIntent::Layout(layout) => self.set_layout(layout, cx),
             UiIntent::FileTree => self.toggle_tree(cx),
+            UiIntent::File(path) => {
+                self.show_editable_diff(cx);
+                if let Some(key) = &self.diff.want {
+                    self.diff.open_file = Some((key.id.clone(), path));
+                    if self.diff.fresh() {
+                        self.reveal_file(cx);
+                    }
+                    cx.defer_in(window, |this, window, cx| {
+                        window.focus(&this.surface.focus_handle(cx), cx)
+                    });
+                }
+            }
             UiIntent::Conflict(path) => {
                 self.show_editable_diff(cx);
                 if let Some(key) = &self.diff.want {

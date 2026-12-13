@@ -224,6 +224,9 @@ impl WorkbenchView {
             .snapshot()
             .cloned()
             .expect("the workbench renders only with a snapshot");
+        // A switch may leave the outgoing entity alive through this event
+        // turn. It must neither read the new tab nor take its pending jump.
+        let owner = model.view_key();
         let mode = match model.store.pref::<String>("workbench.view").as_deref() {
             Some("focus") => WorkbenchMode::Focus,
             _ => WorkbenchMode::Graph,
@@ -263,15 +266,21 @@ impl WorkbenchView {
             cx.subscribe_in(&find_input, window, |this, _, event, window, cx| {
                 this.on_find_input(event, window, cx)
             }),
-            cx.observe_in(&app, window, |this, _, window, cx| {
-                this.sync(window, cx);
-                cx.notify();
-            }),
-            cx.subscribe_in(&app, window, |this, _, event: &AppEvent, window, cx| {
-                if *event == AppEvent::Intent {
-                    this.take_intents(window, cx);
+            cx.observe_in(&app, window, move |this, app, window, cx| {
+                if app.read(cx).view_key() == owner {
+                    this.sync(window, cx);
+                    cx.notify();
                 }
             }),
+            cx.subscribe_in(
+                &app,
+                window,
+                move |this, app, event: &AppEvent, window, cx| {
+                    if *event == AppEvent::Intent && app.read(cx).view_key() == owner {
+                        this.take_intents(window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(&revset, window, |this, _, event, window, cx| {
                 match event {
                     crate::ui::InputEvent::Submit => this.apply_revset(window, cx),
@@ -596,12 +605,35 @@ impl WorkbenchView {
             return;
         };
         match intent {
+            UiIntent::OverviewLane { changes, rebase } => {
+                self.sync(window, cx);
+                let exact = self
+                    .snapshot
+                    .workstreams
+                    .iter()
+                    .any(|w| w.node_ids == changes);
+                if !exact
+                    || !crate::logic::inspect::valid_range(&self.snapshot, &changes)
+                    || self.app.read(cx).ui().selected_node.as_ref() != changes.first()
+                {
+                    self.app.update(cx,|m,cx|m.set_error("That workstream changed or its base is hidden. Select a range in the graph to continue.",cx));
+                } else {
+                    self.app.update(cx, |m, cx| {
+                        m.tab_mut().ui.selected_range = Some(changes);
+                        cx.notify();
+                    });
+                    self.sync(window, cx);
+                    self.open_lane_plan(rebase, window, cx);
+                }
+            }
             UiIntent::View(mode) => self.set_mode(mode, window, cx),
             UiIntent::Density(density) => self.set_density(density, cx),
             UiIntent::Compare(Some(mode)) => self.set_compare(mode, cx),
-            UiIntent::Layout(_) | UiIntent::FileTree | UiIntent::Conflict(_) | UiIntent::Find => {
-                self.take_diff_intent(intent, window, cx)
-            }
+            UiIntent::Layout(_)
+            | UiIntent::FileTree
+            | UiIntent::File(_)
+            | UiIntent::Conflict(_)
+            | UiIntent::Find => self.take_diff_intent(intent, window, cx),
             other => {
                 // Single-change verbs act on the anchor, and their panels
                 // live in the change header — which a range replaces.
@@ -1657,6 +1689,44 @@ mod tests {
         assert_eq!(read(cx), "omega");
         assert!(tree_row_in_view(&view, "omega", cx));
         keys(cx);
+    }
+
+    #[gpui::test]
+    fn an_overview_file_jump_belongs_to_the_opened_tab_even_across_pages(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("overview-file");
+        let model = crate::testing::install(&dir, cx);
+        let repo = crate::testing::jj_repo(&dir, "wide");
+        for i in 0..175 {
+            std::fs::write(
+                Path::new(&repo).join(format!("f{i:03}.txt")),
+                format!("text {i}\n").repeat(26),
+            )
+            .unwrap();
+        }
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.open_repo_at(repo.clone(), cx));
+        cx.run_until_parked();
+        let id = model.read_with(cx, |m, _| m.snapshot().unwrap().working_copy.clone());
+        for index in [8, 165] {
+            model.update(cx, |m, cx| m.try_demo(cx));
+            cx.run_until_parked();
+            model.update(cx, |m, cx| m.show_overview(cx));
+            cx.run_until_parked();
+            let outgoing = workbench(window, cx);
+            model.update(cx, |m, cx| {
+                m.close_overlay(cx);
+                m.open_target(
+                    &repo,
+                    id.clone(),
+                    Some(crate::app::UiIntent::File(format!("f{index:03}.txt"))),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            outgoing.read_with(cx, |v, _| assert_ne!(v.snapshot.repo_path, repo));
+            let view = workbench(window, cx);
+            view.read_with(cx, |v, _| assert_eq!(v.diff.active_file, index));
+        }
     }
 
     #[gpui::test]
@@ -2884,6 +2954,68 @@ mod tests {
         let hunks = crate::logic::split::file_hunks(&carved.files[0]);
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].old_start, 23);
+    }
+
+    #[gpui::test]
+    fn overview_stack_actions_open_a_plan_and_reject_a_changed_lane(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("overview-lane-actions");
+        let model = crate::testing::install(&dir, cx);
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.try_demo(cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let snapshot = model.read_with(cx, |m, _| m.snapshot().cloned().unwrap());
+        let changes = snapshot
+            .workstreams
+            .iter()
+            .find(|w| w.is_active)
+            .unwrap()
+            .node_ids
+            .clone();
+        let open = |ids: Vec<String>, rebase, cx: &mut TestAppContext| {
+            model.update(cx, |m, cx| {
+                m.open_target(
+                    &snapshot.repo_path,
+                    changes[0].clone(),
+                    Some(crate::app::UiIntent::OverviewLane {
+                        changes: ids,
+                        rebase,
+                    }),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        };
+        open(changes.clone(), true, cx);
+        assert_eq!(
+            model.read_with(cx, |m, _| m.ui().selected_range.clone()),
+            Some(changes.clone())
+        );
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.header.tray, super::header::Tray::Rebase);
+            assert_eq!(
+                v.header.parents,
+                snapshot
+                    .trunk_target
+                    .clone()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+        });
+        crate::testing::press(window.into(), "escape", cx);
+        open(changes.clone(), false, cx);
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.header.tray, super::header::Tray::Confirm(_)))
+        });
+        crate::testing::press(window.into(), "escape", cx);
+        open(changes[..2].to_vec(), false, cx);
+        model.read_with(cx, |m, _| {
+            assert!(m.ui().error.is_some());
+            assert_eq!(
+                m.snapshot().unwrap().operations[0].id,
+                snapshot.operations[0].id
+            );
+        });
     }
 
     #[gpui::test]

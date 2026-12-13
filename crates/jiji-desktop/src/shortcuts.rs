@@ -17,6 +17,13 @@ pub type Entry = (
 );
 pub const EDITABLE: &[Entry] = &[
     ("palette", "Window", "Command palette", "cmd-k", "⌘K"),
+    (
+        "repo.overview",
+        "Window",
+        "Repository overview",
+        "cmd-shift-o",
+        "⌘⇧O",
+    ),
     ("repo.open", "Window", "Open repository", "cmd-o", "⌘O"),
     ("repo.refresh", "Window", "Refresh", "cmd-r", "⌘R"),
     ("find", "Window", "Find in diff", "cmd-f", "⌘F"),
@@ -215,6 +222,13 @@ pub fn display(cx: &App, old: &str) -> String {
         }
     }
     old.to_owned()
+}
+
+pub fn matches(cx: &App, id: &str, stroke: &Keystroke) -> bool {
+    EDITABLE
+        .iter()
+        .find(|e| e.0 == id)
+        .is_some_and(|&e| current(cx).get(e) == key_name(stroke))
 }
 
 pub fn graph_action(cx: &App, stroke: &Keystroke) -> Option<&'static str> {

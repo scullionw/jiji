@@ -191,6 +191,69 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         path,
     };
     match command {
+        Command::Overview {
+            more,
+            attention,
+            filter,
+        } => {
+            let snapshot = vcs.backend.graph_snapshot(
+                &vcs.path,
+                Some(&jiji_core::snapshot::SnapshotView::Workstreams),
+                more,
+                false,
+            )?;
+            let mut lanes = jiji_core::overview::lanes(&snapshot);
+            let query = filter.unwrap_or_default().to_lowercase();
+            lanes.retain(|lane| {
+                (!attention || !lane.attention.is_empty() || lane.behind > 0)
+                    && (query.is_empty()
+                        || query
+                            .split_whitespace()
+                            .all(|q| lane.search_text().contains(q)))
+            });
+            let mut text = String::new();
+            for lane in &lanes {
+                let mut status = lane.attention.join(", ");
+                if lane.behind > 0 {
+                    status.push_str(&format!("  {} behind", lane.behind));
+                }
+                let workspaces = lane
+                    .workspaces
+                    .iter()
+                    .map(|w| format!("{}@", w.name))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                text.push_str(&format!(
+                    "{}  {}  {}\n",
+                    output::clean(&lane.title),
+                    output::clean(&workspaces),
+                    status
+                ));
+                for n in &lane.changes {
+                    text.push_str(&format!(
+                        "  {}  {}  {}\n",
+                        n.id,
+                        output::clean(&n.title),
+                        output::clean(&n.bookmarks.join(" "))
+                    ));
+                }
+                for base in &lane.base {
+                    text.push_str(&format!(
+                        "  base {}  {}\n",
+                        base.commit_id,
+                        output::clean(&base.title)
+                    ));
+                }
+            }
+            if lanes.is_empty() {
+                text.push_str("No matching workstreams.\n");
+            }
+            if snapshot.truncated {
+                text.push_str("More history available with --more.\n");
+            }
+            out.emit(&json!({"lanes":lanes,"truncated":snapshot.truncated,"trunk":snapshot.trunk_bookmark}),text)?;
+            Ok(0)
+        }
         Command::CheckRemote { remote } => {
             let checked = vcs
                 .backend

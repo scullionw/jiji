@@ -9,6 +9,7 @@ mod dialog;
 pub mod feedback;
 pub mod menu;
 pub mod operations;
+pub mod overview;
 pub mod palette;
 pub mod publish;
 pub mod request;

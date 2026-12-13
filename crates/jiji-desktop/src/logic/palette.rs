@@ -25,6 +25,7 @@ pub enum PaletteAction {
     Command(String),
     Shortcuts,
     ChooseRepo,
+    Overview,
     TryDemo,
     Clone,
     Request,
@@ -856,6 +857,18 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             PaletteAction::Clone,
         )
         .keywords("git download project remote url checkout")
+        .secondary(true),
+    );
+    items.push(
+        item(
+            "repo.overview",
+            "Repository",
+            "Repository overview",
+            IconName::Workspaces,
+            PaletteAction::Overview,
+        )
+        .keywords("stacks lanes workspaces pinned projects attention")
+        .shortcut("⌘⇧O")
         .secondary(true),
     );
     // Tabs: switch rows for every other open repo, and the strip's own

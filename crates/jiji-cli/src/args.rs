@@ -24,6 +24,17 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// List recorded workstreams, bases, workspaces and changes needing attention
+    Overview {
+        /// Include this many more mutable changes beyond the first 500
+        #[arg(long, default_value_t = 0)]
+        more: usize,
+        /// Show only lanes with conflicts, stale state, missing descriptions or work behind trunk
+        #[arg(long)]
+        attention: bool,
+        /// Match a title, id, workspace, base, bookmark or status
+        filter: Option<String>,
+    },
     /// Clone a Git repository into a new colocated jj workspace
     Clone {
         /// HTTPS, SSH or a local Git folder

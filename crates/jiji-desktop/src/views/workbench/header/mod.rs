@@ -819,6 +819,37 @@ impl WorkbenchView {
         })
     }
 
+    pub(super) fn open_lane_plan(
+        &mut self,
+        rebase: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.header.range.is_empty() || !self.range_enabled() || (rebase && !self.linear_range())
+        {
+            self.app.update(cx, |m, cx| {
+                m.set_error(
+                    "Choose a mutable linear range in the graph to continue.",
+                    cx,
+                )
+            });
+            return;
+        }
+        if rebase {
+            self.toggle_tray(Tray::Rebase, window, cx);
+            if let Some(trunk) = self.snapshot.trunk_target.clone() {
+                if find_node(&self.snapshot, &trunk).is_some()
+                    && !self.header.range.contains(&trunk)
+                {
+                    self.header.parents = vec![trunk];
+                    self.header.rebase_check = None;
+                }
+            }
+        } else {
+            self.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx);
+        }
+    }
+
     pub(super) fn range_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.header.range.is_empty() || !self.range_enabled() {
             return;

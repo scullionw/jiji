@@ -30,6 +30,11 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn show_overview(&mut self, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Overview);
+        cx.notify();
+    }
+
     pub fn show_request(&mut self, seed: String, cx: &mut Context<Self>) {
         if self.snapshot().is_none() {
             return;

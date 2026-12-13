@@ -31,6 +31,7 @@ actions!(
     [
         TogglePalette,
         ShowShortcuts,
+        ShowOverview,
         OpenRepo,
         FindInDiff,
         SearchHistory,
@@ -74,6 +75,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-/", ShowShortcuts, None),
         crate::shortcuts::binding(cx, "cmd-k", TogglePalette, None),
+        crate::shortcuts::binding(cx, "cmd-shift-o", ShowOverview, None),
         crate::shortcuts::binding(cx, "cmd-o", OpenRepo, None),
         // ⌘F finds within the diff on screen; ⌘⇧F searches all of history.
         // Typed while writing text (a describe editor) it is left alone —
@@ -185,6 +187,7 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
             name: "View".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Repository Overview", ShowOverview),
                 MenuItem::action("Command Palette…", TogglePalette),
                 MenuItem::separator(),
                 MenuItem::action("Workbench", Section1),
@@ -289,7 +292,10 @@ impl Shell {
             }),
             cx.subscribe_in(&model, window, |this, _, event: &AppEvent, window, cx| {
                 if *event == AppEvent::Navigation {
-                    this.content = None;
+                    // A notification can arrive before this event (e.g.
+                    // dismissing a picker while switching tabs). sync
+                    // already compares the tab and section. Rebuilding
+                    // twice would lose the first view's pending intent.
                     this.sync(window, cx);
                 }
             }),
@@ -445,6 +451,7 @@ impl Shell {
                 }
                 let view = match kind {
                     Overlay::Request => crate::views::request::build(window, cx),
+                    Overlay::Overview => crate::views::overview::build(window, cx),
                     Overlay::Clone => crate::views::checkout::build(window, cx),
                     Overlay::Command => crate::views::command::build(window, cx),
                     Overlay::Shortcuts => crate::views::shortcuts::build(window, cx),
@@ -744,6 +751,9 @@ impl Render for Shell {
             .text_size(px(TEXT_M))
             .line_height(gpui::relative(1.45))
             .font_family(FONT_UI)
+            .on_action(cx.listener(|this, _: &ShowOverview, _, cx| {
+                this.app.update(cx, |m, cx| m.show_overview(cx));
+            }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 if this.settings_menu.is_open() {
                     this.settings_menu.close(window, cx);

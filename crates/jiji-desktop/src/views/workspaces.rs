@@ -555,6 +555,9 @@ impl Render for WorkspacesView {
         let mark = (Section::Workspaces.glyph(), Section::Workspaces.hue(&t));
         let bar = page_bar_marked(Some(mark), "Workspaces", Some(count.to_string()), cx)
             .child(div().flex_1())
+            .child(btn("workspace-overview", "Overview").on_click(
+                cx.listener(|this, _, _, cx| this.app.update(cx, |m, cx| m.show_overview(cx))),
+            ))
             .when(!snapshot.git_remotes.is_empty(), |bar| {
                 bar.child(
                     btn("workspace-request", "From PR or MR…").on_click(cx.listener(
