@@ -196,3 +196,27 @@ alphanumeric characters across the block. It drops ambiguous matches,
 pure reindentation in place and comparisons exceeding 100,000 candidate
 lines or 12 MiB of candidate text. There are at most 2,048 pairs.
 These hints have no effect on counts or edits.
+
+## Implementation and verification log
+
+The comparison above describes the original local builds. These are the
+changes on this working branch. A passing fixture covers the specified
+case only. Keep release claims tied to the build and environment tested.
+
+| Area | How to try it | Verification so far |
+| --- | --- | --- |
+| Getting started | Try Metro from the welcome screen, clone a project or pin one for later. | Opened the disposable project without a remote or account. Used local Git remotes to exercise clone and both PR and MR workspaces. |
+| Reading and editing | [Inspect a file](local-review.md#inspect-a-file) for history, pinning, rich previews, working-copy text and conflict editing. | Checked real file history and edits with undo. Inspected rendered Markdown, tables and SVG in release windows. |
+| Navigation | [History and revsets](navigation.md), load more, editable shortcuts, arbitrary jj commands, overview and file jumps. | Tested a user-defined log and revset aliases. Checked navigation across tabs into a file outside the initial page. |
+| Rewrites | [Sibling splits and divergence](local-review.md), range operations, [dragging](navigation.md#drag-in-the-graph), tags, fix and bisect. | Exercised transactions on disposable repos and version choices through the desktop. Bisect isolated a failing revision without changing the original checkout. |
+| Collaboration | Configure remote checks, automatic fetch and request refresh in Settings. Use [CLI commands](cli.md) and [MCP](local-review.md#mcp-over-stdio) to coordinate reviews. | A check observed a changed remote without importing refs. Exercised a live local CLI, desktop control socket and MCP session. |
+| Publishing | [One request per change](forges.md#one-request-for-each-change), branch name edits, dependent chains, GitLab, Codeberg and Origin. | Local HTTP fixtures opened two dependent requests and verified an empty second plan on each new provider. No live account, branch protection or rate-limit tests. |
+| Gerrit | [Upload and update](forges.md#gerrit) from a change or the CLI. | Ran the installed jj against a test receive hook. An advanced parent blocked the tip upload. Updated it through the desktop, checked the rebased child, and tested undo and stale history. |
+| Descriptions | [Suggest a description](navigation.md#suggesting-a-description) locally or with an explicitly selected provider. | Exercised the bundled Apple helper on the test Mac. Hosted CLI dispatch used fixture commands. |
+| Browser | [Embed the review component or export a standalone file](../web/README.md). | Tested Chromium and WebKit, offline edits and returning a reply to the local ledger. GitHub calls used fixture data. No public deployment. |
+| Distribution | [Linux and Windows builds](platforms.md), [macOS cask](../Casks/jiji.rb) and release scripts. | Ran a Linux ARM64 guest under X11 and nested Wayland. Windows cross-check only. Verified an ad hoc Mac bundle. The cask tracks the published build and needs an update after release. |
+
+The remaining platform integration is opening a workspace over SSH.
+Before publishing, repeat the benchmark on the release candidate and
+record the tails as well as the medians. Verify the full recovery and
+landing demo on a repository where publishing is authorized.
