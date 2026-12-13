@@ -64,21 +64,18 @@ impl DiffSurface {
     }
 
     fn local_target(&self) -> Option<(usize, usize)> {
-        let file = self.find.get(self.find_current)?.file;
-        Some((
-            file,
-            self.find_current - self.find.partition_point(|m| m.file < file),
-        ))
+        let file = self.find.get(&self.doc, self.find_current)?.file;
+        Some((file, self.find_current - self.find.in_file(file).start))
     }
 
     fn local_index(&self, file: usize, n: usize) -> Option<usize> {
-        let at = self.find.partition_point(|m| m.file < file) + n;
-        (self.find.get(at)?.file == file).then_some(at)
+        let range = self.find.in_file(file);
+        (n < range.len()).then_some(range.start + n)
     }
 
     pub(super) fn refreshed_matches(&mut self, cx: &mut Context<Self>) {
         let was = self.search.target().or_else(|| self.local_target());
-        self.find = find_in_doc(&self.doc, &self.query);
+        self.find = Matches::new(&self.doc, &self.query);
         self.find_current = was
             .and_then(|(file, n)| self.local_index(file, n))
             .unwrap_or(if self.search.position().is_some() {
@@ -151,10 +148,9 @@ impl DiffSurface {
         let reader = page.reader.clone();
         let query = self.query.clone();
         let expansion = self.expansion.clone();
-        let mut counts = vec![0usize; source.files.len()];
-        for m in &self.find {
-            counts[m.file] += 1;
-        }
+        let mut counts: Vec<_> = (0..source.files.len())
+            .map(|i| self.find.in_file(i).len())
+            .collect();
         let stop = Arc::new(AtomicBool::new(false));
         self.search.running = Some(stop.clone());
         cx.spawn(async move |this, cx| {
@@ -167,6 +163,7 @@ impl DiffSurface {
             let cancel = stop.clone();
             let result = cx
                 .background_spawn(async move {
+                    let pattern = find::Literal::new(&query)?;
                     let mut partial = false;
                     for index in others {
                         if cancel.load(Ordering::Relaxed) {
@@ -191,7 +188,7 @@ impl DiffSurface {
                             truncated: false,
                         };
                         let doc = DiffDoc::expanded(&single, &visible, false);
-                        counts[index] = find_in_doc(&doc, &query).len();
+                        counts[index] = pattern.count(&doc);
                     }
                     let mut offsets = Vec::with_capacity(counts.len() + 1);
                     offsets.push(0);

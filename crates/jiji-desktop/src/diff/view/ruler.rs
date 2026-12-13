@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use gpui::{fill, Hsla, Window};
 
-use super::{rect, FindMatch, Geo, Kind, Layout, Row, Theme};
+use super::{rect, Matches, Geo, Kind, Layout, Row, Theme};
 
 /// Quantize before merging so both memory and drawing work stay bounded.
 /// Positions are relative to the document and survive a window resize.
@@ -46,19 +46,19 @@ pub(super) struct Ruler {
 }
 
 impl Ruler {
-    pub(super) fn build(layout: &Layout, find: &[FindMatch], collapsed: &[bool]) -> Self {
+    pub(super) fn build(layout: &Layout, find: &Matches, collapsed: &[bool]) -> Self {
         let mut ruler = Self::default();
         let scale = f32::from(STEPS) / layout.height().max(1.);
         // A matching line in a folded file gets a mark at its header.
         let mut headers = HashSet::new();
         let mut lines = HashSet::new();
-        for found in find {
-            match &found.line {
-                Some((line, _)) if !collapsed[found.file] => {
-                    lines.insert(*line);
+        for (file, line) in find.rows() {
+            match line {
+                Some(line) if !collapsed[file] => {
+                    lines.insert(line);
                 }
                 _ => {
-                    headers.insert(found.file);
+                    headers.insert(file);
                 }
             }
         }
@@ -95,20 +95,20 @@ impl Ruler {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{find_in_doc, tests::needles, CODE_SIZE};
+    use super::super::{tests::needles, CODE_SIZE};
     use super::*;
 
     #[test]
     fn paired_rows_share_a_position_and_folded_hits_move_to_the_header() {
         let doc = needles();
         let open = [false, false];
-        let changes = Ruler::build(&doc.split, &[], &open);
+        let changes = Ruler::build(&doc.split, &Matches::default(), &open);
         assert_eq!(changes.removed.0.len(), 1);
         assert_eq!(changes.added.0.len(), 2);
         assert_eq!(changes.added.0[0], changes.removed.0[0]);
         assert!(changes.hits.0.is_empty());
 
-        let found = find_in_doc(&doc, "needle");
+        let found = Matches::new(&doc, "needle");
         for layout in [&doc.split, &doc.unified] {
             let matches = Ruler::build(layout, &found, &open);
             assert!(matches.removed.0.is_empty() && matches.added.0.is_empty());

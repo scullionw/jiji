@@ -26,6 +26,8 @@ use gpui::{
 use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
+mod find;
+use find::Matches;
 mod moves;
 mod notes;
 mod ruler;
@@ -171,15 +173,6 @@ pub struct ResolveOffer {
 pub struct FindMatch {
     pub file: usize,
     pub line: Option<(LineId, Range<u32>)>,
-}
-
-/// Matches are in document order, with a path before the file's lines.
-/// Look up only the rows being painted, including a pinned header.
-fn matches_at(find: &[FindMatch], file: usize, line: Option<LineId>) -> Range<usize> {
-    let key = |m: &FindMatch| (m.file, m.line.as_ref().map(|(id, _)| *id));
-    let first = find.partition_point(|m| key(m) < (file, line));
-    let count = find[first..].partition_point(|m| key(m) == (file, line));
-    first..first + count
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -400,7 +393,7 @@ pub struct DiffSurface {
     shaped: Shapes,
     numbers: HashMap<(u32, u8), Box<ShapedLine>>,
     search: search::Search,
-    find: Vec<FindMatch>,
+    find: Matches,
     find_current: usize,
     resolve: Option<ResolveOffer>,
     choices: HashMap<SharedString, Vec<Option<RegionChoice>>>,
@@ -463,7 +456,7 @@ impl DiffSurface {
             shaped: Shapes::default(),
             numbers: HashMap::new(),
             search: search::Search::default(),
-            find: Vec::new(),
+            find: Matches::default(),
             find_current: 0,
             resolve: None,
             choices: HashMap::new(),
@@ -877,7 +870,7 @@ impl DiffSurface {
     pub fn set_find(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
         crate::headless::timing("find-start", "-", query.len());
         self.query = query.to_owned();
-        self.find = find_in_doc(&self.doc, query);
+        self.find = Matches::new(&self.doc, query);
         self.find_current = 0;
         self.ruler = None;
         self.search_other_pages(cx);
@@ -890,7 +883,7 @@ impl DiffSurface {
         self.query.clear();
         self.search = search::Search::default();
         if !self.find.is_empty() {
-            self.find.clear();
+            self.find = Matches::default();
             self.find_current = 0;
             self.ruler = None;
             cx.notify();
@@ -917,7 +910,7 @@ impl DiffSurface {
     }
 
     pub fn reveal_match(&mut self, cx: &mut Context<Self>) {
-        let Some(found) = self.find.get(self.find_current).cloned() else {
+        let Some(found) = self.find.get(&self.doc, self.find_current) else {
             return;
         };
         if self.collapsed.get(found.file).copied().unwrap_or(false) && found.line.is_some() {
@@ -950,14 +943,18 @@ impl DiffSurface {
         let (Some(geo), Some(metrics)) = (self.geo, self.metrics.as_ref()) else {
             return;
         };
-        let Some(text) = self.doc.lines.get(line as usize).map(|line| &line.text) else {
+        let Some(line) = self.doc.lines.get(line as usize) else {
             return;
         };
         // The code face is fixed-pitch: a column is a character.
         let x_of = |byte: u32| {
-            let cols = text
-                .get(..byte as usize)
-                .map_or(0, |head| head.chars().count());
+            let cols = if line.text.len() == line.cols as usize {
+                byte as usize
+            } else {
+                line.text
+                    .get(..byte as usize)
+                    .map_or(0, |head| head.chars().count())
+            };
             CODE_PAD_L + cols as f32 * metrics.ch
         };
         let (from, to) = (x_of(range.start), x_of(range.end));
@@ -1771,9 +1768,7 @@ impl DiffSurface {
             collapsed: collapsed.get(file).copied().unwrap_or(false),
             active: file == active && files.len() > 1,
             hover: header_hover == Some(file),
-            path_hit: matches_at(find, file, None)
-                .next()
-                .map(|index| index == current),
+            path_hit: find.header(file).map(|index| index == current),
             controls_left: controls.left.get(&layout.file_rows[file]).copied(),
         };
 
@@ -2237,7 +2232,6 @@ impl DiffSurface {
                     let top = row_y(row);
                     let pan = pans[layout.file_of(row) - first_file];
                     let line = &lines[id as usize];
-                    let matches = matches_at(find, layout.file_of(row), Some(id));
                     let first_part = ((geo.top - top) / layout.line_h) as usize;
                     let parts = layout.breaks(id).len() + 1;
                     let last_part = parts.min(((geo.bottom - top) / layout.line_h).ceil() as usize);
@@ -2286,27 +2280,21 @@ impl DiffSurface {
                         for range in &line.changed {
                             highlight(range, word);
                         }
-                        // A one-character search can match nearly every
-                        // column in a bundle. Visit only intersecting hits.
-                        let skip = find[matches.clone()].partition_point(|m| {
-                            m.line
-                                .as_ref()
-                                .is_some_and(|(_, range)| range.end as usize <= span.start)
-                        });
-                        for index in matches.start + skip..matches.end {
-                            if let Some((_, range)) = &find[index].line {
-                                if range.start as usize >= span.end {
-                                    break;
-                                }
+                        find.visible(
+                            layout.file_of(row),
+                            id,
+                            &line.text,
+                            &span,
+                            |index, range| {
                                 highlight(
-                                    range,
+                                    &range,
                                     Theme::fade(
                                         theme.warn,
                                         if index == current { 0.55 } else { 0.28 },
                                     ),
                                 );
-                            }
-                        }
+                            },
+                        );
 
                         if let Some(selection) =
                             selection.filter(|s| side.is_none_or(|side| side == s.side))
@@ -2992,105 +2980,6 @@ impl HeaderPaint<'_> {
     }
 }
 
-/// One character as the find bar compares it. These are the rules of a
-/// case-insensitive JavaScript regular expression without the `u` flag,
-/// which the find bar always used: a character stands for its uppercase
-/// when that is one character in the Basic Multilingual Plane, and not an
-/// ASCII letter standing in for a non-ASCII one. So σ, Σ and final ς are
-/// one letter, while ß is not "SS", the long ſ is not s, and the Kelvin
-/// sign is not k.
-fn fold(ch: char) -> char {
-    let bmp = |ch: char| u32::from(ch) <= 0xFFFF;
-    let mut upper = ch.to_uppercase();
-    match (upper.next(), upper.next()) {
-        (Some(up), None) if bmp(ch) && bmp(up) && (ch.is_ascii() || !up.is_ascii()) => up,
-        _ => ch,
-    }
-}
-
-/// Every occurrence of `query` in the document, in reading order: each
-/// file's path first (the header is a match surface too, for either name
-/// of a rename), then its lines top to bottom. Offsets index the line as
-/// painted. Matching folds case one character at a time (`fold`), so a
-/// match always spans as many characters as the query.
-pub fn find_in_doc(doc: &DiffDoc, query: &str) -> Vec<FindMatch> {
-    let mut matches = Vec::new();
-    let needle: Vec<char> = query.chars().map(fold).collect();
-    if needle.is_empty() {
-        return matches;
-    }
-    // Byte ranges of every match in `text`, left to right, none overlapping.
-    let occurrences = |text: &str| -> Vec<Range<u32>> {
-        if query.is_ascii() {
-            // Our case-folding rule never maps a non-ASCII character to
-            // ASCII. A raw byte match therefore preserves UTF-8 offsets.
-            let (haystack, needle) = (text.as_bytes(), query.as_bytes());
-            let mut found = Vec::new();
-            let mut start = 0;
-            while start + needle.len() <= haystack.len() {
-                let Some(skip) = haystack[start..]
-                    .iter()
-                    .position(|ch| ch.eq_ignore_ascii_case(&needle[0]))
-                else {
-                    break;
-                };
-                start += skip;
-                if haystack
-                    .get(start..start + needle.len())
-                    .is_some_and(|part| part.eq_ignore_ascii_case(needle))
-                {
-                    found.push(start as u32..(start + needle.len()) as u32);
-                    start += needle.len();
-                } else {
-                    start += 1;
-                }
-            }
-            return found;
-        }
-        let chars: Vec<(usize, char)> =
-            text.char_indices().map(|(at, ch)| (at, fold(ch))).collect();
-        let mut found = Vec::new();
-        let mut start = 0;
-        while start + needle.len() <= chars.len() {
-            let hit = chars[start..start + needle.len()]
-                .iter()
-                .zip(&needle)
-                .all(|((_, ch), want)| ch == want);
-            if hit {
-                let end = chars
-                    .get(start + needle.len())
-                    .map_or(text.len(), |(at, _)| *at);
-                found.push(chars[start].0 as u32..end as u32);
-                start += needle.len();
-            } else {
-                start += 1;
-            }
-        }
-        found
-    };
-    for (index, file) in doc.files.iter().enumerate() {
-        let renamed = file
-            .renamed_from
-            .as_ref()
-            .is_some_and(|from| !occurrences(from).is_empty());
-        if renamed || !occurrences(&file.path).is_empty() {
-            matches.push(FindMatch {
-                file: index,
-                line: None,
-            });
-        }
-        for id in file.lines.clone() {
-            for range in occurrences(&doc.lines[id as usize].text) {
-                matches.push(FindMatch {
-                    file: index,
-                    line: Some((id, range)),
-                });
-            }
-        }
-    }
-    matches
-}
-
 /// The element that hands the viewport to `DiffSurface::paint` and routes
 /// window mouse events back to the view.
 struct DiffElement {
@@ -3355,7 +3244,7 @@ mod tests {
         }
     }
 
-    fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
+    pub(super) fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
     }
 
@@ -3936,6 +3825,11 @@ mod tests {
         assert_eq!(tip(&surface, cx), None);
     }
 
+    fn find_in_doc(doc: &DiffDoc, query: &str) -> Vec<FindMatch> {
+        let hits = Matches::new(doc, query);
+        (0..hits.len()).map(|n| hits.get(doc, n).unwrap()).collect()
+    }
+
     fn found_text<'a>(doc: &'a DiffDoc, found: &FindMatch) -> &'a str {
         let (line, range) = found.line.clone().expect("a line match");
         &doc.lines[line as usize].text[range.start as usize..range.end as usize]
@@ -4104,11 +3998,15 @@ mod tests {
         let doc = needles();
         let found = find_in_doc(&doc, "NEEDLE");
         let line = doc.files[0].lines.start + 1;
-        assert_eq!(matches_at(&found, 0, None), 0..0);
-        assert_eq!(matches_at(&found, 0, Some(line)), 0..2);
-        assert_eq!(matches_at(&found, 0, Some(line + 1)), 2..2);
-        assert_eq!(matches_at(&found, 1, None), 2..3);
-        assert_eq!(matches_at(&found, 1, Some(line + 2)), 3..3);
+        let index = Matches::new(&doc, "NEEDLE");
+        assert_eq!(index.in_file(0), 0..2);
+        assert_eq!(index.header(0), None);
+        assert_eq!(index.in_file(1), 2..3);
+        assert_eq!(index.header(1), Some(2));
+        assert_eq!(
+            index.rows().collect::<Vec<_>>(),
+            [(0, Some(line)), (1, None)]
+        );
         assert_eq!(
             found,
             [
