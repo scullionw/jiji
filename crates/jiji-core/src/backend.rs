@@ -473,6 +473,35 @@ pub trait RepoBackend: Send + Sync {
         description: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Like split_change, but both changes start from the original
+    /// parents. Descendants keep both halves, bookmarks and the working
+    /// copy follow the unselected half. Optionally pin the operation.
+    fn split_siblings(
+        &self,
+        _path: &Path,
+        _change_id: &str,
+        _selection: &[SplitSelection],
+        _description: &str,
+        _expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Sibling splits require a jj repository.".into(),
+        ))
+    }
+
+    /// Remove direct ancestry among selected revisions as in jj parallelize.
+    /// Children outside the selection continue to inherit all their work.
+    fn parallelize(
+        &self,
+        _path: &Path,
+        _changes: &[String],
+        _expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Parallelizing requires a jj repository.".into(),
+        ))
+    }
+
     /// Move part of a change into another existing change (`jj squash
     /// --from <rev> --into <dest> <paths>`, or `jj squash -i` semantics when
     /// a selection names hunks): the selected content leaves the change and

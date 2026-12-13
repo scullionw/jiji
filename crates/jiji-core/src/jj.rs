@@ -86,6 +86,7 @@ mod inspect;
 pub use diff::compare_files;
 mod hunks;
 mod operations;
+mod parallel;
 mod rebase;
 mod taken;
 
@@ -1652,68 +1653,27 @@ impl RepoBackend for JjBackend {
         selection: &[SplitSelection],
         description: &str,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
-        let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
-        let change_id = display_id(repo.as_ref(), &commit);
-        check_mutable(&workspace, repo.as_ref(), &commit, &change_id)?;
+        self.split_at(path, change_id, selection, description, false, None)
+    }
 
-        let selected = select_changes(&repo, &commit, &change_id, selection)?;
-        // The curated deviation documented on the trait: a split may not
-        // cover every change — the CLI warns and leaves an empty half
-        // behind, but from a plan panel that is always a mistake.
-        if selected.tree.tree_ids() == commit.tree_ids() {
-            return Err(BackendError::MutationFailed(format!(
-                "the selection covers every change in {change_id}; \
-                 there would be nothing left to split off"
-            )));
-        }
-        let commit_tree = commit.tree();
+    fn split_siblings(
+        &self,
+        path: &Path,
+        change_id: &str,
+        selection: &[SplitSelection],
+        description: &str,
+        expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.split_at(path, change_id, selection, description, true, expected)
+    }
 
-        let mut tx = repo.start_transaction();
-        // The selected files stay in the change itself: same change id, the
-        // new description.
-        let first = pollster::block_on(
-            tx.repo_mut()
-                .rewrite_commit(&commit)
-                .block_on()
-                .set_tree(selected.tree)
-                .set_description(complete_newline(description.trim_end()))
-                .write(),
-        )
-        .map_err(mutation_err)?;
-        // The remainder is a new change directly on top with the original
-        // tree, description, and author. Recording it as *the* rewrite of
-        // the split commit is what routes bookmarks, descendants, and the
-        // working copy to it — jj's split rule.
-        let second = pollster::block_on(
-            tx.repo_mut()
-                .rewrite_commit(&commit)
-                .block_on()
-                .set_parents(vec![first.id().clone()])
-                .set_tree(commit_tree)
-                .generate_new_change_id()
-                .write(),
-        )
-        .map_err(mutation_err)?;
-        tx.repo_mut()
-            .set_rewritten_commit(commit.id().clone(), second.id().clone());
-        let new_repo = finish_mutation(
-            &mut workspace,
-            &repo,
-            tx,
-            format!("split commit {}", commit.id().hex()),
-        )?;
-        let first_id = display_id_of(new_repo.as_ref(), first.id())?;
-        let second_id = display_id_of(new_repo.as_ref(), second.id())?;
-        let kept = files_phrase(selected.whole_files, selected.partial_files);
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Split {change_id}: kept {kept}, the rest moved to {second_id}"),
-            // Selection stays on the carved-out half — the change the user
-            // just described, which keeps the change id (recomputed in case
-            // the rewrite left it divergent).
-            target_change: Some(first_id),
-        })
+    fn parallelize(
+        &self,
+        path: &Path,
+        changes: &[String],
+        expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.parallelize_at(path, changes, expected)
     }
 
     fn squash_into(

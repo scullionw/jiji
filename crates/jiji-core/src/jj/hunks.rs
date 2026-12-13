@@ -105,6 +105,19 @@ pub(super) fn select_changes(
     change_id: &str,
     selection: &[SplitSelection],
 ) -> Result<SelectedChanges, BackendError> {
+    selection_side(repo, commit, change_id, selection, true)
+}
+
+/// The other side of a parallel split must start from the original
+/// parent, too. Splice the complementary lines directly. Subtracting a
+/// patch by tree merge can create a conflict between adjacent edits.
+pub(super) fn selection_side(
+    repo: &Arc<ReadonlyRepo>,
+    commit: &Commit,
+    change_id: &str,
+    selection: &[SplitSelection],
+    selected: bool,
+) -> Result<SelectedChanges, BackendError> {
     // Partition the selection: whole files stay the restore_tree fast
     // path; hunk entries rebuild their file's content below.
     let mut paths = Vec::with_capacity(selection.len());
@@ -149,8 +162,33 @@ pub(super) fn select_changes(
                 whole_files += 1;
                 continue;
             };
+            let mut target = target;
+            if !selected {
+                // Restore both paths of a rename. Only the checked half
+                // renames the file, so the other edits stay at the old path.
+                whole_paths.push(target.clone());
+                if let Some((source, CopyOperation::Rename)) = &entry.path.source {
+                    target = source.clone();
+                }
+            }
+            // Selecting all lines of a deletion must remove the path.
+            // For an existing file a mode flip still belongs to the
+            // remainder even when all the changed lines were selected.
+            let whole_if_all = entry.values.as_ref().is_ok_and(|v| {
+                v.after.is_absent()
+                    || (!selected
+                        && (v.before.is_absent()
+                            || matches!(&entry.path.source, Some((_, CopyOperation::Copy)))))
+            });
             let (splice, executable, copy_id) =
-                splice_file(&parent_tree, &commit_tree, entry, wanted, true).await?;
+                splice_file(&parent_tree, &commit_tree, entry, wanted, selected).await?;
+            if whole_if_all && splice.all {
+                if selected {
+                    whole_paths.push(target);
+                }
+                whole_files += 1;
+                continue;
+            }
             let id = repo
                 .store()
                 .write_file(&target, &mut splice.content.as_slice())
@@ -188,11 +226,18 @@ pub(super) fn select_changes(
             .iter()
             .chain(partial_overrides.iter().map(|(target, _)| target)),
     );
+    let original = (&commit_tree, format!("commit {}", commit.id().hex()));
+    let parents = (&parent_tree, "parents".to_owned());
+    let (from, onto) = if selected {
+        (original, parents)
+    } else {
+        (parents, original)
+    };
     let selected_tree = pollster::block_on(restore_tree(
-        &commit_tree,
-        &parent_tree,
-        format!("commit {}", commit.id().hex()),
-        "parents".to_owned(),
+        from.0,
+        onto.0,
+        from.1,
+        onto.1,
         &FilesMatcher::new(whole_paths),
     ))
     .map_err(mutation_err)?;
@@ -205,7 +250,7 @@ pub(super) fn select_changes(
         }
         pollster::block_on(builder.write_tree()).map_err(mutation_err)?
     };
-    check_unselected_paths(&parent_tree, &selected_tree, &selected_paths)?;
+    check_unselected_paths(onto.0, &selected_tree, &selected_paths)?;
     Ok(SelectedChanges {
         tree: selected_tree,
         parent_tree,

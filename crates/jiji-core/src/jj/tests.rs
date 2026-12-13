@@ -16,6 +16,7 @@ use super::*;
 mod checkout;
 mod diff_session;
 mod inspection;
+mod siblings;
 mod review;
 
 /// A backend that ignores this machine's `~/.config/jj`, so tests only
