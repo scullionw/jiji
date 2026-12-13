@@ -3,7 +3,20 @@
 use gpui::{div, prelude::*, App, Div, Svg};
 
 use super::icon::{icon, IconName};
-use crate::theme::{theme, FileHue};
+use crate::theme::{theme, FileHue, Theme};
+use jiji_core::snapshot::FileStatus;
+
+pub fn status_glyph(status: FileStatus, theme: &Theme) -> (&'static str, gpui::Hsla) {
+    match status {
+        FileStatus::Added => ("A", theme.add_fg),
+        // The usual case stays quiet; color marks the files that came or
+        // went.
+        FileStatus::Modified => ("M", theme.text3),
+        FileStatus::Removed => ("D", theme.del_fg),
+        FileStatus::Renamed => ("R", theme.accent_strong),
+        FileStatus::Copied => ("C", theme.accent_strong),
+    }
+}
 
 /// The glyph and hue for a file, by its name.
 pub fn file_glyph(name: &str) -> (IconName, FileHue) {

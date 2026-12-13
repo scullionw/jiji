@@ -1,7 +1,10 @@
 //! Text that is more than a string: inline emphasis, ref labels, and
 //! measuring a line before the layout engine has.
 
-use gpui::{div, prelude::*, px, App, Div, FontWeight, Hsla, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, App, Div, Font, FontWeight, Hsla, SharedString, ShapedLine, TextRun,
+    Window,
+};
 
 use super::{icon, truncated, IconName};
 use crate::logic::text::{diffstat_blocks, Block};
@@ -67,31 +70,63 @@ pub fn middot(cx: &App) -> Div {
 
 /// The five-block diffstat beside a "+a −r" count: the split between
 /// lines added and removed, read before the numbers are.
-pub fn diffstat(added: u32, removed: u32, cx: &App) -> Div {
-    stat_blocks(added, removed, 7., 1.5, cx)
-}
-
-/// In the file tree the blocks share a column with even very deep paths.
-pub fn tree_stat(added: u32, removed: u32, cx: &App) -> Div {
-    stat_blocks(added, removed, 5., 1., cx)
-}
-
-fn stat_blocks(added: u32, removed: u32, size: f32, gap: f32, cx: &App) -> Div {
+pub fn diffstat(added: u32, removed: u32, cx: &App) -> impl IntoElement {
     let t = theme(cx);
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(gap));
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            paint_stat(added, removed, bounds.origin, 7., 1.5, &t, window);
+        },
+    )
+    .w(px(41.))
+    .h(px(7.))
+    .flex_shrink_0()
+}
+
+/// Five decorative blocks never take focus or resize independently.
+pub fn paint_stat(
+    added: u32,
+    removed: u32,
+    mut at: gpui::Point<gpui::Pixels>,
+    size: f32,
+    gap: f32,
+    t: &Theme,
+    window: &mut Window,
+) {
+    let block_size = gpui::size(px(size), px(size));
     for block in diffstat_blocks(added, removed) {
-        row = row.child(div().size(px(size)).rounded(px(1.)).bg(match block {
+        let color = match block {
             Block::Added => t.add_fg,
             Block::Removed => t.del_fg,
             Block::Unchanged => t.border1,
-        }));
+        };
+        window
+            .paint_quad(gpui::fill(gpui::Bounds::new(at, block_size), color).corner_radii(px(gap)));
+        at.x += px(size + gap);
     }
-    row
+}
+
+/// A one-style line of chrome text. GPUI's frame cache keeps these cheap:
+/// the same label shaped on consecutive frames is a lookup.
+pub fn shape_label(
+    text: impl Into<SharedString>,
+    font: &Font,
+    size: f32,
+    color: Hsla,
+    window: &Window,
+) -> ShapedLine {
+    let text = text.into();
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(size), &[run], None)
 }
 
 /// A sentence with inline emphasis: `**strong**` reads in full ink and

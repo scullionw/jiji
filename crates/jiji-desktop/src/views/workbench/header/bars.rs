@@ -25,7 +25,8 @@ use crate::ui::{
     popover, popover_layer, scrollbar, selectable, tag, text_width, tooltip, truncated, v_flex,
     IconName, Mark, Tabbable as _, Tabular as _, LABEL_H,
 };
-use crate::views::workbench::diffpane::{status_glyph, FileTree};
+use crate::ui::status_glyph;
+use crate::views::workbench::diffpane::FileTree;
 use crate::views::workbench::WorkbenchView;
 
 /// The header gives way by the diff pane's width. At or under each of

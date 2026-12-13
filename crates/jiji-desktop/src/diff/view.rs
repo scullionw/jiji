@@ -39,10 +39,10 @@ use crate::diff::model::{
 };
 use crate::diff::picture::{frame_at, PictureLoader};
 use crate::logic::split::{self, Part};
-use crate::logic::text::{diffstat_blocks, file_title, Block};
+use crate::logic::text::file_title;
 use crate::theme::{theme, Theme};
 use crate::ui::input::{Copy, SelectAll};
-use crate::ui::{AxisLock, IconName};
+use crate::ui::{shape_label as label, AxisLock, IconName};
 
 actions!(
     diff,
@@ -2532,29 +2532,6 @@ fn paint_checker(area: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     }
 }
 
-/// A one-style line of chrome text. GPUI's frame cache keeps these cheap:
-/// the same label shaped on consecutive frames is a lookup.
-fn label(
-    text: impl Into<SharedString>,
-    font: &Font,
-    size: f32,
-    color: Hsla,
-    window: &Window,
-) -> ShapedLine {
-    let text = text.into();
-    let run = TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text, px(size), &[run], None)
-}
-
 /// A code line shaped with its syntax colors, from the cache when the line
 /// was on screen recently.
 fn shape_code(
@@ -2847,20 +2824,15 @@ impl HeaderPaint<'_> {
             const GAP: f32 = 1.5;
             let top = y + ((height - BLOCK) / 2.).round();
             right -= 5. * BLOCK + 4. * GAP;
-            for (ix, block) in diffstat_blocks(added, removed).into_iter().enumerate() {
-                let x = right + ix as f32 * (BLOCK + GAP);
-                window.paint_quad(
-                    fill(
-                        rect(x, top, x + BLOCK, top + BLOCK),
-                        match block {
-                            Block::Added => theme.add_fg,
-                            Block::Removed => theme.del_fg,
-                            Block::Unchanged => theme.border1,
-                        },
-                    )
-                    .corner_radii(px(1.5)),
-                );
-            }
+            crate::ui::paint_stat(
+                added,
+                removed,
+                point(px(right), px(top)),
+                BLOCK,
+                GAP,
+                theme,
+                window,
+            );
             right -= 10.;
         }
         for (count, sign, color) in [(removed, "−", theme.del_fg), (added, "+", theme.add_fg)] {
