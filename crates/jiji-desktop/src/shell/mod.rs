@@ -250,6 +250,9 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
 }
 
 pub struct Shell {
+    title: crate::ui::Pane<Self>,
+    sidebar: crate::ui::Pane<Self>,
+    status: crate::ui::Pane<Self>,
     app: Entity<AppModel>,
     focus: FocusHandle,
     /// The section view on screen and what it was built for.
@@ -356,6 +359,13 @@ impl Shell {
             }),
         ];
         let mut this = Self {
+            title: crate::ui::Pane::new(cx, |s, w, cx| s.render_topbar(w, cx).into_any_element()),
+            sidebar: crate::ui::Pane::new(cx, |s, _, cx| {
+                s.render_rail(cx)
+                    .map(IntoElement::into_any_element)
+                    .unwrap_or_else(|| div().into_any_element())
+            }),
+            status: crate::ui::Pane::new(cx, |s, _, cx| s.render_statusbar(cx).into_any_element()),
             app: model,
             focus: cx.focus_handle(),
             content: None,
@@ -624,6 +634,7 @@ impl Shell {
             .aria_label("Sections")
             .aria_orientation(Orientation::Vertical)
             .w(px(RAIL_W))
+            .h_full()
             .flex_shrink_0()
             .items_center()
             .gap(px(5.))
@@ -765,6 +776,8 @@ impl Render for Shell {
         let t = theme(cx);
         let content = self.content.as_ref().map(|(_, view)| view.clone());
         let repo_open = self.app.read(cx).repo_path().is_some();
+        let model = self.app.read(cx);
+        let rail = model.snapshot().is_some() && !model.sidebar_collapsed;
         div()
             .id("shell")
             .key_context("Shell")
@@ -871,14 +884,26 @@ impl Render for Shell {
                 this.app.update(cx, |model, cx| model.open_paths(paths, cx));
             }))
             .child(crate::ui::tooltip_guard())
-            .child(self.render_topbar(window, cx))
+            .child(
+                self.title.element(
+                    gpui::StyleRefinement::default()
+                        .w_full()
+                        .h(px(crate::theme::TITLEBAR_H)),
+                    window,
+                ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .children(self.render_rail(cx))
+                    .children(rail.then(|| {
+                        self.sidebar.element(
+                            gpui::StyleRefinement::default().w(px(RAIL_W)).h_full(),
+                            window,
+                        )
+                    }))
                     .child(
                         div()
                             .relative()
@@ -890,7 +915,14 @@ impl Render for Shell {
                             .children(content),
                     ),
             )
-            .child(self.render_statusbar(cx))
+            .child(
+                self.status.element(
+                    gpui::StyleRefinement::default()
+                        .w_full()
+                        .h(px(crate::theme::STATUSBAR_H)),
+                    window,
+                ),
+            )
             .children(self.overlay.as_ref().map(|(_, view)| view.clone()))
             .children(self.menu.as_ref().map(|(_, menu)| menu.clone()))
             .child(self.render_drop_overlay(cx))

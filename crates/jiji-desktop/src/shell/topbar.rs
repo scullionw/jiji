@@ -210,6 +210,7 @@ impl Shell {
         h_flex()
             .id("titlebar")
             .relative()
+            .w_full()
             .h(px(TITLEBAR_H))
             .flex_shrink_0()
             .pt(px(BAND_TOP))

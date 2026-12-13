@@ -12,6 +12,7 @@ mod label;
 mod marks;
 pub mod motion;
 mod page;
+mod pane;
 mod pinned;
 mod popover;
 pub mod scroll;
@@ -39,6 +40,7 @@ pub use self::page::{
     all_clear, consequences, empty_state, group_head, page_bar, page_bar_marked, page_filter,
     page_notice, plan_actions, plan_panel, plan_title, tray, PAGE_PAD,
 };
+pub use self::pane::Pane;
 pub use self::pinned::pinned;
 pub use self::popover::{
     menu_label, menu_row, popover, popover_layer, popover_surface, PopoverState,

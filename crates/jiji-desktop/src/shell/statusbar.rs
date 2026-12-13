@@ -42,6 +42,7 @@ impl Shell {
         };
 
         let mut bar = h_flex()
+            .w_full()
             .h(px(STATUSBAR_H))
             .flex_shrink_0()
             .gap(px(8.))

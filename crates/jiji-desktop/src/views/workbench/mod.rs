@@ -159,6 +159,7 @@ pub struct ShownDiff {
 }
 
 pub struct WorkbenchView {
+    graph: crate::ui::Pane<Self>,
     app: Entity<AppModel>,
     focus: FocusHandle,
     navigation_focus: FocusHandle,
@@ -339,6 +340,13 @@ impl WorkbenchView {
             }),
         );
         let mut this = Self {
+            graph: crate::ui::Pane::new(cx, |this, window, cx| {
+                // The row hitboxes belong to this rendering of the graph.
+                // Keep them when GPUI reuses the previous frame.
+                this.drag.rows.borrow_mut().clear();
+                this.render_graph_pane(this.shown_width(), window, cx)
+                    .into_any_element()
+            }),
             drag: dnd::DragState::default(),
             washes: dnd::Washes::default(),
             annotate: annotate::AnnotateState::new(cx),
@@ -983,9 +991,10 @@ impl Render for WorkbenchView {
             self.diff.tree_only = false;
             self.workbench_width - width - 1.
         };
-        // Rows record where they paint; last frame's places are stale.
         self.drag_frame(window, cx);
-        self.drag.rows.borrow_mut().clear();
+        if collapsed {
+            self.drag.rows.borrow_mut().clear();
+        }
         self.washes = self.washes();
 
         let mut root =
@@ -1095,10 +1104,10 @@ impl Render for WorkbenchView {
                 .flex_shrink_0()
                 .h_full()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.render_graph_pane(width, window, cx)),
+                    div().flex_1().min_h_0().child(
+                        self.graph
+                            .element(gpui::StyleRefinement::default().size_full(), window),
+                    ),
                 )
                 .children(files.map(|(_, panel)| panel));
             root =
