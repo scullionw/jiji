@@ -723,6 +723,22 @@ pub trait RepoBackend: Send + Sync {
         change_id: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Create the missing bookmarks for a publish in one operation. The
+    /// production backend checks the preview after snapshotting under lock.
+    fn create_publish_bookmarks(
+        &self,
+        path: &Path,
+        targets: &[(String, String)],
+        _expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let [(name, change)] = targets else {
+            return Err(BackendError::MutationFailed(
+                "Publishing multiple bookmarks requires a jj repository.".into(),
+            ));
+        };
+        self.create_bookmark(path, name, change)
+    }
+
     /// Point an existing local bookmark at a change (`jj bookmark move
     /// <name> --to <rev>`). Backwards and sideways moves go through, as in
     /// jj 0.48, and where the CLI warns about one the outcome summary names
@@ -888,6 +904,18 @@ pub trait RepoBackend: Send + Sync {
         path: &Path,
         names: &[String],
         remote: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.push_checked(path, names, remote, None)
+    }
+
+    /// A confirmed publication supplies the exact Git destination and the
+    /// operation of the plan (or that of the new local bookmarks).
+    fn push_checked(
+        &self,
+        path: &Path,
+        names: &[String],
+        remote: Option<&str>,
+        confirm: Option<(&crate::snapshot::GitRemote, Option<&str>)>,
     ) -> Result<MutationOutcome, BackendError>;
 
     /// Fetch from git remotes (`jj git fetch`), pinned against jj 0.41:
@@ -2076,11 +2104,12 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn push_bookmarks(
+    fn push_checked(
         &self,
         path: &Path,
         names: &[String],
         remote: Option<&str>,
+        _confirm: Option<(&crate::snapshot::GitRemote, Option<&str>)>,
     ) -> Result<MutationOutcome, BackendError> {
         self.mutate(
             path,

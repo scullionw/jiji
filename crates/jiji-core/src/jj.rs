@@ -2149,6 +2149,57 @@ impl RepoBackend for JjBackend {
         tags::apply(&mut workspace, repo, name, action)
     }
 
+    fn create_publish_bookmarks(
+        &self,
+        path: &Path,
+        targets: &[(String, String)],
+        expected: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.begin_mutation(path, expected)?;
+        let Some((_, head)) = targets.last() else {
+            return Err(mutation_err("No bookmarks to create."));
+        };
+        let mut tx = repo.start_transaction();
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, change) in targets {
+            validate_branch(name)?;
+            if !seen.insert(name.as_str())
+                || repo
+                    .view()
+                    .get_local_bookmark(RefName::new(name))
+                    .is_present()
+            {
+                return Err(mutation_err(format!("Bookmark {name} already exists.")));
+            }
+            let commit = resolve_change_commit_for_mutation(&repo, change)?;
+            tx.repo_mut().set_local_bookmark_target(
+                RefName::new(name),
+                RefTarget::normal(commit.id().clone()),
+            );
+        }
+        for name in &seen {
+            if name
+                .match_indices('/')
+                .any(|(i, _)| seen.contains(&name[..i]))
+            {
+                return Err(mutation_err(format!(
+                    "Cannot create both {name} and its parent as Git branches."
+                )));
+            }
+        }
+        let summary = if let [(name, change)] = targets {
+            format!("Created {name} on {change}")
+        } else {
+            format!("Created {} bookmarks for publishing", targets.len())
+        };
+        let new_repo = finish_mutation(&mut workspace, &repo, tx, summary.clone())?;
+        Ok(MutationOutcome {
+            operation_id: Some(short_operation_id(new_repo.op_id())),
+            summary,
+            target_change: Some(head.clone()),
+        })
+    }
+
     fn create_bookmark(
         &self,
         path: &Path,
@@ -2433,13 +2484,22 @@ impl RepoBackend for JjBackend {
         self.push_bookmarks(path, &[name.to_owned()], Some(remote))
     }
 
-    fn push_bookmarks(
+    fn push_checked(
         &self,
         path: &Path,
         names: &[String],
         remote: Option<&str>,
+        confirm: Option<(&GitRemote, Option<&str>)>,
     ) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
+        let (_write, mut workspace, repo) =
+            self.begin_mutation(path, confirm.and_then(|(_, op)| op))?;
+        if confirm.is_some_and(|(dest, _)| {
+            remote != Some(dest.name.as_str()) || !git_remotes(repo.store()).contains(dest)
+        }) {
+            return Err(mutation_err(
+                "Push destination changed. Refresh and review the plan again.",
+            ));
+        }
         if names.is_empty() {
             return Err(BackendError::MutationFailed(
                 "there are no bookmarks to push".to_owned(),
@@ -4675,6 +4735,22 @@ fn base_ignores(store: &Arc<Store>) -> Result<Arc<GitIgnoreFile>, GitIgnoreError
         RepoPath::root(),
         git_backend.git_repo_path().join("info").join("exclude"),
     )
+}
+
+/// Branch names submitted to a forge must work in both jj and Git.
+pub fn validate_branch(name: &str) -> Result<(), BackendError> {
+    validate_bookmark_name(name)?;
+    if name.starts_with('-')
+        || name == "HEAD"
+        || name.chars().any(char::is_control)
+        || name.split('/').any(|part| part.len() > 255)
+        || gix::validate::reference::name(format!("refs/heads/{name}").as_str().into()).is_err()
+    {
+        return Err(mutation_err(
+            "Enter a valid Git branch name, such as review/parser.",
+        ));
+    }
+    Ok(())
 }
 
 /// Shared by create and rename. jj itself accepts almost any string as a

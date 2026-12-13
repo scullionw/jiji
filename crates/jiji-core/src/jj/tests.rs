@@ -5131,6 +5131,64 @@ fn create_bookmark_on_mutable_and_immutable_changes() {
 }
 
 #[test]
+fn publish_bookmarks_share_one_undo_and_check_the_whole_batch_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    build_test_repo(path);
+    let backend = test_backend();
+    let before = backend.open(path).unwrap();
+    let wc = &before.working_copy;
+    let parent = &node_by_description(&before, "release: cut 1.0").id;
+    let expected = Some(before.operations[0].id.as_str());
+    let first = ("feature".to_owned(), parent.clone());
+    for bad in ["feature", "feature/x", "HEAD", "x..y", "bad@name", "-v"] {
+        let targets = [first.clone(), (bad.into(), wc.clone())];
+        assert!(
+            backend
+                .create_publish_bookmarks(path, &targets, expected)
+                .is_err(),
+            "{bad}"
+        );
+        assert_eq!(
+            backend.open(path).unwrap().operations[0].id,
+            expected.unwrap()
+        );
+    }
+    let good = [first, ("review/final".into(), wc.clone())];
+    let outcome = backend
+        .create_publish_bookmarks(path, &good, expected)
+        .unwrap();
+    let after = backend.open(path).unwrap();
+    assert_eq!(outcome.operation_id.as_ref(), Some(&after.operations[0].id));
+    for (name, id) in &good {
+        assert!(after
+            .bookmarks
+            .iter()
+            .any(|b| b.name == *name && b.target == *id));
+    }
+    let moved = GitRemote::new("origin", "/another/destination");
+    let error = backend
+        .push_checked(
+            path,
+            &["feature".into()],
+            Some("origin"),
+            Some((&moved, outcome.operation_id.as_deref())),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("destination changed"), "{error}");
+    backend.undo(path).unwrap();
+    assert!(!backend
+        .open(path)
+        .unwrap()
+        .bookmarks
+        .iter()
+        .any(|b| good.iter().any(|(name, _)| *name == b.name)));
+    assert!(backend
+        .create_publish_bookmarks(path, &good, expected)
+        .is_err());
+}
+
+#[test]
 fn move_bookmark_reports_direction_and_noop() {
     let dir = tempfile::tempdir().unwrap();
     build_test_repo(dir.path());
