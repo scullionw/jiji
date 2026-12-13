@@ -123,3 +123,55 @@ starts at process entry. `peak_MiB` is the macOS process high-water mark.
 Scripted timings exclude physical input, composition and scanout.
 CI checks correctness and the ordinary 50 ms warm backend budget. It
 uploads the measurements so frame-time variation can be inspected.
+
+### Results after paging, virtual lists and cache limits
+
+On the same machine, the release benchmark at `532774aa` verified all 500
+dense files (+3,500/−3,500) and all 1,200 small files (+1,200/−1,200).
+Both the visual diff and its accessibility tree reached the final file.
+Each backend case has one fresh-backend sample followed by 32 warm reads.
+
+| Case | Fresh first hunk | Warm median | Warm p95 | Median time to count remaining edits |
+| --- | ---: | ---: | ---: | ---: |
+| Small file | 1.45 ms | 0.01 ms | 0.03 ms | — |
+| 500 × 500 lines | 2.24 ms | 0.27 ms | 0.31 ms | 69.18 ms |
+| 500 × 150 lines, seven edits | 1.67 ms | 0.24 ms | 0.26 ms | 33.32 ms |
+| 1,200 × 30 lines | 2.31 ms | 0.53 ms | 0.59 ms | 34.14 ms |
+| 6,000 lines, 300 edits | 3.70 ms | 2.35 ms | 2.56 ms | — |
+| Explicit 1.76 MB preview | 16.27 ms | 10.96 ms | 11.43 ms | — |
+| 200 edited renames | 79.51 ms | 0.32 ms | 0.36 ms | 11.86 ms |
+
+The provisional rename list took 1.47 ms on the first read. Reusing
+the matching commit pair removed most of that cost on later visits.
+On the clean 30,000-file tree, recorded state took 1.63 ms median and
+a full refresh 34.17 ms. Slow opens can show recorded history while
+the working copy refreshes. The preview cannot run repository actions.
+
+| Headless GPUI case | Draw median | Draw p95 | Input through matching draw p95 | Peak RSS median |
+| --- | ---: | ---: | ---: | ---: |
+| 500 × 500 | 7.11 ms | 10.09 ms | 28.64 ms | 166 MiB |
+| 500 × 150 | 6.51 ms | 8.78 ms | 28.06 ms | 157 MiB |
+| 1,200 × 30 | 6.85 ms | 8.90 ms | 29.07 ms | 137 MiB |
+
+Eight processes per case, six cached returns per process. The p95 after
+the last arrow in 16 navigation bursts was 28.72 ms. The 8.3 ms draw
+budget remains an open target at p95. Cold rename pairing and background
+counting also merit separate attention. Keep the benchmark setup with
+any numbers quoted in public.
+
+## Shipped locally since the baseline
+
+The session reader pins both trees, defers costly copy matching and
+retains every path. The workbench pages file bodies, renders visible
+tree and jump rows, and counts independently of line and context limits.
+The cache allows 16 prepared views with a 64 MiB estimate, 32 MiB of
+file patches and 8 MiB of copy records. A normal text preview has a
+1 MiB per-side limit and a 20,000-line window. Explicit read-only
+previews allow up to 16 MiB and 100,000 lines. Search indexes unloaded
+files in the background and reports incomplete previews.
+
+[Local reviews](local-review.md) use an offline ledger shared by the
+desktop and CLI. In the four-hunk regression, changing the second hunk
+preserved the other three marks, flagged the changed note and relocated
+the untouched note after a line insertion. The test splits the changed
+hunk into its own revision.
