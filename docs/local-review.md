@@ -13,6 +13,18 @@ file tree. **Next** (`⌘⇧U`) visits the next pending file. The two split
 actions open an editable selection for confirmation. Reload the panel
 to see decisions made from another process.
 
+To leave a line note, right-click a line in the original hunk and choose
+**Add Local Note on Line**. In a split diff, choose either side. Unified
+context uses its new line number. Or click or select text and press
+`⌘⇧L`. Without a visible selection the shortcut picks the first visible
+edit. Check the side and number above the diff, then press Enter to save.
+Extra lines revealed outside the original hunk have no review anchor.
+
+An edit icon in the gutter opens the note. **Notes** also lists resolved
+and stale notes. **Show** jumps to the source line, loading the file if
+needed. A moved note follows its unchanged hunk after a rewrite. A stale
+note stays in the list without a jump or gutter icon.
+
 Run `jiji review` to see the current change. Pass `-r <revset>` for
 another single visible revision and `-R <path>` for another workspace.
 Paths are relative to the repository root. Hunk numbers and source lines

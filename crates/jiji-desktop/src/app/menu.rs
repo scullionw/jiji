@@ -286,6 +286,7 @@ impl AppModel {
         file: &FileDiff,
         change_id: &str,
         readonly: bool,
+        review: Option<&jiji_core::review::Status>,
         line: Option<(Option<u32>, Option<u32>)>,
         selection: &str,
         position: Point<Pixels>,
@@ -302,6 +303,7 @@ impl AppModel {
             file,
             change_id,
             mutable: !readonly && node.kind != NodeKind::Immutable,
+            review,
             line,
             resolve_tool: resolve
                 .then_some(snapshot.resolve_tool.as_deref())

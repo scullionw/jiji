@@ -401,6 +401,38 @@ impl DiffSurface {
                                 })),
                         )
                 };
+            if let Some(status) = self.review.as_ref().filter(|_| review.is_some()) {
+                for (index, marker) in self
+                    .markers
+                    .on_row(file, &layout.rows[row])
+                    .into_iter()
+                    .enumerate()
+                {
+                    let Some(note) = marker.and_then(|index| status.notes.get(index)) else {
+                        continue;
+                    };
+                    let id = note.id;
+                    let x = if index == 1 { geo.mid + 1. } else { geo.left };
+                    let label = format!(
+                        "Show note from {}: {}",
+                        note.author,
+                        note.body.chars().take(160).collect::<String>()
+                    );
+                    out.place(
+                        crate::ui::icon_btn(("line-note", id as usize), IconName::Edit)
+                            .size(18., 13.)
+                            .color(theme(cx).accent_strong)
+                            .label(label.clone())
+                            .tooltip(label)
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(DiffEvent::OpenNote(id))),
+                            ),
+                        point(px(x + EDGE), px(y + (layout.line_h - 18.) / 2.)),
+                        window,
+                        cx,
+                    );
+                }
+            }
             if let Some(moves) = moves.filter(|m| !m.links().is_empty()) {
                 for cell in layout.rows[row]
                     .cells()

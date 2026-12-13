@@ -29,7 +29,7 @@ impl Actor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Old,
@@ -109,6 +109,24 @@ pub struct File {
 }
 
 impl File {
+    /// Resolve a rendered line against the original reviewable hunks.
+    /// Unified context uses the new number. A split viewer supplies just
+    /// the clicked column. Extra context and conflict markers have no anchor.
+    pub fn line_anchor(&self, old: Option<u32>, new: Option<u32>) -> Option<Anchor> {
+        let (side, line) = match (old, new) {
+            (_, Some(n)) if n > 0 => (Side::New, n),
+            (Some(n), _) if n > 0 => (Side::Old, n),
+            _ => return None,
+        };
+        self.hunks.iter().find_map(|hunk| {
+            let (start, count) = line_range(&hunk.range, side);
+            (line >= start && line - start < count).then_some(Anchor {
+                hunk: hunk.number,
+                line: Some((side, line)),
+            })
+        })
+    }
+
     pub fn reviewed_by(&self, owner: &str) -> bool {
         self.owners.iter().any(|s| s == owner)
     }

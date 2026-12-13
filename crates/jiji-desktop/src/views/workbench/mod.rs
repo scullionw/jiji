@@ -46,6 +46,7 @@ actions!(
         InspectFile,
         SaveFile,
         NextUnreviewed,
+        AddLineNote,
         ExtendNext,
         ExtendPrevious,
         SelectNext,
@@ -93,6 +94,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveFile, Some("FileEditor")),
         crate::shortcuts::binding(cx, "cmd-shift-r", ToggleReview, bare),
         crate::shortcuts::binding(cx, "cmd-shift-u", NextUnreviewed, bare),
+        crate::shortcuts::binding(cx, "cmd-shift-l", AddLineNote, bare),
         KeyBinding::new("down", SelectNext, bare),
         KeyBinding::new("up", SelectPrevious, bare),
         crate::shortcuts::binding(cx, "j", SelectNext, bare),
@@ -645,6 +647,13 @@ impl WorkbenchView {
                     self.open_lane_plan(rebase, window, cx);
                 }
             }
+            UiIntent::ReviewLine {
+                commit,
+                path,
+                anchor,
+            } => {
+                self.compose_line(&commit, &path, anchor, window, cx);
+            }
             UiIntent::View(mode) => self.set_mode(mode, window, cx),
             UiIntent::Density(density) => self.set_density(density, cx),
             UiIntent::Compare(Some(mode)) => self.set_compare(mode, cx),
@@ -966,8 +975,20 @@ impl WorkbenchView {
                 .expanded_file()
                 .and_then(|i| self.diff.current()?.files.get(i))
                 .is_some_and(|expanded| expanded.path == file.path);
+        let review = self
+            .review_status()
+            .filter(|_| self.split_picks().is_none());
         self.app.update(cx, |model, cx| {
-            model.open_diff_menu(file, &key.id, readonly, line, &selection, position, cx)
+            model.open_diff_menu(
+                file,
+                &key.id,
+                readonly,
+                review.as_deref(),
+                line,
+                &selection,
+                position,
+                cx,
+            )
         });
     }
 }
@@ -997,36 +1018,37 @@ impl Render for WorkbenchView {
         }
         self.washes = self.washes();
 
-        let mut root =
-            div()
-                .id("workbench")
-                .key_context("Workbench")
-                .track_focus(&self.focus)
-                .relative()
-                .size_full()
-                .flex()
-                .flex_row()
-                .on_action(cx.listener(|this, _: &LargerDiffText, _, cx| this.zoom(1, cx)))
-                .on_action(cx.listener(|this, _: &SmallerDiffText, _, cx| this.zoom(-1, cx)))
-                .on_action(cx.listener(|this, _: &ResetDiffText, _, cx| this.zoom(0, cx)))
-                .on_action(cx.listener(|this, _: &InspectFile, _, cx| this.toggle_file_panel(cx)))
-                .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save_file(cx)))
-                .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
-                .on_action(cx.listener(|this, _: &NextUnreviewed, _, cx| this.next_pending(cx)))
-                .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend_step(1, cx)))
-                .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend_step(-1, cx)))
-                .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
-                .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
-                .on_action(cx.listener(|this, _: &PageNext, _, cx| {
-                    let rows = this.page_rows();
-                    this.step(rows, cx);
-                }))
-                .on_action(cx.listener(|this, _: &PagePrevious, _, cx| {
-                    let rows = this.page_rows();
-                    this.step(-rows, cx);
-                }))
-                .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.travel(|_, _| 0, cx)))
-                .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+        let mut root = div()
+            .id("workbench")
+            .key_context("Workbench")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .on_action(cx.listener(|this, _: &LargerDiffText, _, cx| this.zoom(1, cx)))
+            .on_action(cx.listener(|this, _: &SmallerDiffText, _, cx| this.zoom(-1, cx)))
+            .on_action(cx.listener(|this, _: &ResetDiffText, _, cx| this.zoom(0, cx)))
+            .on_action(cx.listener(|this, _: &InspectFile, _, cx| this.toggle_file_panel(cx)))
+            .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save_file(cx)))
+            .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
+            .on_action(cx.listener(|this, _: &NextUnreviewed, _, cx| this.next_pending(cx)))
+            .on_action(cx.listener(|this, _: &AddLineNote, window, cx| this.note_here(window, cx)))
+            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend_step(1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend_step(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &PageNext, _, cx| {
+                let rows = this.page_rows();
+                this.step(rows, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PagePrevious, _, cx| {
+                let rows = this.page_rows();
+                this.step(-rows, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.travel(|_, _| 0, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectLast, _, cx| {
                     this.travel(|_, len| len as isize - 1, cx)
                 }))
                 .on_action(cx.listener(|this, _: &GoToWorkingCopy, _, cx| {
@@ -3057,6 +3079,106 @@ mod tests {
         view.update(cx, |v, cx| v.save_file(cx));
         cx.run_until_parked();
         assert_eq!(std::fs::read(&path).unwrap(), b"outside");
+    }
+
+    #[gpui::test]
+    fn review_line_notes_keep_the_side_and_reject_old_menus(cx: &mut TestAppContext) {
+        use crate::testing::press;
+        use jiji_core::{
+            review::{Anchor, NoteState, Side},
+            RepoBackend as _,
+        };
+        let dir = crate::testing::scratch("review-line-note");
+        let repo = crate::testing::jj_repo(&dir, "review");
+        let root = Path::new(&repo);
+        let backend = jiji_core::JjBackend::default();
+        let path = "story.txt";
+        let original = (1..=34).map(|i| format!("line {i}\n")).collect::<String>();
+        std::fs::write(root.join(path), &original).unwrap();
+        let base = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &base).unwrap();
+        let body = original
+            .replace("line 7\n", "new line\nmore\n")
+            .replace("line 28\n", "late edit\n");
+        std::fs::write(root.join(path), &body).unwrap();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(backend.refresh(root).unwrap(), cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        assert!(!menu_for(&model, window, on_line(path, 7), cx).contains(&"diff.lineNote"));
+        model.update(cx, |m, cx| m.close_menu(cx));
+        press(window.into(), "cmd-shift-r", cx);
+        // Extra context, headers and empty halves have no source line to anchor.
+        assert!(!menu_for(&model, window, on_line(path, 18), cx).contains(&"diff.lineNote"));
+        assert!(!menu_for(&model, window, on_header(path), cx).contains(&"diff.lineNote"));
+        let line_note = |point, cx: &mut TestAppContext| {
+            assert!(menu_for(&model, window, point, cx).contains(&"diff.lineNote"));
+            let action = sections(&model, cx)
+                .into_iter()
+                .flatten()
+                .find(|item| item.id == "diff.lineNote")
+                .unwrap()
+                .action
+                .unwrap();
+            model.update(cx, |m, cx| {
+                m.close_menu(cx);
+                m.run_action(action.clone(), cx);
+            });
+            cx.run_until_parked();
+            action
+        };
+        let old_menu = line_note(on_line(path, 7), cx);
+        press(window.into(), "o l d enter", cx);
+        let target = DiffTarget {
+            path: Some(path.into()),
+            new_no: Some(29),
+            ..DiffTarget::default()
+        };
+        line_note(target, cx);
+        press(window.into(), "n e w enter", cx);
+        let status =
+            |cx: &mut TestAppContext| view.read_with(cx, |v, _| v.review_status().unwrap());
+        let saved = status(cx);
+        assert_eq!(saved.notes.len(), 2);
+        assert_eq!(saved.notes[0].body, "old");
+        assert_eq!(
+            saved.notes[0].anchor,
+            Some(Anchor {
+                hunk: 1,
+                line: Some((Side::Old, 7))
+            })
+        );
+        assert_eq!(
+            saved.notes[1].anchor,
+            Some(Anchor {
+                hunk: 2,
+                line: Some((Side::New, 29))
+            })
+        );
+        // The shortcut picks the first visible changed row without a mouse.
+        press(window.into(), "cmd-shift-l k e y enter", cx);
+        let noted = status(cx);
+        assert_eq!(noted.notes.len(), 3);
+        assert!(noted.notes[2].anchor.as_ref().unwrap().line.is_some());
+        // A rewrite invalidates only the changed hunk and relocates the other note.
+        std::fs::write(root.join(path), body.replace("new line", "changed\nagain")).unwrap();
+        model.update(cx, |m, cx| {
+            m.apply_snapshot(Arc::new(backend.refresh(root).unwrap()), cx)
+        });
+        cx.run_until_parked();
+        let rewritten = status(cx);
+        assert_ne!(rewritten.commit_id, saved.commit_id);
+        assert_eq!(rewritten.notes[0].state, NoteState::Stale);
+        assert_eq!(rewritten.notes[1].state, NoteState::Moved);
+        assert_eq!(
+            rewritten.notes[1].anchor.as_ref().unwrap().line,
+            Some((Side::New, 30))
+        );
+        model.update(cx, |m, cx| m.run_action(old_menu, cx));
+        cx.run_until_parked();
+        press(window.into(), "z enter", cx);
+        assert_eq!(status(cx).notes.len(), 3);
     }
 
     #[gpui::test]

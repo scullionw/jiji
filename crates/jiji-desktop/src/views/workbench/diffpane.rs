@@ -316,6 +316,7 @@ impl WorkbenchView {
                 }
             }
             DiffEvent::FindProgress => cx.notify(),
+            DiffEvent::OpenNote(id) => self.show_note(*id, cx),
             DiffEvent::Review { file, hunk, note } => {
                 self.review_part(*file, *hunk, *note, window, cx)
             }

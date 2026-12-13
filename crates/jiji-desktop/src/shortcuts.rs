@@ -62,6 +62,13 @@ pub const EDITABLE: &[Entry] = &[
         "cmd-shift-u",
         "⌘⇧U",
     ),
+    (
+        "note",
+        "Workbench",
+        "Note on a line in local review",
+        "cmd-shift-l",
+        "⌘⇧L",
+    ),
     ("change.describe", "Graph", "Describe change", "d", "D"),
     ("change.new", "Graph", "New child", "n", "N"),
     ("change.merge", "Graph", "Merge", "m", "M"),

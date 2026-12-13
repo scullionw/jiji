@@ -381,6 +381,7 @@ impl WorkbenchView {
                 file,
                 &change,
                 true,
+                None,
                 target.line(),
                 &selection,
                 *position,

@@ -13,6 +13,23 @@ use crate::ui::{
 
 use super::*;
 
+fn note_target(path: &str, anchor: Option<&Anchor>) -> String {
+    match anchor {
+        Some(Anchor {
+            line: Some((side, n)),
+            ..
+        }) => {
+            let name = match side {
+                jiji_core::review::Side::Old => "Old",
+                jiji_core::review::Side::New => "New",
+            };
+            format!("{name} line {n} · {path}")
+        }
+        Some(anchor) => format!("Hunk {} · {path}", anchor.hunk),
+        None => path.to_owned(),
+    }
+}
+
 struct Read(Arc<AtomicBool>);
 impl Drop for Read {
     fn drop(&mut self) {
@@ -31,7 +48,8 @@ pub(super) struct Review {
     error: Option<String>,
     notes: bool,
     note: Entity<TextInput>,
-    compose: Option<(String, Option<usize>)>,
+    compose: Option<(String, Option<Anchor>)>,
+    focused_note: Option<u64>,
 }
 
 impl Review {
@@ -62,6 +80,7 @@ impl Review {
             notes: false,
             note,
             compose: None,
+            focused_note: None,
         }
     }
 
@@ -73,6 +92,7 @@ impl Review {
         self.doc = None;
         self.status = None;
         self.compose = None;
+        self.focused_note = None;
     }
 }
 
@@ -204,6 +224,9 @@ impl WorkbenchView {
                 this.review.saving = false;
                 match result {
                     Ok(status) => {
+                        if note {
+                            this.review.focused_note = status.notes.last().map(|n| n.id);
+                        }
                         this.review.status = Some(Rc::new(status));
                         if note {
                             this.review.compose = None;
@@ -238,12 +261,12 @@ impl WorkbenchView {
             return;
         }
         if note {
-            self.review.compose = Some((f.path.clone(), hunk));
-            self.review.note.update(cx, |input, cx| {
-                input.set_text("", cx);
-                input.focus(window, cx);
-            });
-            cx.notify();
+            self.compose_note(
+                f.path.clone(),
+                hunk.map(|hunk| Anchor { hunk, line: None }),
+                window,
+                cx,
+            );
         } else {
             let checked = match hunk {
                 None => f.reviewed_by(HUMAN),
@@ -264,36 +287,115 @@ impl WorkbenchView {
         }
     }
 
+    fn compose_note(
+        &mut self,
+        path: String,
+        anchor: Option<Anchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.saving {
+            return;
+        }
+        // Keep the existing draft attached to its original location.
+        if self.review.compose.is_some() && !self.review.note.read(cx).is_empty() {
+            self.review.error =
+                Some("Save or cancel your current note before starting another.".into());
+        } else {
+            self.review.error = None;
+            self.review.notes = false;
+            self.review.compose = Some((path, anchor));
+            self.review
+                .note
+                .update(cx, |input, cx| input.set_text("", cx));
+        }
+        self.review
+            .note
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn compose_line(
+        &mut self,
+        commit: &str,
+        path: &str,
+        anchor: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(status) = self.review_status() else {
+            return;
+        };
+        let Some((side, n)) = anchor.line else { return };
+        let current =
+            status
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .and_then(|file| match side {
+                    jiji_core::review::Side::Old => file.line_anchor(Some(n), None),
+                    jiji_core::review::Side::New => file.line_anchor(None, Some(n)),
+                });
+        if status.commit_id != commit
+            || current.as_ref() != Some(&anchor)
+            || self.split_picks().is_some()
+        {
+            self.review.error = Some("This line changed. Choose it again to leave a note.".into());
+            cx.notify();
+            return;
+        }
+        self.compose_note(path.to_owned(), Some(anchor), window, cx);
+    }
+
+    pub(super) fn note_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.review_status() else {
+            return;
+        };
+        match self.surface.read(cx).review_line() {
+            Some((path, anchor)) => self.compose_line(&status.commit_id, &path, anchor, window, cx),
+            None => {
+                self.review.error =
+                    Some("Select a line inside a changed hunk to leave a note.".into());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn show_note(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .review_status()
+            .is_some_and(|status| status.notes.iter().any(|n| n.id == id))
+        {
+            self.review.focused_note = Some(id);
+            self.review.notes = true;
+            cx.notify();
+        }
+    }
+
     fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.compose = None;
+        self.review.error = None;
         window.focus(&self.surface.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, hunk)) = self.review.compose.clone() else {
+        let Some((path, anchor)) = self.review.compose.clone() else {
             return;
         };
         let body = self.review.note.read(cx).text().trim().to_owned();
         if body.is_empty() {
             return;
         }
-        self.save_review(
-            Action::Note {
-                path,
-                anchor: hunk.map(|hunk| Anchor { hunk, line: None }),
-                body,
-            },
-            cx,
-        );
+        self.save_review(Action::Note { path, anchor, body }, cx);
         window.focus(&self.surface.focus_handle(cx), cx);
     }
 
-    fn review_jump(&mut self, file: usize, hunk: Option<usize>, cx: &mut Context<Self>) {
+    fn review_jump(&mut self, file: usize, anchor: Option<Anchor>, cx: &mut Context<Self>) {
         self.jump_to_file(file, cx);
-        if let Some(n) = hunk {
+        if let Some(anchor) = anchor {
             self.surface
-                .update(cx, |s, cx| s.scroll_to_hunk(file, n, cx));
+                .update(cx, |s, cx| s.scroll_to_anchor(file, anchor, cx));
         }
     }
 
@@ -311,7 +413,7 @@ impl WorkbenchView {
                     .iter()
                     .find(|h| !h.owners.iter().any(|s| s == HUMAN))
                     .map(|h| h.number);
-                self.review_jump(i, h, cx);
+                self.review_jump(i, h.map(|hunk| Anchor { hunk, line: None }), cx);
                 break;
             }
         }
@@ -418,8 +520,12 @@ impl WorkbenchView {
                     btn("review-notes", format!("Notes {}", status.notes.len()))
                         .small()
                         .selected(self.review.notes)
-                        .tooltip("Show all notes, including resolved and stale anchors")
+                        .tooltip(format!(
+                            "Show all notes. Right-click a line to add a note ({})",
+                            crate::shortcuts::display(cx, "⌘⇧L")
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.review.focused_note = None;
                             this.review.notes = !this.review.notes;
                             cx.notify();
                         })),
@@ -484,10 +590,8 @@ impl WorkbenchView {
         if let Some(err) = &self.review.error {
             panel = panel.child(div().text_color(t.danger).child(wrapped(err.clone())));
         }
-        if let Some((path, hunk)) = &self.review.compose {
-            let target = hunk
-                .map(|n| format!("{path} · hunk {n}"))
-                .unwrap_or_else(|| path.clone());
+        if let Some((path, anchor)) = &self.review.compose {
+            let target = note_target(path, anchor.as_ref());
             panel = panel.child(
                 h_flex()
                     .gap(px(6.))
@@ -510,25 +614,33 @@ impl WorkbenchView {
         if self.review.notes {
             if let Some(status) = status {
                 let mut list = div()
-                    .id("review-notes-list")
+                    .id((
+                        "review-notes-list",
+                        self.review.focused_note.unwrap_or(0) as usize,
+                    ))
                     .max_h(px(160.))
                     .scroll_y()
                     .when(status.notes.is_empty(), |l| {
-                        l.child("Use Note beside a file or hunk to leave feedback.")
+                        l.child("Right-click a line, or use Note beside a file or hunk.")
                     });
-                for n in &status.notes {
+                let first = self.review.focused_note;
+                let notes = status
+                    .notes
+                    .iter()
+                    .filter(|n| Some(n.id) == first)
+                    .chain(status.notes.iter().filter(|n| Some(n.id) != first));
+                for n in notes {
                     let id = n.id;
                     let file = status.files.iter().position(|f| f.path == n.path);
-                    let hunk = n.anchor.as_ref().map(|a| a.hunk);
+                    let anchor = n.anchor.clone();
                     let state = match n.state {
                         NoteState::Moved => " · moved",
                         NoteState::Stale => " · stale",
                         NoteState::Current => "",
                     };
                     let label = format!(
-                        "{}{} · {}{state}",
-                        n.path,
-                        hunk.map(|n| format!(" · hunk {n}")).unwrap_or_default(),
+                        "{} · {}{state}",
+                        note_target(&n.path, anchor.as_ref()),
                         n.author
                     );
                     let resolved = n.resolved;
@@ -555,7 +667,7 @@ impl WorkbenchView {
                                         .small()
                                         .ghost()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.review_jump(file.unwrap(), hunk, cx)
+                                            this.review_jump(file.unwrap(), anchor.clone(), cx)
                                         })),
                                 )
                             })

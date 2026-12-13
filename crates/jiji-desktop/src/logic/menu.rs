@@ -220,6 +220,7 @@ pub enum MenuTarget<'a> {
         change_id: &'a str,
         /// The diff is the change's own and the change can be rewritten.
         mutable: bool,
+        review: Option<&'a jiji_core::review::Status>,
         /// The line under the pointer: its old and new numbers.
         line: Option<(Option<u32>, Option<u32>)>,
         resolve_tool: Option<&'a str>,
@@ -1311,19 +1312,41 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
                 file,
                 change_id,
                 mutable,
+                review,
                 line,
                 resolve_tool,
             },
             Some(snapshot),
-        ) => sections.extend(diff_menu(
-            snapshot,
-            file,
-            change_id,
-            *mutable,
-            *line,
-            *resolve_tool,
-            ctx.editors,
-        )),
+        ) => {
+            if let (Some(review), Some((old, new))) = (review, line) {
+                if let Some(anchor) = review
+                    .files
+                    .iter()
+                    .find(|f| f.path == file.path)
+                    .and_then(|f| f.line_anchor(*old, *new))
+                {
+                    sections.push(vec![MenuItem::new(
+                        "diff.lineNote",
+                        "Add Local Note on Line…",
+                        IconName::Edit,
+                        MenuAction::Intent(UiIntent::ReviewLine {
+                            commit: review.commit_id.clone(),
+                            path: file.path.clone(),
+                            anchor,
+                        }),
+                    )]);
+                }
+            }
+            sections.extend(diff_menu(
+                snapshot,
+                file,
+                change_id,
+                *mutable,
+                *line,
+                *resolve_tool,
+                ctx.editors,
+            ))
+        }
         (
             MenuTarget::Bookmark {
                 bookmark,
@@ -1536,6 +1559,7 @@ mod tests {
                     file: &file,
                     change_id: &node.id,
                     mutable: true,
+                    review: None,
                     line,
                     resolve_tool: None,
                 },
@@ -1746,6 +1770,7 @@ mod tests {
             file,
             change_id: "aaaa",
             mutable,
+            review: None,
             line,
             resolve_tool: None,
         }
@@ -2201,6 +2226,7 @@ mod tests {
                 file: &file,
                 change_id: "aaaa",
                 mutable: true,
+                review: None,
                 line: Some((Some(1), Some(1))),
                 resolve_tool: Some("meld"),
             },

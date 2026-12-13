@@ -27,6 +27,7 @@ use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
 mod moves;
+mod notes;
 mod ruler;
 mod search;
 mod shaping;
@@ -135,6 +136,7 @@ pub enum DiffEvent {
     /// The file under the reading line (the surface's top edge) changed.
     ActiveFile(usize),
     FindProgress,
+    OpenNote(u64),
     Review {
         file: usize,
         hunk: Option<usize>,
@@ -361,7 +363,8 @@ pub struct DiffSurface {
     expansion: Expansion,
     picks: Option<Rc<split::Selection>>,
     review: Option<Rc<jiji_core::review::Status>>,
-    requested_hunk: Option<(usize, usize)>,
+    markers: notes::Markers,
+    requested_anchor: Option<(usize, jiji_core::review::Anchor)>,
     movement: moves::Navigation,
     query: String,
     /// Non-default layout for folding, inline controls, wrapping or zoom.
@@ -430,7 +433,8 @@ impl DiffSurface {
             expansion: Expansion::new(),
             picks: None,
             review: None,
-            requested_hunk: None,
+            markers: notes::Markers::default(),
+            requested_anchor: None,
             movement: moves::Navigation::default(),
             query: String::new(),
             folded: None,
@@ -479,8 +483,9 @@ impl DiffSurface {
         self.page = prepared.page().cloned();
         self.expansion.clear();
         self.query.clear();
-        self.requested_hunk = None;
+        self.requested_anchor = None;
         self.review = None;
+        self.markers = notes::Markers::default();
         self.search = search::Search::default();
         self.movement = moves::Navigation::default();
         self.install_doc(prepared, keep_position, cx);
@@ -570,8 +575,8 @@ impl DiffSurface {
         self.drag = Drag::None;
         self.tip = None;
         self.refreshed_matches(cx);
-        if let Some((file, hunk)) = self.requested_hunk.take() {
-            self.scroll_to_hunk(file, hunk, cx);
+        if let Some((file, anchor)) = self.requested_anchor.take() {
+            self.scroll_to_anchor(file, anchor, cx);
         }
         if let Some(target) = self.movement.pending.take() {
             self.reveal_move(target, cx);
@@ -705,31 +710,18 @@ impl DiffSurface {
         review: Option<Rc<jiji_core::review::Status>>,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(a), Some(b)) = (&self.review, &review) {
-            if !Rc::ptr_eq(a, b) {
-                self.review = review;
-                cx.notify();
-            }
-        } else if self.review.is_some() != review.is_some() {
+        match (&self.review, &review) {
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => return,
+            (None, None) => return,
+            _ => {}
+        }
+        self.markers = notes::Markers::new(review.as_deref());
+        if self.review.is_some() != review.is_some() {
             self.relayout(cx, |s| s.review = review);
-            cx.notify();
+        } else {
+            self.review = review;
         }
-    }
-
-    /// The hunk number is one-based, matching the CLI and review ledger.
-    pub fn scroll_to_hunk(&mut self, file: usize, number: usize, cx: &mut Context<Self>) {
-        self.scroll_to_file(file, cx);
-        let Some(f) = self.doc.files.get(file) else {
-            return;
-        };
-        let Some(hunk) = number.checked_sub(1).and_then(|i| f.hunks.get(i)) else {
-            self.requested_hunk = Some((file, number));
-            return;
-        };
-        if let Some(row) = self.layout().row_of_line(file, hunk.start) {
-            let y = (self.layout().tops[row] - HEADER_H - GAP_H).max(self.layout().file_top(file));
-            self.go_to(y, y, cx);
-        }
+        cx.notify();
     }
 
     pub fn set_picks(&mut self, picks: Option<Rc<split::Selection>>, cx: &mut Context<Self>) {
@@ -835,7 +827,7 @@ impl DiffSurface {
 
     /// Bring a file's header to the top of the surface, unfolding it.
     pub fn scroll_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
-        self.requested_hunk = None;
+        self.requested_anchor = None;
         self.movement.pending = None;
         if file >= self.doc.files.len() {
             return;
@@ -1620,7 +1612,12 @@ impl DiffSurface {
         let numw = ((self.doc.digits + 1) as f32 * ch_xs).ceil();
         let signw = (2. * ch_xs).ceil();
         let mid = (left + (right - left) / 2.).floor();
-        let inset = EDGE + if self.picks.is_some() { 20. } else { 0. };
+        let inset = EDGE
+            + if self.picks.is_some() || self.review.is_some() {
+                20.
+            } else {
+                0.
+            };
         Geo {
             left,
             right,
@@ -3309,6 +3306,71 @@ mod tests {
 
     fn added_doc(path: &str, lines: &[&str]) -> DiffDoc {
         DiffDoc::build(&diff_of(&[(path, None, lines)]))
+    }
+
+    #[gpui::test]
+    fn a_note_jump_opens_the_file_at_the_exact_source_line(cx: &mut gpui::TestAppContext) {
+        use jiji_core::review::{Anchor, File, Hunk, Note, NoteState, Side as Source, Status};
+        use jiji_core::snapshot::SplitHunk;
+        let dir = crate::testing::scratch("line-note");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let lines = vec!["added"; 180];
+        let doc = Prepared::new(Arc::new(diff_of(&[("new.rs", None, &lines)])));
+        let anchor = Anchor {
+            hunk: 1,
+            line: Some((Source::New, 110)),
+        };
+        let note = |id, state, resolved| Note {
+            id,
+            state,
+            resolved,
+            path: "new.rs".into(),
+            anchor: Some(anchor.clone()),
+            author: "human".into(),
+            body: format!("Marker {id}"),
+            commit_id: "v".into(),
+        };
+        let status = Status {
+            commit_id: "v".into(),
+            change_id: "x".into(),
+            version: 3,
+            files: vec![File {
+                path: "new.rs".into(),
+                owners: vec![],
+                outdated: vec![],
+                hunks: vec![Hunk {
+                    number: 1,
+                    owners: vec![],
+                    range: SplitHunk {
+                        old_start: 0,
+                        old_lines: 0,
+                        new_start: 1,
+                        new_lines: 180,
+                        lines: None,
+                    },
+                }],
+            }],
+            missing_paths: vec![],
+            notes: vec![
+                note(1, NoteState::Moved, false),
+                note(2, NoteState::Stale, false),
+                note(3, NoteState::Current, true),
+            ],
+        };
+        cx.simulate_accessibility_activation();
+        surface.update(cx, |s, cx| {
+            s.set_doc(&doc, false, cx);
+            s.set_review(Some(Rc::new(status)), cx);
+            s.toggle_file(0, cx);
+        });
+        cx.run_until_parked();
+        surface.update(cx, |s, cx| s.scroll_to_anchor(0, anchor, cx));
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Added 110, added") && !tree.contains("Added 1, added"));
+        assert!(tree.contains("Show note from human: Marker 1"));
+        assert!(!tree.contains("Marker 2") && !tree.contains("Marker 3"));
     }
 
     #[gpui::test]

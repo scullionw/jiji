@@ -148,6 +148,12 @@ pub enum UiIntent {
     Layout(DiffLayout),
     FileTree,
     File(String),
+    /// A line from the review that was open when the menu appeared.
+    ReviewLine {
+        commit: String,
+        path: String,
+        anchor: jiji_core::review::Anchor,
+    },
     Conflict(String),
     Find,
     View(WorkbenchMode),
