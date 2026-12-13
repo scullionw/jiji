@@ -8,7 +8,7 @@ use super::*;
 
 const BATCH: usize = 32;
 
-fn workers() -> Option<&'static rayon::ThreadPool> {
+pub(super) fn workers() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
         let cpus = std::thread::available_parallelism().ok()?.get();

@@ -13,12 +13,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::AtomicUsize;
 
 use gix::diff::blob::{self, ResourceKind};
 use gix::diff::rewrites::{tracker::Change as _, Tracker};
 use gix::diff::tree::visit::Change;
 use gix::objs::tree::EntryKind;
 use jj_lib::backend::{CopyRecord, FileId};
+use rayon::prelude::*;
 
 use super::*;
 
@@ -142,6 +144,43 @@ fn root(groups: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// Overlap header and blob reads using the same small pool as change
+/// statistics. Only the local Git handle sees these objects. The platform
+/// still does binary classification and all similarity scoring. Reserve the
+/// bytes from the header before reading, including across concurrent workers.
+fn preload(
+    inputs: &Inputs,
+    files: &[Candidate],
+    pool: &rayon::ThreadPool,
+) -> Option<gix::odb::memory::Storage> {
+    let bytes = AtomicUsize::new(0);
+    let store = inputs.repo.store();
+    let objects: Vec<_> = pool.install(|| {
+        files
+            .par_iter()
+            .with_min_len(12)
+            .map_init(
+                || git::get_git_repo(store).ok(),
+                |git, file| {
+                    let git = git.as_ref()?;
+                    let id = file.change.id().to_owned();
+                    let size = usize::try_from(git.find_header(id).ok()?.size()).ok()?;
+                    if !(1..=MAX_DIFF_FILE_BYTES).contains(&size)
+                        || bytes.fetch_add(size, Ordering::Relaxed) + size > MAX_BYTES
+                    {
+                        return None;
+                    }
+                    let data = git.find_blob(id).ok()?.take_data();
+                    (data.len() == size).then_some((id, (gix::objs::Kind::Blob, data)))
+                },
+            )
+            .collect::<Option<Vec<_>>>()
+    })?;
+    let mut storage = gix::odb::memory::Storage::default();
+    storage.extend(objects);
+    Some(storage)
+}
+
 fn partition(
     files: &[Candidate],
     git: &gix::Repository,
@@ -226,10 +265,18 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
     if entries.len() > 2 * LIMIT || inputs.before.has_conflict() || inputs.after.has_conflict() {
         return None;
     }
-    let git = git::get_git_repo(inputs.repo.store()).ok()?;
+    let mut git = git::get_git_repo(inputs.repo.store()).ok()?;
     let files = candidates(entries)?;
+    if files.len() >= 64 {
+        if let Some(pool) = super::scan::workers() {
+            git.objects
+                .set_object_memory(preload(inputs, &files, pool)?);
+        }
+    }
     let mut cache = platform(&git)?;
     let components = partition(&files, &git, &mut cache)?;
+    // The platform now holds the resources it needs.
+    git.objects.take_object_memory();
     let mut records = Vec::new();
     let paths: HashMap<_, _> = files
         .iter()
