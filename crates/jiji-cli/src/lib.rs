@@ -160,6 +160,28 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     if let Command::Open { path } = command {
         return open_app(path.as_deref().unwrap_or(&cli.repo), out);
     }
+    if let Command::Clone {
+        source,
+        destination,
+    } = command
+    {
+        use jiji_core::checkout::{clone_into, suggested_name};
+        let destination = destination
+            .or_else(|| suggested_name(&source).map(PathBuf::from))
+            .ok_or_else(|| Error::usage("Supply a destination folder."))?;
+        let path = clone_into(
+            &JjBackend::default(),
+            &source,
+            &destination,
+            std::env::var("JIJI_OFFLINE").as_deref() != Ok("1"),
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        out.emit(
+            &json!({"path": path}),
+            format!("Cloned into {}", output::clean(&path.to_string_lossy())),
+        )?;
+        return Ok(0);
+    }
     if let Command::Auth { command } = command {
         return auth(command, out);
     }
@@ -364,7 +386,9 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             Ok(0)
         }
         Command::Pr { command } => pr(&vcs, command, out),
-        Command::Open { .. } | Command::Auth { .. } | Command::Tool(_) => unreachable!(),
+        Command::Clone { .. } | Command::Open { .. } | Command::Auth { .. } | Command::Tool(_) => {
+            unreachable!()
+        }
     }
 }
 

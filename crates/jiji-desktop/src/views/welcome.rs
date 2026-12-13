@@ -252,6 +252,7 @@ impl Render for WelcomeView {
 
         let open_app = self.app.clone();
         let demo_app = self.app.clone();
+        let clone_app = self.app.clone();
         let actions = h_flex()
             .gap(px(10.))
             .justify_center()
@@ -279,6 +280,14 @@ impl Render for WelcomeView {
                         .border_color(Theme::fade(t.accent_contrast, 0.35)),
                 )
                 .on_click(move |_, _, cx| open_app.update(cx, |m, cx| m.choose_repo(cx))),
+            )
+            .child(
+                btn("open-clone", "Clone…")
+                    .large()
+                    .icon(IconName::ArrowDown)
+                    .disabled(opening)
+                    .tooltip("Clone a Git repository and set up jj")
+                    .on_click(move |_, _, cx| clone_app.update(cx, |m, cx| m.show_clone(cx))),
             )
             .child(
                 btn("open-demo", if model.preparing_demo { "Preparing…" } else if model.demo.is_some() { "Resume Demo" } else { "Try Demo" })

@@ -273,6 +273,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Clone,
     Command,
     Shortcuts,
     Palette,

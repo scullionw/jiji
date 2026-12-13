@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod checkout;
 mod diff_session;
 mod inspection;
 mod review;

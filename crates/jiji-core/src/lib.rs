@@ -9,6 +9,7 @@
 //! available for UI development against stable data.
 
 pub mod backend;
+pub mod checkout;
 pub mod completion;
 pub mod funcname;
 pub mod inspect;

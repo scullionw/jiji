@@ -9,6 +9,21 @@ The standalone `jiji` executable and the desktop app share `jiji-core` and
 classification, `trunk()` configuration, publishing, and landing use the same
 Rust implementation. Stack commands run without a desktop window.
 
+## Clone a repository
+
+```sh
+jiji clone https://github.com/jj-vcs/jj.git
+jiji clone git@example.org:team/metro.git "$HOME/Work/metro"
+jiji clone "/path/to/a local repo" ./another-copy --json
+```
+
+The last argument is optional. Jiji creates a new folder under an existing
+parent, runs Git without submodules, and sets up a colocated jj workspace.
+Credentials come from Git. Keep passwords and tokens out of the URL.
+Choose **Clone** on a new tab for the same workflow in the app. Check the
+destination before choosing **Clone and open**. Existing paths are refused,
+including empty directories. `JIJI_OFFLINE=1` allows local sources only.
+
 ## Install and run
 
 From a checkout:

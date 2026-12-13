@@ -26,6 +26,7 @@ pub enum PaletteAction {
     Shortcuts,
     ChooseRepo,
     TryDemo,
+    Clone,
     OpenRecent(String),
     OpenWorkspace(String),
     NewTab,
@@ -842,6 +843,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             PaletteAction::TryDemo,
         )
         .keywords("sample example playground disposable")
+        .secondary(true),
+    );
+    items.push(
+        item(
+            "repo.clone",
+            "Repository",
+            "Clone repository…",
+            IconName::ArrowDown,
+            PaletteAction::Clone,
+        )
+        .keywords("git download project remote url checkout")
         .secondary(true),
     );
     // Tabs: switch rows for every other open repo, and the strip's own

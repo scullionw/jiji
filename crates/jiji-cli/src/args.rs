@@ -24,6 +24,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Clone a Git repository into a new colocated jj workspace
+    Clone {
+        /// HTTPS, SSH or a local Git folder
+        source: String,
+        /// A new folder (defaults to the repository name)
+        destination: Option<PathBuf>,
+    },
     /// Compare remote branches with the last import without fetching or snapshotting
     CheckRemote {
         /// Restrict to one or more configured remotes

@@ -30,6 +30,11 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn show_clone(&mut self, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Clone);
+        cx.notify();
+    }
+
     pub fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.overlay = Some(Overlay::Shortcuts);
         cx.notify();
