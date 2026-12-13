@@ -24,6 +24,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Walk through a two-PR stack and failed checks on a disposable local Git remote
+    Demo,
     /// Run the SSH workspace helper on standard input and output
     #[command(subcommand)]
     Remote(crate::remote::Remote),

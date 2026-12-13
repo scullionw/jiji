@@ -610,7 +610,8 @@ impl ReviewStore {
     }
 
     /// Validate a whole handoff against one revision and one starting
-    /// ledger version. Only publish the final ledger, never a prefix.
+    /// ledger version. Edits carry consecutive versions, starting with the
+    /// current one. Only publish the final ledger, never a prefix.
     pub fn edit_many(
         &self,
         backend: &dyn RepoBackend,

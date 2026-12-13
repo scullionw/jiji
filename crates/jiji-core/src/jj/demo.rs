@@ -33,6 +33,19 @@ signing.behavior = "drop"
 impl DemoRepo {
     /// Retain the handle until all tabs for the sample close or the app exits.
     pub fn create() -> Result<Self, BackendError> {
+        Self::init(false)
+    }
+
+    /// A separate copy for the publishing walkthrough. The existing
+    /// departures code is already on main. The only remote is a new
+    /// bare repository owned by the very same temporary directory.
+    pub fn with_origin() -> Result<(Self, PathBuf), BackendError> {
+        let demo = Self::init(true)?;
+        let origin = demo.path.parent().unwrap().join("origin.git");
+        Ok((demo, origin))
+    }
+
+    fn init(for_publish: bool) -> Result<Self, BackendError> {
         let directory = tempfile::Builder::new()
             .prefix("jiji-sample-")
             .tempdir()
@@ -103,7 +116,23 @@ assert.equal(nextDeparture(1440), null);
             "",
             &[("README.md", &note), ("schedule.js", &schedule)],
         )?;
-        for (name, target) in [("main", main), ("departures", tests), ("weekend", branch)] {
+        let bookmarks = if for_publish {
+            let origin = path.parent().unwrap().join("origin.git");
+            gix::init_bare(&origin).map_err(mutation_err)?;
+            git::add_remote(
+                tx.repo_mut(),
+                RemoteName::new("origin"),
+                origin
+                    .to_str()
+                    .ok_or_else(|| mutation_err("Expected a UTF-8 temporary path"))?,
+                None,
+            )
+            .map_err(mutation_err)?;
+            vec![("main", tests), ("weekend", branch)]
+        } else {
+            vec![("main", main), ("departures", tests), ("weekend", branch)]
+        };
+        for (name, target) in bookmarks {
             tx.repo_mut().set_local_bookmark_target(
                 RefName::new(name),
                 RefTarget::normal(target.id().clone()),

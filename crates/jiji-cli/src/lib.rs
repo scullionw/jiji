@@ -1,6 +1,7 @@
 //! First-class terminal host for Jiji's shared workflow engine.
 mod args;
 mod config;
+mod demo;
 mod desktop;
 mod file;
 mod gerrit;
@@ -24,6 +25,7 @@ use serde_json::json;
 
 pub use args::Tool;
 pub use config::ToolConfig;
+pub use demo::{DemoReport, DemoStep, stack_demo};
 pub use skill::mcp_configuration;
 use args::{AuthCommand, Cli, Command, PrCommand, PublishArgs, TakeOverArgs, WriteArgs};
 use output::Output;
@@ -168,6 +170,9 @@ pub fn run_with_tool(
 
 fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     let command = cli.command.unwrap_or(Command::Open { path: None });
+    if let Command::Demo = command {
+        return demo::run(out);
+    }
     if let Command::Remote(action) = command {
         return remote::execute(action, out);
     }
@@ -482,6 +487,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         }
         Command::Pr { command } => pr(&vcs, command, out),
         Command::Skill { .. }
+        | Command::Demo
         | Command::Config { .. }
         | Command::Clone { .. }
         | Command::Open { .. }

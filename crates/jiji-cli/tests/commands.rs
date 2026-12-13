@@ -9,8 +9,24 @@ fn standalone_help_exposes_the_public_workflow_commands() {
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     for command in [
-        "hide", "unhide", "hidden", "stacks", "status", "publish", "ready", "draft", "land",
-        "watch", "ship", "take-over", "give-back", "jobs", "pr", "auth", "open",
+        "hide",
+        "unhide",
+        "hidden",
+        "stacks",
+        "status",
+        "publish",
+        "ready",
+        "draft",
+        "land",
+        "watch",
+        "ship",
+        "take-over",
+        "give-back",
+        "jobs",
+        "pr",
+        "auth",
+        "open",
+        "demo",
     ] {
         assert!(help.contains(command), "missing {command}");
     }
@@ -129,4 +145,60 @@ fn config_is_paste_ready_without_a_repo_and_never_edits_files() {
         assert!(error.stdout.is_empty());
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn offline_walkthrough_restacks_two_real_git_branches_in_a_private_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path();
+    let bad = here.join("broken.toml");
+    std::fs::write(&bad, "this config should never be loaded").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_jiji"))
+        .current_dir(here)
+        .env("JJ_CONFIG", &bad)
+        .env("JIJI_DATA_DIR", here)
+        .env("HOME", here)
+        .env("GIT_CONFIG_GLOBAL", &bad)
+        .env("GIT_DIR", here)
+        .env("GIT_WORK_TREE", here)
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .env("TMPDIR", here)
+        .env("TEMP", here)
+        .env("TMP", here)
+        .args(["demo", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: jiji_cli::DemoReport = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report.steps.len(), 6);
+    assert!(report.steps[2].evidence[0].contains("failing"));
+    assert_eq!(report.checkpoints, ["blocked", "restacked", "done"]);
+    assert_eq!(report.commits.len(), 3);
+    for (i, sha) in report.commits.iter().enumerate() {
+        assert!(sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(!report.commits[..i].contains(sha));
+        assert!(report.steps[5].evidence[0].contains(&sha[..10]));
+    }
+    let count = |name: &str| {
+        report
+            .operations
+            .iter()
+            .filter(|op| op.starts_with(name))
+            .count()
+    };
+    assert_eq!(count("split commit"), 1);
+    assert_eq!(count("Created 2 bookmarks"), 1);
+    assert_eq!(count("push bookmarks "), 2);
+    assert_eq!(count("rebase commit"), 2);
+    assert_eq!(count("fetch from git remote"), 2);
+    assert_eq!(count("delete bookmark"), 2);
+    assert_eq!(
+        std::fs::read_to_string(&bad).unwrap(),
+        "this config should never be loaded"
+    );
+    assert_eq!(std::fs::read_dir(here).unwrap().count(), 1);
 }

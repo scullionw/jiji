@@ -13,6 +13,21 @@ Run `jiji config` or `jiji config git` to print the [blocking diff,
 split and merge tool definitions](terminal-tools.md). Append
 `--program PATH` to specify the launcher. This command needs no checkout.
 
+## Try a stack offline
+
+Run `jiji demo` anywhere with Git on PATH. Jiji makes a temporary jj
+checkout and a bare Git repository. It marks part of a mixed change as
+reviewed, splits it, publishes two branches, encounters a failing check,
+updates the first change, republishes and resumes a saved auto-land job.
+It verifies each squash commit on main and the new base of the second
+request. The output is a report of the completed run.
+
+The local forge simulates requests, reviews and checks. It inspects the
+test fixture as text and never runs JavaScript. Git transfers are local,
+the worker uses its own temporary home and the walkthrough requires no
+account. It discards the repositories on exit. Use `jiji demo --json` to
+see the checkpoint names, full trunk hashes and recorded jj operations.
+
 ## Remote workspaces
 
 [Set up an SSH host](ssh.md) with `jiji remote browse`, `jiji remote install`

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+gix.workspace = true
 jiji-core = { path = "../jiji-core" }
 jiji-forge = { path = "../jiji-forge" }
 serde.workspace = true
@@ -22,6 +23,5 @@ tempfile.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
-gix.workspace = true
 jj-lib.workspace = true
 pollster.workspace = true
