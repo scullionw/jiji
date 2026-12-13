@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 - 2026-12-12
+
+The diff gets more room in the workbench. You can now pick individual
+lines to move between changes, open another workspace in a tab, and
+review a range of changes together.
 
 - The file tree now sits below the graph, leaving more room for the diff.
   Press ⌘⇧B to hide both, or use the button in the file list to move it
