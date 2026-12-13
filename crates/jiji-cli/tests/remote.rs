@@ -177,6 +177,7 @@ fn client() {
         hub.describe(repo, change, "Out of date"),
         Err(BackendError::StalePreview)
     ));
+    let queued = hub.pin(&graph).unwrap();
     hub.get(&key).unwrap().disconnect();
     assert!(hub.refresh(repo).is_err());
     assert!(hub.edit_change(repo, change).is_err());
@@ -184,6 +185,18 @@ fn client() {
     assert!(hub.edit_change(repo, change).is_err());
     let refreshed = hub.refresh(repo).unwrap();
     hub.published(&refreshed);
+    assert!(matches!(
+        queued.new_change(repo, change),
+        Err(BackendError::StalePreview)
+    ));
+    let queued = hub.pin(&refreshed).unwrap();
+    hub.get(&key).unwrap().disconnect();
+    hub.reconnect(&key).unwrap();
+    hub.published(&hub.refresh(repo).unwrap());
+    assert!(matches!(
+        queued.new_change(repo, change),
+        Err(BackendError::StalePreview)
+    ));
     assert_ne!(refreshed.operations[0].id, graph.operations[0].id);
     // The old page is reconstructed from its pinned operation, even on a
     // fresh host process after a working-copy edit.

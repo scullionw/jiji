@@ -198,6 +198,7 @@ impl Connection {
 
 #[derive(Clone, Default)]
 pub struct Hub {
+    frozen: Option<(Arc<Connection>, String)>,
     connections: Arc<Mutex<HashMap<String, Arc<Connection>>>>,
 }
 
@@ -252,6 +253,34 @@ impl Hub {
             *connection.operation.lock().unwrap() =
                 snapshot.operations.first().map(|op| op.id.clone());
         }
+    }
+
+    /// Capture at the input event, before a background worker can queue
+    /// behind a refresh or outlive a disconnect and reconnect.
+    pub fn pin(&self, snapshot: &RepoSnapshot) -> Result<Self> {
+        let connection = self.connection(Path::new(&snapshot.repo_path))?;
+        let expected = connection.expected()?;
+        if snapshot
+            .operations
+            .first()
+            .is_none_or(|op| op.id != expected)
+        {
+            return Err(BackendError::StalePreview);
+        }
+        Ok(Self {
+            frozen: Some((connection, expected)),
+            connections: self.connections.clone(),
+        })
+    }
+
+    fn expected(&self, active: &Arc<Connection>) -> Result<String> {
+        let op = active.expected()?;
+        if let Some((original, expected)) = &self.frozen {
+            if !Arc::ptr_eq(original, active) || expected != &op {
+                return Err(BackendError::StalePreview);
+            }
+        }
+        Ok(op)
     }
 
     fn connection(&self, key: &Path) -> Result<Arc<Connection>> {

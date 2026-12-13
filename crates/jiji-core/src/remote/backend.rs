@@ -80,7 +80,7 @@ macro_rules! methods {
             $(
                 fn $name(&self, root: &Path, $($arg: $ty),*) -> Result<$out> {
                     let connection = self.connection(root)?;
-                    let guard = if stringify!($mode) == "write" { Some(connection.expected()?) } else { None };
+                    let guard = if stringify!($mode) == "write" { Some(self.expected(&connection)?) } else { None };
                     connection.wire.call(stringify!($name), ($($arg,)*), guard)
                 }
             )*
@@ -128,18 +128,18 @@ macro_rules! methods {
             }
             fn new_merge_change(&self, path: &Path, request: &NewMergeRequest<'_>) -> Result<MutationOutcome> {
                 let c = self.connection(path)?;
-                c.wire.call("merge", (request.parents, request.description, request.move_bookmarks), Some(c.expected()?))
+                c.wire.call("merge", (request.parents, request.description, request.move_bookmarks), Some(self.expected(&c)?))
             }
             fn edit_metadata(&self, path: &Path, change: &str, edit: MetadataEdit<'_>) -> Result<MutationOutcome> {
                 let c = self.connection(path)?;
-                c.wire.call("metadata", (change, edit), Some(c.expected()?))
+                c.wire.call("metadata", (change, edit), Some(self.expected(&c)?))
             }
             fn update_tag(&self, path: &Path, name: &str, action: &tags::Action, expected: &str) -> Result<MutationOutcome> {
                 if matches!(action, tags::Action::Publish(_) | tags::Action::DeletePublished(_)) {
                     return Err(unsupported());
                 }
                 let c = self.connection(path)?;
-                c.wire.call("tag", (name, action, expected), Some(c.expected()?))
+                c.wire.call("tag", (name, action, expected), Some(self.expected(&c)?))
             }
         }
     };
