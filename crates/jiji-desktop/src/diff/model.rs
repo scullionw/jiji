@@ -83,25 +83,42 @@ impl Line {
     fn new(line: &DiffLine) -> Self {
         let intraline =
             line.segments.iter().any(|s| s.changed) && line.segments.iter().any(|s| !s.changed);
-        let mut text = String::new();
+        let mut text = String::with_capacity(line.segments.iter().map(|s| s.text.len()).sum());
         let mut col = 0usize;
         let mut rewritten = false;
         let mut changed: Vec<Range<u32>> = Vec::new();
         for segment in &line.segments {
             let start = text.len();
-            for ch in segment.text.chars() {
-                if ch == '\t' {
-                    let width = TAB - col % TAB;
-                    text.extend(std::iter::repeat_n(' ', width));
-                    col += width;
-                    rewritten = true;
-                } else if ch.is_control() {
-                    text.push(' ');
-                    col += 1;
-                    rewritten = true;
-                } else {
-                    text.push(ch);
-                    col += 1;
+            let mut tail = segment.text.as_str();
+            while !tail.is_empty() {
+                // A minified line may be several MiB. A reduction over
+                // printable ASCII vectorizes and lets us copy whole blocks.
+                // One tab or emoji costs a scalar scan of its block only.
+                let (block, rest) = tail.split_at(tail.floor_char_boundary(1024));
+                tail = rest;
+                if block.len() >= 64
+                    && !block
+                        .bytes()
+                        .fold(false, |special, b| special | !(b' '..=b'~').contains(&b))
+                {
+                    text.push_str(block);
+                    col += block.len();
+                    continue;
+                }
+                for ch in block.chars() {
+                    if ch == '\t' {
+                        let width = TAB - col % TAB;
+                        text.extend(std::iter::repeat_n(' ', width));
+                        col += width;
+                        rewritten = true;
+                    } else if ch.is_control() {
+                        text.push(' ');
+                        col += 1;
+                        rewritten = true;
+                    } else {
+                        text.push(ch);
+                        col += 1;
+                    }
                 }
             }
             if intraline && segment.changed && text.len() > start {
@@ -1408,6 +1425,24 @@ mod tests {
         let giant = Wraps::fixed(1 << 26, 0);
         assert_eq!(giant.get((1 << 26) - 2), Some((1 << 26) - 1));
         assert_eq!(giant.get((1 << 26) - 1), None);
+    }
+
+    #[test]
+    fn long_segments_keep_control_escaping_tab_stops_and_emphasis_across_blocks() {
+        let head = "a".repeat(3071);
+        let long = format!("{head}中\t\x7f\u{80}{}", " ~".repeat(1024));
+        let line = Line::new(&mixed(DiffLineKind::Added, &long, "end", None));
+        let shown = format!("{head}中      {}end", " ~".repeat(1024));
+        assert_eq!(line.text.as_ref(), shown);
+        assert_eq!(line.source_text(), format!("{long}end"));
+        let end = shown.len() as u32;
+        let emphasized = end - 3..end;
+        assert_eq!(line.changed, [emphasized]);
+        let pure = " ~".repeat(8192);
+        let ascii = Line::new(&DiffLine::plain(DiffLineKind::Added, &pure));
+        assert_eq!(ascii.text.as_ref(), pure);
+        assert!(ascii.source.is_none());
+        assert_eq!(ascii.cols as usize, pure.len());
     }
 
     #[test]
