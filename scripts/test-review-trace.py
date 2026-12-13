@@ -33,7 +33,7 @@ class Trace(unittest.TestCase):
         BENCH["check_trace"]("\n".join(self.rows), "stack", self.targets, result)
         return result
 
-    def tiny(self, skip_finish=False, skip_paint=False):
+    def tiny(self, skip_finish=False, skip_paint=False, repeated=None, back=True):
         self.draw("c0")
         for _ in range(6):
             for name, i in [("down", 1), ("up", 0)]:
@@ -42,21 +42,42 @@ class Trace(unittest.TestCase):
                 self.event("cached", self.targets[i])
                 self.event("shown", self.targets[i])
                 self.draw(self.targets[i])
+        if repeated is not None:
+            self.event("expand")
+            self.draw("c0")
         self.event("resize", "-", 1220)
         self.event("render", "-", 1220)
         self.draw("c0")
         self.event("type")
         self.event("find-start", "-", 1)
-        self.event("find-end")
-        self.draw("c0")
-        self.event("find-start", "-", len(BENCH["QUERY"]))
-        if not skip_finish:
-            self.event("find-end")
-        if not skip_paint:
-            self.draw("c0")
         result = {}
-        BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
+        if repeated is not None:
+            self.event("find-end", value=repeated)
+            self.draw("c0")
+            if back:
+                self.event("find-hit", value=repeated)
+                self.draw("c0")
+            BENCH["check_trace"]("\n".join(self.rows), "repeated", self.targets, result)
+        else:
+            self.event("find-end")
+            self.draw("c0")
+            self.event("find-start", "-", len(BENCH["QUERY"]))
+            if not skip_finish:
+                self.event("find-end")
+            if not skip_paint:
+                self.draw("c0")
+            BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
         return result
+
+    def test_common_find_needs_every_hit_and_can_step_to_the_end(self):
+        hits = BENCH["REPEATED"]
+        self.assertEqual(self.tiny(repeated=hits)["type_input"], [600])
+        self.rows.clear()
+        with self.assertRaisesRegex(RuntimeError, "counted"):
+            self.tiny(repeated=hits-1)
+        self.rows.clear()
+        with self.assertRaisesRegex(RuntimeError, "final match"):
+            self.tiny(repeated=hits, back=False)
 
     def test_typing_requires_a_full_query_and_a_subsequent_frame(self):
         self.assertEqual(self.tiny()["type_input"], [1200])

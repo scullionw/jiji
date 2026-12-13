@@ -49,10 +49,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let case = args[2].as_str();
     let jump = args.iter().skip(5).any(|s| s == "--jump");
     let packed = args.iter().skip(5).any(|s| s == "--packed");
+    let expanded_file = matches!(case, "large" | "repeated");
     let (files, lines, edits) = match case {
         "tiny" | "history" => (1, 120, 4),
         "real" => (37, 0, 0),
-        "minified" => (1, 1, 1),
+        "minified" | "repeated" => (1, 1, 1),
         "wide" => (500, 500, 1),
         "dense" => (500, 150, 7),
         "beyond" => (1200, 30, 1),
@@ -83,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match case {
         "real" => fixtures::historical(root, false)?,
         "minified" => fixtures::minified(root, false)?,
+        "repeated" => fs::write(root.join("bundle.txt"), "old\n")?,
         _ => {
             for i in 0..text_files {
                 edit(root, i, lines, 0, false);
@@ -145,6 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match case {
         "real" => fixtures::historical(root, true)?,
         "minified" => fixtures::minified(root, true)?,
+        "repeated" => {
+            let mut text = "a".repeat(4 * 1024 * 1024 + 37);
+            text.push('\n');
+            fs::write(root.join("bundle.txt"), text)?;
+        }
         _ if edits > 0 => {
             for i in 0..text_files {
                 edit(root, i, lines, edits, case == "rename");
@@ -208,8 +215,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let reader = draft.resolve_renames()?;
         assert_eq!(reader.file_count(), files);
         let explicit;
-        let first = if provisional || case == "large" {
-            explicit = reader.file(0, case == "large")?;
+        let first = if provisional || expanded_file {
+            explicit = reader.file(0, expanded_file)?;
             &explicit
         } else {
             &preview.files[0]
@@ -249,7 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let start = Instant::now();
-        let last = reader.file(files - 1, case == "large")?;
+        let last = reader.file(files - 1, expanded_file)?;
         let jump = micros(start);
         if case == "conflict" {
             assert_eq!(&last, first);
@@ -299,7 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let moves = micros(start);
         assert!(reader.moves().is_some());
         let mut row = json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts,"moves_after_stats":moves});
-        if case == "large" {
+        if expanded_file {
             // The desktop's ordinary preview initially contains the size
             // warning. Count that version before the user asks to expand.
             // Separate this from a fresh, immediate expansion above.

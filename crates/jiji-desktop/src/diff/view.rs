@@ -935,6 +935,7 @@ impl DiffSurface {
             self.reveal_columns(found.file, line, range);
         }
         self.go_to(y, self.layout().file_top(found.file).max(y), cx);
+        crate::headless::timing("find-hit", "-", self.find_current + 1);
     }
 
     /// Pan a file until a stretch of one of its lines is in view, a third

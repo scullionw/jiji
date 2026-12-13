@@ -12,12 +12,18 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("tiny", "wide", "dense", "beyond", "single", "large", "rename", "stack",
-         "media", "conflict", "minified", "history", "clean")
+         "media", "conflict", "minified", "repeated", "history", "clean")
 # The pinned source fixture is opt-in. CI and release archives can lack history.
 ALL_CASES = (*CASES, "real")
 JUMP_CASES = ("tiny", "wide", "dense", "beyond", "single", "rename", "minified", "history")
 SCROLLABLE = {"wide", "dense", "beyond", "single", "rename", "media", "real"}
+EXPANDED = {"large", "repeated"}
+REPEATED = 4 * 1024 * 1024 + 37
 QUERY = "VALUE"
+
+
+def query(case):
+    return "A" if case == "repeated" else QUERY
 
 
 def summarize(samples):
@@ -110,7 +116,7 @@ def check_trace(stderr, case, targets, timings):
     arrows = ["down"] * 17 + ["up"] * 8 if stack else ["down", "up"] * 6
     actions = [*arrows]
     if not stack:
-        if case == "large":
+        if case in EXPANDED:
             actions.append("expand")
         if case in SCROLLABLE:
             actions.extend(["scroll", "scroll"])
@@ -126,7 +132,7 @@ def check_trace(stderr, case, targets, timings):
 
     working = targets[0]
     append(timings, "first_draw", presented(working, 0, inputs[0].at, False).at)
-    if case != "large":
+    if case not in EXPANDED:
         append(timings, "first_content", presented(working, 0, inputs[0].at).at)
     row = 0
     scroll_y = 0
@@ -150,7 +156,7 @@ def check_trace(stderr, case, targets, timings):
             if not stack and key.name == "down":
                 presented(rev, ready.at, end, False)
                 continue
-            draw = presented(rev, ready.at, end, case != "large")
+            draw = presented(rev, ready.at, end, case not in EXPANDED)
             if stack:
                 append(timings, "burst_last", draw.at - key.at)
             else:
@@ -174,12 +180,21 @@ def check_trace(stderr, case, targets, timings):
             after = key.at
             if key.name == "type":
                 full = next((e for e in during if e.name == "find-start"
-                             and e.value == len(QUERY)), None)
+                             and e.value == len(query(case))), None)
                 finished = next((e for e in during if full and e.at >= full.at
                                  and e.name == "find-end"), None)
                 if not finished:
                     raise RuntimeError(f"{case} didn't search for the complete query")
                 after = finished.at
+                if case == "repeated":
+                    if finished.value != REPEATED:
+                        raise RuntimeError(f"Find counted {finished.value} of {REPEATED} matches")
+                    last = next((e for e in during if e.at > after and e.name == "find-hit"
+                                 and e.value == REPEATED), None)
+                    if not last:
+                        raise RuntimeError("Shift-Enter did not reach the final match")
+                    presented(working, last.at, end)
+                    end = last.at
             draw = presented(working, after, end)
             if key.name == "scroll":
                 if draw.y <= scroll_y:
@@ -201,13 +216,15 @@ def frames(app, repo, data, env, timings, targets, hz, traces, jump):
     else:
         delay = 145
         script = ["key=down", "key=up"] * 6 + ["wait=350"]
-        if repo.name == "large":
+        if repo.name in EXPANDED:
             # Load this file in the fixed 1280 × 820 test window.
             script.extend(["click=708,783", "wait=600"])
         if repo.name in SCROLLABLE:
             script.extend(["scroll=900,540,0,-150", "scroll=900,540,0,-210"])
-        script.extend(["resize=1220,760", "key=cmd-f", f"type={QUERY}", "wait=900",
-                       "key=escape", "wait=250"])
+        script.extend(["resize=1220,760", "key=cmd-f", f"type={query(repo.name)}", "wait=900"])
+        if repo.name == "repeated":
+            script.extend(["key=shift-enter", "wait=400"])
+        script.extend(["key=escape", "wait=250"])
     if hz:
         env = {**env, "JIJI_FRAME_HZ": str(hz)}
     command = [str(app)]

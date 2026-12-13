@@ -128,6 +128,10 @@ two small descendant changes are added after the repack.
   `first` includes pairing and the explicit large preview when needed.
   `last` is a direct lookup on the reader. `remaining_stats` counts the
   rest of the change. Each iteration verifies the total counts.
+  For files above the ordinary preview limit, `background_count` runs
+  counts and move detection on a separate reader. `after_count` opens
+  the larger preview on that reader and verifies the result against the
+  immediate expansion. It reuses exact jj line ranges when available.
 - **Desktop.** Each process starts with an empty profile. `first_draw`
   begins at process entry. Cached returns require a prepared cache hit,
   installation of the selected revision and a matching GPUI window draw.
@@ -153,8 +157,11 @@ two small descendant changes are added after the repack.
 - **Interactions.** Scrolling must advance the viewport. Resize ends
   when the diff paints at the requested window width. Typing waits for
   a draw after searching the loaded text for the entire word `VALUE`.
-  The complete background search can continue. `peak_MiB` is the macOS
-  process high-water mark reported by `time -l`.
+  The exception is `repeated`, a generated line with 4,194,341 copies of
+  `a`. It explicitly expands the file, searches for `A`, requires the
+  full count and checks that Shift-Enter reaches the last match and
+  triggers another draw. The background search can continue. The macOS
+  `peak_MiB` is the process high-water mark reported by `time -l`.
 - **Interpretation.** `--hz` paces an offscreen frame pump. The numbers
   exclude physical input, composition and scanout. The p95 is nearest
   rank, so it is the slowest sample for groups of fewer than 20. CI
@@ -249,11 +256,13 @@ The session reader pins both trees, defers costly copy matching and
 retains every path. The workbench pages file bodies, renders visible
 tree and jump rows, and counts independently of line and context limits.
 The cache allows 16 prepared views with a 64 MiB estimate, 32 MiB of
-file patches, 8 MiB of copy records and 8 MiB of line counts and
-move candidates. A normal text preview has a
+file patches, 8 MiB of copy records and 8 MiB of line counts, compact hunk
+ranges and move candidates. A normal text preview has a
 1 MiB per-side limit and a 20,000-line window. Explicit read-only
 previews allow up to 16 MiB and 100,000 lines. Search indexes unloaded
-files in the background and reports incomplete previews.
+files in the background and reports incomplete previews. The active
+page records nonempty 64-byte groups of match endings. Only visible
+ranges are materialized when drawing. Other files contribute counts.
 
 [Local reviews](local-review.md) use an offline ledger shared by the
 desktop and CLI. In the four-hunk regression, changing the second hunk
