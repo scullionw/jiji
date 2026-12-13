@@ -282,12 +282,13 @@ impl DiffSurface {
     ) -> Controls {
         self.ensure_metrics(&theme(cx), window);
         let geo = self.geometry(bounds);
-        self.geo = Some(geo);
         let mut out = Controls::default();
         if self.layout().rows.is_empty() {
+            self.geo = Some(geo);
             return out;
         }
         self.reflow(geo, cx);
+        self.geo = Some(geo);
         self.tick_autoscroll(window, cx);
         self.clamp_scroll();
         if self.stale {

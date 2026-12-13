@@ -261,6 +261,49 @@ impl Row {
     }
 }
 
+/// A long fixed-pitch ASCII row can be wrapped by arithmetic. Even a
+/// one-column viewport needs constant storage. Normal source lines keep
+/// GPUI's measured word and grapheme boundaries.
+pub enum Wraps {
+    Measured(Vec<usize>),
+    Fixed { columns: usize, count: usize },
+}
+
+impl Wraps {
+    pub fn fixed(bytes: usize, columns: usize) -> Self {
+        let columns = columns.max(1);
+        Self::Fixed {
+            columns,
+            count: bytes.saturating_sub(1) / columns,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Measured(cuts) => cuts.len(),
+            Self::Fixed { count, .. } => *count,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, part: usize) -> Option<usize> {
+        match self {
+            Self::Measured(cuts) => cuts.get(part).copied(),
+            Self::Fixed { columns, count } => (part < *count).then(|| columns * (part + 1)),
+        }
+    }
+
+    pub fn part_at(&self, byte: usize) -> usize {
+        match self {
+            Self::Measured(cuts) => cuts.partition_point(|&i| i <= byte),
+            Self::Fixed { columns, count } => (byte / columns).min(*count),
+        }
+    }
+}
+
 pub struct Layout {
     pub line_h: f32,
     pub rows: Vec<Row>,
@@ -274,7 +317,7 @@ pub struct Layout {
     /// The file each row belongs to.
     row_files: Vec<u32>,
     /// Display byte offsets of continuation rows. Unwrapped lines have no entry.
-    wraps: HashMap<LineId, Vec<usize>>,
+    wraps: HashMap<LineId, Wraps>,
 }
 
 impl Layout {
@@ -394,8 +437,9 @@ impl Layout {
         rows.get(index).map(top)
     }
 
-    pub fn breaks(&self, id: LineId) -> &[usize] {
-        self.wraps.get(&id).map_or(&[], Vec::as_slice)
+    pub fn breaks(&self, id: LineId) -> &Wraps {
+        static EMPTY: Wraps = Wraps::Measured(Vec::new());
+        self.wraps.get(&id).unwrap_or(&EMPTY)
     }
 
     pub fn fragment(&self, id: LineId, part: usize, len: usize) -> Range<usize> {
@@ -403,13 +447,13 @@ impl Layout {
         let from = if part == 0 {
             0
         } else {
-            cuts.get(part - 1).copied().unwrap_or(len)
+            cuts.get(part - 1).unwrap_or(len)
         };
-        from..cuts.get(part).copied().unwrap_or(len)
+        from..cuts.get(part).unwrap_or(len)
     }
 
     /// Keep paired rows aligned by giving each the taller side's height.
-    pub fn wrap(&mut self, mut measure: impl FnMut(LineId, bool) -> Vec<usize>) {
+    pub fn wrap(&mut self, mut measure: impl FnMut(LineId, bool) -> Wraps) {
         for (i, row) in self.rows.iter().enumerate() {
             let mut parts = 0;
             for cell in row.cells() {
@@ -1342,6 +1386,24 @@ mod tests {
             cells,
             vec![(s("r0"), s("a0")), (None, s("a1")), (s("r1"), s("a2"))]
         );
+    }
+
+    #[test]
+    fn fixed_wraps_and_exact_cuts_agree_at_the_end_and_in_shorter_split_cells() {
+        for columns in [1, 2, 3, 64, 65, 100] {
+            for len in [0, 1, 2, 64, 65, 127, 128, 129] {
+                let fixed = Wraps::fixed(len, columns);
+                let measured = Wraps::Measured((columns..len).step_by(columns).collect());
+                assert_eq!(fixed.len(), measured.len());
+                for i in 0..len + 2 {
+                    assert_eq!(fixed.get(i), measured.get(i));
+                    assert_eq!(fixed.part_at(i), measured.part_at(i));
+                }
+            }
+        }
+        let giant = Wraps::fixed(1 << 26, 0);
+        assert_eq!(giant.get((1 << 26) - 2), Some((1 << 26) - 1));
+        assert_eq!(giant.get((1 << 26) - 1), None);
     }
 
     #[test]

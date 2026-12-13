@@ -39,8 +39,8 @@ use ruler::Ruler;
 
 use crate::diff::highlight::Syn;
 use crate::diff::model::{
-    Cell, DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, CODE_SIZE, GAP_H,
-    HEADER_H, IMAGE_MAX_H, NOTE_H, REGION_H, SIDE_H,
+    Cell, DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, Wraps, CODE_SIZE,
+    GAP_H, HEADER_H, IMAGE_MAX_H, NOTE_H, REGION_H, SIDE_H,
 };
 use crate::diff::picture::{frame_at, PictureLoader};
 use crate::logic::split::{self, Part};
@@ -771,17 +771,24 @@ impl DiffSurface {
         layout.wrap(|id, split| {
             let width = if split { widths.1 } else { widths.0 };
             let line = &self.doc.lines[id as usize];
-            if line.cols as f32 * metrics.ch <= width && line.text.is_ascii() {
-                return Vec::new();
+            if line.text.len() == line.cols as usize {
+                if line.cols as f32 * metrics.ch <= width {
+                    return Wraps::Measured(Vec::new());
+                }
+                if line.text.len() > 8192 && metrics.ch > 0. {
+                    return Wraps::fixed(line.text.len(), (width / metrics.ch) as usize);
+                }
             }
-            wrapper
-                .wrap_line(
-                    &[gpui::LineFragment::Text { text: &line.text }],
-                    px(width),
-                    gpui::IndentAdjustment::NoIndent,
-                )
-                .map(|b| b.ix)
-                .collect()
+            Wraps::Measured(
+                wrapper
+                    .wrap_line(
+                        &[gpui::LineFragment::Text { text: &line.text }],
+                        px(width),
+                        gpui::IndentAdjustment::NoIndent,
+                    )
+                    .map(|b| b.ix)
+                    .collect(),
+            )
         });
         self.wrap_widths = Some(widths);
         Some(layout)
@@ -791,12 +798,54 @@ impl DiffSurface {
         let Some(layout) = self.wrapped(geo, cx) else {
             return;
         };
-        let row = self.layout().row_at(self.scroll_y);
-        self.scroll_y = layout.offset_in_row(row, self.scroll_y - self.layout().tops[row]);
-        self.reading_y = self.reading_y.map(|y| {
-            let row = self.layout().row_at(y);
-            layout.offset_in_row(row, y - self.layout().tops[row])
-        });
+        // A resize can move a match thousands of visual rows within
+        // the same source line. Follow the byte at the previous top edge.
+        let previous = self.layout();
+        let rewrap = |y: f32| {
+            let row = previous.row_at(y);
+            let offset = y - previous.tops[row];
+            let part = (offset / previous.line_h) as usize;
+            if let Some(cut) = part.checked_sub(1) {
+                for cell in previous.rows[row].cells() {
+                    if let Some(byte) = previous.breaks(cell.line).get(cut) {
+                        let next = layout.breaks(cell.line).part_at(byte);
+                        let within = offset - part as f32 * previous.line_h;
+                        return layout.offset_in_row(row, next as f32 * layout.line_h + within);
+                    }
+                }
+            }
+            layout.offset_in_row(row, offset)
+        };
+        let mut top = rewrap(self.scroll_y);
+        let mut reading = self.reading_y.map(rewrap);
+        // A much narrower viewport may no longer fit both the old top
+        // byte and a visible Find result. Keep the result in sight, but
+        // never jump back to one the reader has already scrolled past.
+        if let (
+            Some(old),
+            Some(FindMatch {
+                file,
+                line: Some((id, range)),
+            }),
+        ) = (self.geo, self.find.get(&self.doc, self.find_current))
+        {
+            if let Some(row) = previous.row_of_line(file, id) {
+                let hit = |layout: &Layout| {
+                    let part = layout.breaks(id).part_at(range.start as usize);
+                    layout.tops[row] + part as f32 * layout.line_h
+                };
+                let before = hit(previous) - self.scroll_y;
+                let after = hit(&layout) - top;
+                if (0.0..old.height()).contains(&before)
+                    && !(HEADER_H..geo.height() - layout.line_h).contains(&after)
+                {
+                    top = (hit(&layout) - geo.height() / 3.).max(0.);
+                    reading = Some(top.max(layout.file_top(file)));
+                }
+            }
+        }
+        self.reading_y = reading;
+        self.scroll_y = top;
         self.folded = Some(layout);
         self.ruler = None;
     }
@@ -923,9 +972,7 @@ impl DiffSurface {
             Some((line, range)) => match layout.row_of_line(found.file, *line) {
                 Some(row) => {
                     let viewport = self.geo.map_or(600., |geo| geo.height());
-                    let part = layout
-                        .breaks(*line)
-                        .partition_point(|&i| i <= range.start as usize);
+                    let part = layout.breaks(*line).part_at(range.start as usize);
                     layout.tops[row] + part as f32 * layout.line_h - viewport / 3.
                 }
                 None => layout.file_top(found.file),
@@ -3476,6 +3523,55 @@ mod tests {
             assert!(range.len() <= 1024 && range.end == line.text.len());
             assert_eq!(line.source_slice(0..line.text.len()), new);
         });
+        surface.update(cx, |s, cx| s.set_text_layout(true, CODE_SIZE, cx));
+        for split in [true, false] {
+            surface.update(cx, |s, cx| s.set_split(split, cx));
+            cx.run_until_parked();
+            surface.update(cx, |s, cx| {
+                assert_eq!(s.set_find("4", cx), 1);
+                s.reveal_match(cx);
+            });
+            cx.run_until_parked();
+            let at = surface.read_with(cx, |s, _| {
+                let geo = s.geo.unwrap();
+                let layout = s.layout();
+                let row = layout.row_of_line(0, 1).unwrap();
+                let part = layout.breaks(1).part_at(changed);
+                assert!(matches!(layout.breaks(1), Wraps::Fixed { .. }));
+                let cut = layout.fragment(1, part, s.doc.lines[1].text.len());
+                assert!(cut.contains(&changed));
+                let x = (changed - cut.start) as f32 * s.metrics.as_ref().unwrap().ch;
+                let y = layout.tops[row] + part as f32 * layout.line_h - s.scroll_y;
+                assert!((HEADER_H..geo.height()).contains(&y));
+                let start = if split { geo.right_code } else { geo.full_code };
+                point(px(start + CODE_PAD_L + x), px(geo.top + y + 3.))
+            });
+            cx.simulate_click(at, gpui::Modifiers::none());
+            surface.update(cx, |s, _| {
+                let mut selection = s.selection.unwrap();
+                assert_eq!(selection.anchor.col, changed);
+                selection.head.col += 1;
+                s.selection = Some(selection);
+                assert_eq!(s.selected_text().as_deref(), Some("4"));
+            });
+            let width = if split { 900. } else { 1200. };
+            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            cx.run_until_parked();
+            surface.read_with(cx, |s, _| {
+                let layout = s.layout();
+                let row = layout.row_of_line(0, 1).unwrap();
+                let part = layout.breaks(1).part_at(changed);
+                let y = layout.tops[row] + part as f32 * layout.line_h - s.scroll_y;
+                assert!(
+                    (HEADER_H..s.geo.unwrap().height()).contains(&y),
+                    "edit at {y}"
+                );
+            });
+            surface.update(cx, |s, cx| s.scroll_to(0., cx));
+            cx.simulate_resize(gpui::size(px(width - 120.), px(650.)));
+            cx.run_until_parked();
+            surface.read_with(cx, |s, _| assert_eq!(s.scroll_y, 0.));
+        }
     }
 
     #[gpui::test]
@@ -3496,7 +3592,7 @@ mod tests {
             let y = geo.top + s.layout().tops[row] + 1.5 * s.layout().line_h;
             (
                 point(px(geo.full_code + CODE_PAD_L), px(y)),
-                s.layout().breaks(0)[0],
+                s.layout().breaks(0).get(0).unwrap(),
             )
         });
         cx.simulate_click(at, gpui::Modifiers::none());
