@@ -290,7 +290,10 @@ ranges are materialized when drawing. Other files contribute counts.
 desktop and CLI. In the four-hunk regression, changing the second hunk
 preserved the other three marks, flagged the changed note and relocated
 the untouched note after a line insertion. The test splits the changed
-hunk into its own revision.
+hunk into its own revision. In `scripts/test-live-review.py` the installed
+jj rewrites the working copy while the review panel is open. The watcher
+loads the new commit, keeps the selection, changes progress from two
+files reviewed to one and rejects an edit based on the old commit.
 
 [Blocking tools](terminal-tools.md) support jj diff, split and resolve,
 plus Git difftool and mergetool. `scripts/test-tools.py` exercised these

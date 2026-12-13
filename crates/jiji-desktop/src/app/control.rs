@@ -68,26 +68,48 @@ impl AppModel {
 }
 
 fn selection(window: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Reply {
-    cx.update_window(window,|root,window,cx|{
-        let model=app(window,cx);
-        let m=model.read(cx);
-        if m.repo_path().as_deref()!=Some(path){
+    cx.update_window(window, |root, window, cx| {
+        let model = app(window, cx);
+        let model = model.read(cx);
+        if model.repo_path().as_deref() != Some(path) {
             // Never return a different tab's path, change or selection.
-            return json!({"active":false,"open":m.tabs.iter().any(|tab|tab.path.as_deref()==Some(path))});
+            let open = model
+                .tabs
+                .iter()
+                .any(|tab| tab.path.as_deref() == Some(path));
+            return json!({ "active": false, "open": open });
         }
-        let Some(snapshot)=m.snapshot()else{return json!({"active":true,"loading":true});};
-        let node=m.ui().selected_node.as_deref().and_then(|id|find_node(snapshot,id));
-        let file=node.and_then(|n|{
-            let shell=root.downcast::<Shell>().ok()?;
-            let workbench=shell.read(cx).section::<WorkbenchView>()?;
-            workbench.read(cx).visible_path(path,&n.id,cx)
+        let Some(snapshot) = model.snapshot() else {
+            return json!({ "active": true, "loading": true });
+        };
+        let node = model
+            .ui()
+            .selected_node
+            .as_deref()
+            .and_then(|id| find_node(snapshot, id));
+        let file = node.and_then(|node| {
+            let shell = root.downcast::<Shell>().ok()?;
+            let workbench = shell.read(cx).section::<WorkbenchView>()?;
+            workbench.read(cx).visible_path(path, &node.id, cx)
+        });
+        let selection = node.map(|node| {
+            json!({
+                "revision": node.id,
+                "change": node.change_id,
+                "commit_prefix": node.commit_id,
+                "file": file,
+            })
         });
         json!({
-            "active":true,"open":true,"workspace":path,"view":snapshot.view,
-            "selection":node.map(|n|json!({"revision":n.id,"change":n.change_id,"commit_prefix":n.commit_id,"file":file})),
-            "range":m.ui().selected_range,"overview":m.overlay==Some(Overlay::Overview),
+            "active": true, "open": true,
+            "workspace": path,
+            "view": snapshot.view,
+            "selection": selection,
+            "range": model.ui().selected_range,
+            "overview": model.overlay == Some(Overlay::Overview),
         })
-    }).map_err(|_|"The window closed.".to_owned())
+    })
+    .map_err(|_| "The window closed.".to_owned())
 }
 
 async fn handle(window: AnyWindowHandle, call: &Call, cx: &mut AsyncApp) -> Reply {
