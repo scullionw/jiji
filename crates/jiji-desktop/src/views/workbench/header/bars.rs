@@ -1247,9 +1247,14 @@ impl WorkbenchView {
         if count < 2 {
             return None;
         }
-        let (added, removed) = files
-            .iter()
-            .fold((0, 0), |(a, r), file| (a + file.added, r + file.removed));
+        let state = self.diff.totals_status();
+        let (added, removed) = self.diff.totals.unwrap_or_default();
+        let label = counted(count, "file");
+        let description = match state {
+            Some("Partial") => format!("{label}, line totals unavailable for some files"),
+            Some(status) => format!("{label}, {status}"),
+            None => format!("{label}, {added} added, {removed} removed"),
+        };
         let open = self.header.files.is_open();
         let stat = |sign: &str, n: u32, color: Hsla| {
             (n > 0).then(|| {
@@ -1283,10 +1288,7 @@ impl WorkbenchView {
             .id("files-button")
             .debug_selector(|| "files-button".into())
             .role(Role::Button)
-            .aria_label(format!(
-                "Jump to a file: {}, {added} added, {removed} removed",
-                counted(count, "file")
-            ))
+            .aria_label(format!("Jump to a file: {description}"))
             .aria_expanded(open)
             .gap(px(6.))
             .h(px(24.))
@@ -1301,19 +1303,23 @@ impl WorkbenchView {
                     .child(counted(count, "file")),
             )
             .child(icon(IconName::ChevronDown, 11., t.text3))
-            .when(room >= stats_width, |el| {
+            .when_some(state.filter(|_| room >= 145.), |el, status| {
+                el.child(div().text_color(t.text3).child(status))
+            })
+            .when(state.is_none() && room >= stats_width, |el| {
                 el.children(stat("+", added, t.add_fg))
                     .children(stat("−", removed, t.del_fg))
             })
-            .when(added + removed > 0 && room >= stats_width + 50., |el| {
-                el.child(diffstat(added, removed, cx))
-            });
+            .when(
+                state.is_none() && (added > 0 || removed > 0) && room >= stats_width + 50.,
+                |el| el.child(diffstat(added, removed, cx)),
+            );
         button = button
             .when(open, |el| el.bg(t.bg_hover))
             .tabbable(cx)
             .cursor_pointer()
             .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
-            .tooltip(tooltip(format!("Jump to a file · +{added} −{removed}")))
+            .tooltip(tooltip(format!("Jump to a file · {description}")))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.header.files.toggle(window, cx);
                 cx.notify();
@@ -1328,6 +1334,7 @@ impl WorkbenchView {
             for ((index, file), kept) in files.iter().enumerate().zip(kept) {
                 let (glyph, hue) = status_glyph(file.status, &t);
                 let (dir, name) = split_path(&file.path);
+                let (added, removed) = file.counts().unwrap_or_default();
                 let row = h_flex()
                     .id(("jump-file", index))
                     .role(Role::MenuItem)
@@ -1381,8 +1388,8 @@ impl WorkbenchView {
                             .flex_shrink_0()
                             .gap(px(6.))
                             .text_size(px(TEXT_XS))
-                            .children(stat("+", file.added, t.add_fg))
-                            .children(stat("−", file.removed, t.del_fg)),
+                            .children(stat("+", added, t.add_fg))
+                            .children(stat("−", removed, t.del_fg)),
                     );
                 list = list.child(kept.stop(row, &self.header.files_scroll, window, cx));
             }

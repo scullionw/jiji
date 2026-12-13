@@ -334,7 +334,9 @@ impl WorkbenchView {
     }
 
     pub(super) fn pick_part(&mut self, file: usize, part: split::Part, cx: &mut Context<Self>) {
-        if self.split_picks().is_none() {
+        if self.split_picks().is_none()
+            || (self.diff.expanded_file() == Some(file) && part != split::Part::File)
+        {
             return;
         }
         let Some(diff) = self.split_diff().cloned() else {

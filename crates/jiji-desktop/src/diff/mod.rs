@@ -3,5 +3,6 @@
 
 pub mod highlight;
 pub mod model;
+pub mod page;
 pub mod picture;
 pub mod view;

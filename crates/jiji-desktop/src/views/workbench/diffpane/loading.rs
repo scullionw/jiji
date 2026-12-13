@@ -1,0 +1,310 @@
+//! A page load belongs to one comparison and one navigation request.
+//! Counts belong to the comparison and can finish across page changes.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use jiji_core::snapshot::FileDiffContent;
+
+use super::*;
+use crate::diff::page::Page;
+use crate::logic::split::SplitPick;
+
+#[derive(Default)]
+struct Cancel(Arc<AtomicBool>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Loading {
+    page: Option<Page>,
+    request: Option<(usize, Cancel)>,
+    counting: Option<Cancel>,
+    counted: bool,
+}
+
+impl Loading {
+    pub(super) fn new(page: Option<Page>) -> Self {
+        Self {
+            page,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn expanded(&self) -> Option<usize> {
+        self.page.as_ref().and_then(|p| p.expanded)
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.counting.is_some() || self.request.is_some()
+    }
+
+    pub(super) fn pairing(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.reader.renames_pending())
+    }
+}
+
+fn expandable(content: &FileDiffContent) -> bool {
+    matches!(
+        content,
+        FileDiffContent::TooLarge
+            | FileDiffContent::Text {
+                truncated: true,
+                ..
+            }
+    )
+}
+
+impl WorkbenchView {
+    pub(super) fn start_loading(&mut self, cx: &mut Context<Self>) {
+        if self.diff.loading.page.as_ref().is_some_and(|p| p.preview) {
+            self.load_page(self.diff.active_file, false, cx);
+        } else {
+            self.count_diff(cx);
+        }
+    }
+
+    /// A click, a file jump and ordinary scrolling all reach the same path.
+    pub(super) fn ensure_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(page) = &self.diff.loading.page else {
+            return;
+        };
+        if !self.diff.fresh()
+            || self
+                .diff
+                .loading
+                .request
+                .as_ref()
+                .is_some_and(|(i, _)| *i == index)
+        {
+            return;
+        }
+        let Some(diff) = self.diff.current() else {
+            return;
+        };
+        let omitted = |i: usize| {
+            diff.files
+                .get(i)
+                .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
+        };
+        let near_edge = self.diff.loading.request.is_none()
+            && !page.preview
+            && page.expanded.is_none()
+            && (omitted(index + 5) || index.checked_sub(5).is_some_and(omitted));
+        if omitted(index) || near_edge {
+            self.load_page(index, false, cx);
+        }
+    }
+
+    fn keep_picked_files(&self, diff: &ChangeDiff) -> Vec<usize> {
+        let Some(picks) = self.split_picks() else {
+            return Vec::new();
+        };
+        diff.files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                matches!(picks.get(&f.path), Some(SplitPick::Hunks(_))).then_some(i)
+            })
+            .collect()
+    }
+
+    fn load_page(&mut self, index: usize, expand: bool, cx: &mut Context<Self>) {
+        let Some(page) = self.diff.loading.page.clone() else {
+            return;
+        };
+        let Some((key, old)) = self.diff.loaded.clone() else {
+            return;
+        };
+        let request = Cancel::default();
+        let stop = request.0.clone();
+        let token = stop.clone();
+        self.diff.loading.request = Some((index, request));
+        let keep = self.keep_picked_files(&old);
+        let expansion = self.surface.read(cx).expansion().clone();
+        let work = cx.background_spawn(async move {
+            page.around(index, expand, &keep, &old, &expansion, &stop)
+                .map(|result| result.map(|doc| (doc, expansion)))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if token.load(Ordering::Relaxed) || this.diff.want.as_ref() != Some(&key) {
+                    return;
+                }
+                this.diff.loading.request = None;
+                let (prepared, expansion) = match result {
+                    Ok(Some(read)) => read,
+                    Ok(None) => return,
+                    Err(err) => {
+                        this.diff.error = Some(err.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+                let diff = prepared.diff().clone();
+                // A hunk may have been picked or a gap opened while the worker ran.
+                if this.surface.read(cx).expansion() != &expansion
+                    || this
+                        .keep_picked_files(&diff)
+                        .iter()
+                        .any(|&i| matches!(diff.files[i].content, FileDiffContent::Omitted))
+                {
+                    this.load_page(index, expand, cx);
+                    return;
+                }
+                let pairing = this.diff.loading.pairing();
+                let previous = this.diff.active_file;
+                let path = this
+                    .surface
+                    .read(cx)
+                    .files()
+                    .get(previous)
+                    .map(|f| f.path.clone());
+                let active = path
+                    .as_ref()
+                    .and_then(|path| {
+                        diff.files.iter().position(|f| {
+                            f.path == path.as_ref()
+                                || f.renamed_from.as_deref() == Some(path.as_ref())
+                        })
+                    })
+                    .unwrap_or_default();
+                this.diff.active_file = active;
+                this.diff.loading.page = prepared.page().cloned();
+                this.diff.error = None;
+                this.surface.update(cx, |surface, cx| {
+                    surface.install_page(&prepared, cx);
+                    if pairing || expand {
+                        surface.scroll_to_file(active, cx);
+                    }
+                });
+                this.diff.loaded = Some((key.clone(), diff));
+                if index == 0 && !expand && expansion.is_empty() {
+                    this.app
+                        .update(cx, |model, _| model.diffs.insert(key, prepared));
+                }
+                this.select_dropped_files();
+                this.rebuild_tree(cx);
+                this.sync_resolve_offer(cx);
+                this.count_diff(cx);
+                if pairing
+                    || this.diff.current().is_some_and(|d| {
+                        d.files
+                            .get(active)
+                            .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
+                    })
+                {
+                    this.ensure_file(active, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn count_diff(&mut self, cx: &mut Context<Self>) {
+        let load = &mut self.diff.loading;
+        if load.counting.is_some() || load.counted {
+            return;
+        }
+        let Some(page) = &load.page else { return };
+        let reader = page.reader.clone();
+        if (0..reader.file_count()).all(|i| reader.known_stat(i).is_some()) {
+            load.counted = true;
+            return;
+        }
+        let work = Cancel::default();
+        let stop = work.0.clone();
+        load.counting = Some(work);
+        cx.spawn(async move |this, cx| {
+            // A user holding an arrow key should pay only for the latest change.
+            cx.background_executor()
+                .timer(Duration::from_millis(55))
+                .await;
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let flag = stop.clone();
+            let result = cx
+                .background_spawn(async move { reader.stats(&flag) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                this.diff.loading.counting = None;
+                this.diff.loading.counted = true;
+                if let Err(error) = result {
+                    log::warn!("Could not count all diff lines: {error}");
+                }
+                this.rebuild_tree(cx);
+                this.surface.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn page_status(
+        &self,
+        diff: &ChangeDiff,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self.diff.loading.page.as_ref()?;
+        let at = self.diff.active_file;
+        let file = diff.files.get(at)?;
+        let expand = expandable(&file.content) && page.expanded != Some(at) && !file.has_conflict;
+        let offer = expand && self.diff.fresh() && self.diff.loading.request.is_none();
+        let text = if page.reader.renames_pending() {
+            "Matching renamed files…"
+        } else if self.diff.loading.request.is_some() {
+            "Loading file changes…"
+        } else if offer {
+            "Open a larger, read-only preview."
+        } else if page.expanded == Some(at) && expandable(&file.content) {
+            "This file exceeds the expanded preview limit (16 MiB or 100,000 lines)."
+        } else if self.diff.find_open
+            && diff
+                .files
+                .iter()
+                .any(|f| matches!(f.content, FileDiffContent::Omitted))
+        {
+            "Searching all paths and loaded lines."
+        } else {
+            return None;
+        };
+        let t = theme(cx);
+        Some(
+            h_flex()
+                .id("page-status")
+                .status(text)
+                .flex_shrink_0()
+                .px(px(12.))
+                .py(px(4.))
+                .gap(px(8.))
+                .border_t_1()
+                .border_color(t.border2)
+                .text_size(px(TEXT_S))
+                .text_color(t.text2)
+                .child(text)
+                .when(offer, |row| {
+                    row.child(
+                        btn("expand-file", "Load this file")
+                            .small()
+                            .tooltip("Read up to 16 MiB and 100,000 lines for this file")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.load_page(at, true, cx)),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}

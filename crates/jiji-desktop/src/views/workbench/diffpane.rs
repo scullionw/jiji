@@ -15,6 +15,8 @@ use gpui::{
 };
 use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode, NodeKind, RegionChoice};
 
+mod loading;
+
 use super::{ShownDiff, WorkbenchView};
 use crate::app::{DiffKey, DiffLayout, DiffRead, UiIntent};
 use crate::diff::model::{Prepared, HEADER_H};
@@ -121,6 +123,7 @@ pub(super) struct DiffState {
     /// The fetch outlasted the slow timer.
     slow: bool,
     seq: u64,
+    loading: loading::Loading,
     pub(super) layout: DiffLayout,
     pub(super) ignore_whitespace: bool,
     pub(super) tree_on: bool,
@@ -141,6 +144,7 @@ pub(super) struct DiffState {
     /// The row last brought into view for the file being read.
     tree_revealed: Option<String>,
     pub(super) active_file: usize,
+    pub(super) totals: Option<(u32, u32)>,
     find_open: bool,
     find_input: Entity<TextInput>,
     resolve_error: Option<String>,
@@ -168,6 +172,7 @@ impl DiffState {
             error: None,
             slow: false,
             seq: 0,
+            loading: loading::Loading::default(),
             ignore_whitespace: false,
             layout,
             tree_on: store.pref("diff.tree").unwrap_or(true),
@@ -186,12 +191,31 @@ impl DiffState {
             tree_collapsed: HashSet::new(),
             tree_scroll: UniformListScrollHandle::new(),
             active_file: 0,
+            totals: None,
             find_open: false,
             find_input,
             resolve_error: None,
             open_conflict: None,
             pinned_to: None,
             bounds: Rc::default(),
+        }
+    }
+
+    pub(super) fn expanded_file(&self) -> Option<usize> {
+        self.loading.expanded()
+    }
+
+    pub(super) fn totals_status(&self) -> Option<&'static str> {
+        if self.loading.pairing() {
+            Some("Matching…")
+        } else if self.totals.is_none() || self.current().is_some_and(|d| d.truncated) {
+            Some(if self.loading.pending() {
+                "Counting…"
+            } else {
+                "Partial"
+            })
+        } else {
+            None
         }
     }
 
@@ -241,7 +265,8 @@ impl DiffState {
     /// Current, and read at the operation and repo on screen: only then
     /// may it supply file mutations.
     pub(super) fn fresh(&self) -> bool {
-        matches!((&self.loaded, &self.want), (Some((loaded, _)), Some(want)) if loaded == want)
+        !self.loading.pairing()
+            && matches!((&self.loaded, &self.want), (Some((loaded, _)), Some(want)) if loaded == want)
     }
 }
 
@@ -273,6 +298,7 @@ impl WorkbenchView {
             }
             DiffEvent::ActiveFile(file) => {
                 self.diff.active_file = *file;
+                self.ensure_file(*file, cx);
                 cx.notify();
             }
             DiffEvent::Resolve(file, choices) => {
@@ -366,6 +392,8 @@ impl WorkbenchView {
         let (range, node) = self.subject(cx);
         let Some(node) = node else {
             self.diff.want = None;
+            self.diff.seq += 1;
+            self.diff.loading = loading::Loading::default();
             self.diff.error = None;
             self.diff.resolve_error = None;
             self.shown = None;
@@ -400,6 +428,7 @@ impl WorkbenchView {
 
     fn request_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
         self.diff.want = Some(key.clone());
+        self.diff.loading = loading::Loading::default();
         self.diff.seq += 1;
         let seq = self.diff.seq;
         self.diff.error = None;
@@ -482,11 +511,13 @@ impl WorkbenchView {
             from: diff.from.clone(),
         });
         self.diff.loaded = Some((key, diff));
+        self.diff.loading = loading::Loading::new(prepared.page().cloned());
         self.select_dropped_files();
         self.rebuild_tree(cx);
         self.refind(cx);
         self.reveal_conflict(cx);
         self.sync_resolve_offer(cx);
+        self.start_loading(cx);
         self.prefetch_neighbors(cx);
         cx.notify();
     }
@@ -545,10 +576,17 @@ impl WorkbenchView {
                 renamed_from: file.renamed_from.as_deref(),
                 status: file.status,
                 has_conflict: file.has_conflict,
-                added: file.added,
-                removed: file.removed,
+                added: file.counts().map_or(0, |counts| counts.0),
+                removed: file.counts().map_or(0, |counts| counts.1),
             })
             .collect();
+        self.diff.totals = surface
+            .files()
+            .iter()
+            .try_fold((0u32, 0u32), |(added, removed), f| {
+                let (a, r) = f.counts()?;
+                Some((added.checked_add(a)?, removed.checked_add(r)?))
+            });
         self.diff.tree_rows = Rc::new(build_tree_rows(&files));
     }
 
@@ -671,6 +709,7 @@ impl WorkbenchView {
     }
 
     pub(super) fn jump_to_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.ensure_file(index, cx);
         self.surface
             .update(cx, |surface, cx| surface.scroll_to_file(index, cx));
     }
@@ -1378,7 +1417,9 @@ impl WorkbenchView {
                                     .text_size(px(TEXT_XS))
                                     .text_color(t.text3)
                                     .child(dir.file_count.to_string())
-                                    .child(stat(dir.added, dir.removed)),
+                                    .when(self.diff.totals.is_some(), |el| {
+                                        el.child(stat(dir.added, dir.removed))
+                                    }),
                             );
                         }
                         if active == dir.path {
@@ -1756,6 +1797,9 @@ impl WorkbenchView {
                 let mut el = v_flex()
                     .size_full()
                     .child(div().flex_1().min_h_0().child(self.surface.clone()));
+                if let Some(bar) = self.page_status(diff, cx) {
+                    el = el.child(bar);
+                }
                 if diff.truncated {
                     el = el.child(
                         div()

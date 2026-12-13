@@ -822,7 +822,12 @@ impl WorkbenchView {
         // discard would undo the change's edits rather than the span on
         // screen: reading verbs only. Acting happens on the change's own
         // diff, one Esc away.
-        let readonly = !key.editable();
+        let readonly = !key.editable()
+            || self
+                .diff
+                .expanded_file()
+                .and_then(|i| self.diff.current()?.files.get(i))
+                .is_some_and(|expanded| expanded.path == file.path);
         self.app.update(cx, |model, cx| {
             model.open_diff_menu(file, &key.id, readonly, line, &selection, position, cx)
         });
@@ -1540,6 +1545,57 @@ mod tests {
         assert_eq!(read(cx), "omega");
         assert!(tree_row_in_view(&view, "omega", cx));
         keys(cx);
+    }
+
+    #[gpui::test]
+    fn jumping_across_pages_keeps_the_path_index_and_whole_change_counts(cx: &mut TestAppContext) {
+        use jiji_core::snapshot::FileDiffContent;
+        let dir = crate::testing::scratch("paged-diff");
+        let model = crate::testing::install(&dir, cx);
+        let repo = crate::testing::jj_repo(&dir, "wide");
+        for i in 0..270 {
+            std::fs::write(
+                Path::new(&repo).join(format!("f{i:03}.txt")),
+                format!("text {i}\n").repeat(25),
+            )
+            .unwrap();
+        }
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let loaded = |i: usize, cx: &mut TestAppContext| {
+            view.read_with(cx, |v, _| {
+                let diff = v.diff.current().unwrap();
+                assert_eq!(diff.files.len(), 270);
+                matches!(diff.files[i].content, FileDiffContent::Text { .. })
+            })
+        };
+        assert!(loaded(0, cx));
+        assert!(!loaded(269, cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.diff.totals_status(), Some("Counting…"))
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert_eq!(v.diff.totals, Some((6750, 0))));
+        // Two clicks before either worker returns. The later one wins.
+        view.update(cx, |v, cx| {
+            v.jump_to_file(150, cx);
+            v.jump_to_file(269, cx);
+        });
+        cx.run_until_parked();
+        assert!(loaded(269, cx));
+        assert!(!loaded(0, cx));
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.diff.active_file, 269);
+            assert_eq!(v.diff.totals, Some((6750, 0)));
+        });
+        view.update(cx, |v, cx| v.jump_to_file(0, cx));
+        cx.run_until_parked();
+        assert!(loaded(0, cx));
+        assert!(!loaded(269, cx));
     }
 
     #[gpui::test]

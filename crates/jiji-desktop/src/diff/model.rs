@@ -19,6 +19,7 @@ use jiji_core::snapshot::{
 };
 
 use crate::diff::highlight::{lang_for_path, HighlightJob, Mark};
+use crate::diff::page::Page;
 use crate::diff::picture::{format_for, Picture, Undrawable};
 
 pub type LineId = u32;
@@ -437,6 +438,9 @@ impl Layout {
 }
 
 pub struct FileModel {
+    /// The reader can fill these counts independently of the display budget.
+    reader: Option<(Arc<jiji_core::jj::DiffSession>, usize)>,
+    incomplete: bool,
     /// Repo-relative path, `/`-separated.
     pub path: SharedString,
     /// The file's lines in `DiffDoc::lines`.
@@ -461,6 +465,22 @@ pub struct FileModel {
     /// An image file's sides, old then new; a missing side means the file
     /// was added or removed.
     pub images: Option<[Option<ImageSide>; 2]>,
+}
+
+impl FileModel {
+    /// Only report a total when it describes the whole file.
+    pub fn counts(&self) -> Option<(u32, u32)> {
+        use jiji_core::jj::DiffStat;
+        if !self.incomplete {
+            return Some((self.added, self.removed));
+        }
+        let (reader, index) = self.reader.as_ref()?;
+        match reader.known_stat(*index)? {
+            DiffStat::Text { added, removed } => Some((added, removed)),
+            DiffStat::Binary => Some((0, 0)),
+            DiffStat::Unavailable => None,
+        }
+    }
 }
 
 /// One side of an image comparison.
@@ -545,10 +565,10 @@ impl DiffDoc {
 
     #[cfg(test)]
     pub fn build(diff: &ChangeDiff) -> Self {
-        Self::expanded(diff, &Expansion::new())
+        Self::expanded(diff, &Expansion::new(), false)
     }
 
-    fn expanded(diff: &ChangeDiff, expansion: &Expansion) -> Self {
+    fn expanded(diff: &ChangeDiff, expansion: &Expansion, paged: bool) -> Self {
         let mut doc = Self {
             files: Vec::with_capacity(diff.files.len()),
             lines: Vec::new(),
@@ -642,9 +662,15 @@ impl DiffDoc {
                 FileDiffContent::Binary { old_size, new_size } => {
                     doc.note(&binary_note(*old_size, *new_size), false)
                 }
-                FileDiffContent::TooLarge => doc.note("Too large to diff", false),
+                FileDiffContent::TooLarge => {
+                    doc.note("This file exceeds the automatic preview limit.", false)
+                }
                 FileDiffContent::Omitted => doc.note(
-                    "Not shown — this change is larger than Jiji renders at once",
+                    if paged {
+                        "Select this file or scroll here to load its diff"
+                    } else {
+                        "File omitted from this preview"
+                    },
                     false,
                 ),
             }
@@ -881,6 +907,7 @@ impl<'a> Gap<'a> {
 pub struct Prepared(Arc<PreparedInner>);
 
 struct PreparedInner {
+    page: Option<Page>,
     diff: Arc<ChangeDiff>,
     doc: Arc<DiffDoc>,
     /// One task per file with a grammar, started the first time the diff
@@ -896,12 +923,31 @@ impl Prepared {
     }
 
     pub fn expanded(diff: Arc<ChangeDiff>, expansion: &Expansion) -> Self {
-        let doc = Arc::new(DiffDoc::expanded(&diff, expansion));
+        Self::with_page(diff, expansion, None)
+    }
+
+    pub fn with_page(diff: Arc<ChangeDiff>, expansion: &Expansion, page: Option<Page>) -> Self {
+        let mut doc = DiffDoc::expanded(&diff, expansion, page.is_some());
+        if let Some(page) = &page {
+            for (index, file) in doc.files.iter_mut().enumerate() {
+                if file.incomplete {
+                    file.reader = Some((page.reader.clone(), index));
+                }
+                if page.expanded == Some(index) {
+                    file.pickable = false;
+                }
+            }
+        }
         Self(Arc::new(PreparedInner {
+            page,
             diff,
-            doc,
+            doc: Arc::new(doc),
             highlighting: OnceLock::new(),
         }))
+    }
+
+    pub fn page(&self) -> Option<&Page> {
+        self.0.page.as_ref()
     }
 
     pub fn diff(&self) -> &Arc<ChangeDiff> {
@@ -939,6 +985,17 @@ fn file_model(file: &FileDiff) -> FileModel {
         None => ("", file.path.as_str()),
     };
     FileModel {
+        reader: None,
+        incomplete: matches!(
+            file.content,
+            FileDiffContent::Omitted
+                | FileDiffContent::TooLarge
+                | FileDiffContent::Conflict { .. }
+                | FileDiffContent::Text {
+                    truncated: true,
+                    ..
+                }
+        ),
         path: file.path.clone().into(),
         lines: 0..0,
         hunks: Vec::new(),
@@ -1601,7 +1658,7 @@ mod tests {
             truncated: false,
         };
         let expansion = Expansion::from([((0, 0), 2), ((0, 1), 1), ((0, 2), 1)]);
-        let doc = DiffDoc::expanded(&diff, &expansion);
+        let doc = DiffDoc::expanded(&diff, &expansion, false);
         assert_eq!(
             shape(&doc.split),
             ["gap:2", "3/3", "4/4", "5/5", "6/6", "gap:12", "19/19", "20/20", "21/21", "gap:0"]

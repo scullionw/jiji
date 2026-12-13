@@ -342,6 +342,7 @@ struct ReadingAnchor {
 pub struct DiffSurface {
     doc: Arc<DiffDoc>,
     source: Option<Arc<ChangeDiff>>,
+    page: Option<super::page::Page>,
     expansion: Expansion,
     picks: Option<Rc<split::Selection>>,
     query: String,
@@ -406,6 +407,7 @@ impl DiffSurface {
         Self {
             doc: Arc::new(DiffDoc::empty()),
             source: None,
+            page: None,
             expansion: Expansion::new(),
             picks: None,
             query: String::new(),
@@ -451,9 +453,22 @@ impl DiffSurface {
     /// they were, with the same files collapsed.
     pub fn set_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
         self.source = Some(prepared.diff().clone());
+        self.page = prepared.page().cloned();
         self.expansion.clear();
         self.query.clear();
         self.install_doc(prepared, keep_position, cx);
+    }
+
+    pub fn expansion(&self) -> &Expansion {
+        &self.expansion
+    }
+
+    /// More of the same comparison arrived. Reuse the reading anchor and
+    /// current search instead of jumping back to the start of the change.
+    pub fn install_page(&mut self, prepared: &Prepared, cx: &mut Context<Self>) {
+        self.source = Some(prepared.diff().clone());
+        self.page = prepared.page().cloned();
+        self.install_doc(prepared, true, cx);
     }
 
     fn install_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
@@ -594,6 +609,14 @@ impl DiffSurface {
             self.scroll_y = y;
         }
         self.reading_y = reading.and_then(|anchor| self.locate(anchor));
+        // The header we jumped to may have shared the last screenful with
+        // many unloaded files. Once those files grow, following just the
+        // old top row can leave the jump target completely offscreen.
+        if let (Some(y), Some(geo)) = (self.reading_y, self.geo) {
+            if y < self.scroll_y || y + HEADER_H > self.scroll_y + geo.height() {
+                self.scroll_y = y;
+            }
+        }
         self.clamp_scroll();
     }
 
@@ -2714,16 +2737,14 @@ impl HeaderPaint<'_> {
             .controls_left
             .map_or(geo.right - THUMB_ZONE - 4., |x| x - 10.);
         // The five-block diffstat closes the line, the counts to its left.
+        let (added, removed) = file.counts().unwrap_or_default();
         let available = right - geo.left;
-        if available >= 370. && file.added + file.removed > 0 {
+        if available >= 370. && added + removed > 0 {
             const BLOCK: f32 = 7.;
             const GAP: f32 = 1.5;
             let top = y + ((height - BLOCK) / 2.).round();
             right -= 5. * BLOCK + 4. * GAP;
-            for (ix, block) in diffstat_blocks(file.added, file.removed)
-                .into_iter()
-                .enumerate()
-            {
+            for (ix, block) in diffstat_blocks(added, removed).into_iter().enumerate() {
                 let x = right + ix as f32 * (BLOCK + GAP);
                 window.paint_quad(
                     fill(
@@ -2739,10 +2760,7 @@ impl HeaderPaint<'_> {
             }
             right -= 10.;
         }
-        for (count, sign, color) in [
-            (file.removed, "−", theme.del_fg),
-            (file.added, "+", theme.add_fg),
-        ] {
+        for (count, sign, color) in [(removed, "−", theme.del_fg), (added, "+", theme.add_fg)] {
             if count == 0 || available < 235. {
                 continue;
             }

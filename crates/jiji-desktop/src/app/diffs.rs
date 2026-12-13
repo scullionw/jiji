@@ -77,7 +77,7 @@ impl DiffCache {
         self.entries.iter().any(|(cached, _)| cached == key)
     }
 
-    fn insert(&mut self, key: DiffKey, prepared: Prepared) {
+    pub(crate) fn insert(&mut self, key: DiffKey, prepared: Prepared) {
         self.entries.retain(|(cached, _)| *cached != key);
         self.entries.push((key, prepared));
         if self.entries.len() > MAX_CACHED_DIFFS {
@@ -115,6 +115,15 @@ impl AppModel {
         let pending = cx
             .background_spawn(async move {
                 let path = Path::new(&read.repo);
+                if let Some(reader) = host.backend().diff_session(
+                    path,
+                    &read.op,
+                    read.from.as_deref(),
+                    &read.id,
+                    read.ignore_whitespace,
+                )? {
+                    return Ok(crate::diff::page::Page::first(reader)?);
+                }
                 let diff = host.backend().diff_at_operation(
                     path,
                     &read.op,
@@ -133,7 +142,10 @@ impl AppModel {
                 let _ = this.update(cx, |this, _| {
                     this.diffs.inflight.remove(&key);
                     if let Ok(prepared) = read {
-                        this.diffs.insert(key, prepared);
+                        // A fast follow-up page may already have replaced the preview.
+                        if !this.diffs.contains(&key) {
+                            this.diffs.insert(key, prepared);
+                        }
                     }
                 });
             }

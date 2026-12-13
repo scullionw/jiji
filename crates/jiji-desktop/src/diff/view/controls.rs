@@ -140,9 +140,12 @@ impl DiffSurface {
         }
         let expansion = self.expansion.clone();
         let showing = self.doc.clone();
+        let page = self.page.clone();
         cx.spawn(async move |this, cx| {
             let (prepared, expansion) = cx
-                .background_spawn(async move { (Prepared::expanded(diff, &expansion), expansion) })
+                .background_spawn(async move {
+                    (Prepared::with_page(diff, &expansion, page), expansion)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if Arc::ptr_eq(&showing, &this.doc) && this.expansion == expansion {
