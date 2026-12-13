@@ -64,7 +64,27 @@ visible in `jiji review notes --stale`. A mark on a binary, conflict or
 oversized file covers its exact file version. Review data contains paths,
 fingerprints and notes, so take care with sensitive material in notes.
 
+## Coding agent skill
+
+Read the [Jiji Review skill](../skills/jiji-review/SKILL.md) or print
+the bundled copy with `jiji skill`. To install into a skills directory
+you control, run the following with the destination you want.
+
+```sh
+jiji skill --install-to "$HOME/.codex/skills"
+```
+
+The installer creates a new `jiji-review` subfolder and refuses to replace
+an existing file or directory. The skill covers inspecting a review,
+checking stale anchors and recording attributed decisions. It works with
+the CLI or an existing MCP connection.
+
 ## MCP over stdio
+
+With a local workspace open, use **Settings → Local control → Copy MCP
+configuration** to get a project-specific JSON entry for the desktop
+executable. It includes `--desktop` only when navigation is enabled.
+Check the agent name and scope before adding the entry to a client.
 
 Start a client with the following server configuration. Replace the
 repository path and give each agent a stable name. Jiji uses the

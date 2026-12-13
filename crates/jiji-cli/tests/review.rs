@@ -361,3 +361,42 @@ fn request_import_needs_explicit_mcp_access_and_the_advertised_head() {
     );
     assert!(!repo.join("pr.txt").exists());
 }
+
+#[test]
+fn the_bundled_skill_installs_in_a_new_directory_and_preserves_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let parent = root.join("agent skills");
+    let bin = env!("CARGO_BIN_EXE_jiji");
+    let show = Command::new(bin)
+        .current_dir(root)
+        .arg("skill")
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert_eq!(
+        show.stdout,
+        include_bytes!("../../../skills/jiji-review/SKILL.md")
+    );
+    assert!(!parent.exists());
+    let install = || {
+        Command::new(bin)
+            .current_dir(root)
+            .args(["skill", "--install-to"])
+            .arg(&parent)
+            .output()
+            .unwrap()
+    };
+    let first = install();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let file = parent.join("jiji-review/SKILL.md");
+    assert_eq!(std::fs::read(&file).unwrap(), show.stdout);
+    assert!(parent.join("jiji-review/agents/openai.yaml").is_file());
+    std::fs::write(&file, "personalized").unwrap();
+    assert!(!install().status.success());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "personalized");
+}

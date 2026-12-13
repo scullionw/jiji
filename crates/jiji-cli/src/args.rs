@@ -53,6 +53,12 @@ pub enum Command {
     File(crate::file::File),
     /// Serve review, diff and workspace tools over MCP stdio for this repository
     Mcp(crate::mcp::Args),
+    /// Print the bundled Jiji Review agent skill or install a new copy
+    Skill {
+        /// Parent skills folder. Creates jiji-review, refuses existing entries
+        #[arg(long)]
+        install_to: Option<PathBuf>,
+    },
     /// Navigate this workspace in the running Jiji desktop
     #[command(subcommand)]
     Desktop(crate::desktop::Navigation),

@@ -5,6 +5,7 @@ mod file;
 mod mcp;
 mod output;
 mod review;
+mod skill;
 mod vcs;
 mod watch;
 
@@ -18,6 +19,7 @@ use jiji_forge::*;
 use serde_json::json;
 
 pub use args::Tool;
+pub use skill::mcp_configuration;
 use args::{AuthCommand, Cli, Command, PrCommand, PublishArgs, TakeOverArgs, WriteArgs};
 use output::Output;
 use vcs::LocalVcs;
@@ -158,6 +160,9 @@ pub fn run_with_tool(
 
 fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     let command = cli.command.unwrap_or(Command::Open { path: None });
+    if let Command::Skill { install_to } = command {
+        return skill::run(install_to.as_deref(), out);
+    }
     if let Command::Open { path } = command {
         return open_app(path.as_deref().unwrap_or(&cli.repo), out);
     }
@@ -458,7 +463,11 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             Ok(0)
         }
         Command::Pr { command } => pr(&vcs, command, out),
-        Command::Clone { .. } | Command::Open { .. } | Command::Auth { .. } | Command::Tool(_) => {
+        Command::Skill { .. }
+        | Command::Clone { .. }
+        | Command::Open { .. }
+        | Command::Auth { .. }
+        | Command::Tool(_) => {
             unreachable!()
         }
     }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jiji Review"
+  short_description: "Review jj changes and follow local Jiji notes"
+  default_prompt: "Use $jiji-review to inspect the current change and summarize unresolved review notes."

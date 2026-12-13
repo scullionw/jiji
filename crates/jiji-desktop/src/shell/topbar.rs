@@ -894,6 +894,7 @@ impl Shell {
                             this.settings_scroll.set_offset(Default::default());
                         }
                         this.cli_error = None;
+                        this.copied_config = None;
                         cx.notify();
                     })),
             );
@@ -921,6 +922,9 @@ impl Shell {
         let auto_prs = model.auto_prs();
         let link_new_stacks = model.link_new_stacks();
         let allow_navigation = model.navigation.is_some();
+        let config_path = model.repo_path().filter(|path| {
+            !model.is_demo(path) && model.snapshot().is_some_and(|s| s.backend == "jj-lib")
+        });
         let cli = model.cli.status.clone();
         let installing = model.cli.installing;
         let update_alpha = model.update.alpha;
@@ -1153,6 +1157,37 @@ impl Shell {
                 .child("Allow desktop navigation"),
             )
             .child(note(hint.into()));
+        if let Some(path) = config_path {
+            let copied = self
+                .copied_config
+                .as_ref()
+                .is_some_and(|(p, allowed)| p == &path && *allowed == allow_navigation);
+            let hint="Copy a Jiji server entry for this workspace. It can read code and write agent review notes.";
+            machine = machine.child(
+                div().px(px(8.)).pb(px(4.)).child(
+                    btn(
+                        "mcp-copy",
+                        if copied {
+                            "MCP configuration copied"
+                        } else {
+                            "Copy MCP configuration"
+                        },
+                    )
+                    .small()
+                    .tooltip(hint)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let exe = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.into_os_string().into_string().ok())
+                            .unwrap_or_else(|| "jiji".into());
+                        let config = jiji_cli::mcp_configuration(&exe, &path, allow_navigation);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(config));
+                        this.copied_config = Some((path.clone(), allow_navigation));
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
         sections.push(("repository", machine));
         if let Some(cli) = cli {
             let mut machine = section().child(setting_label(IconName::Command, "Command line", cx));

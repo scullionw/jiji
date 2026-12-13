@@ -180,18 +180,19 @@ pub fn clone_into(
     if cancel.load(Ordering::Acquire) {
         return Err(error("Cancelled"));
     }
-    publish(&work, &dest).map_err(error)?;
+    publish_to_new_directory(&work, &dest).map_err(error)?;
     Ok(dest)
 }
 
+/// Atomically rename a staged directory without replacing existing files or folders.
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
-fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn publish_to_new_directory(from: &Path, to: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
 }
 
 #[cfg(windows)]
-fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn publish_to_new_directory(from: &Path, to: &Path) -> std::io::Result<()> {
     // Windows never replaces an existing directory with a directory.
     std::fs::rename(from, to)
 }
@@ -202,7 +203,7 @@ fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
     target_os = "android",
     windows
 )))]
-fn publish(_: &Path, _: &Path) -> std::io::Result<()> {
+pub fn publish_to_new_directory(_: &Path, _: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other(
         "Exclusive directory rename unavailable",
     ))
@@ -252,7 +253,7 @@ mod tests {
         let dest = parent.path().join("mine");
         std::fs::create_dir(&work).unwrap();
         std::fs::create_dir(&dest).unwrap();
-        assert!(publish(&work, &dest).is_err());
+        assert!(publish_to_new_directory(&work, &dest).is_err());
         assert!(work.exists() && dest.exists());
     }
 }
