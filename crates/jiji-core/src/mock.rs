@@ -2794,6 +2794,7 @@ pub fn mock_snapshot(repo_path: &Path) -> RepoSnapshot {
         bookmarks,
         // A GitHub-shaped remote so forge detection has something to find
         // on fabricated data (the owner/name are obviously not real).
+        gerrit: None,
         git_remotes: vec![GitRemote::new(
             "origin",
             "https://github.com/jiji-mock/workbench.git",

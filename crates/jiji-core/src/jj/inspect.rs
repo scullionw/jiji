@@ -8,7 +8,7 @@ use crate::inspect::{FileKey, History, Revision, Version};
 
 const PREVIEW_LIMIT: usize = 16 << 20;
 
-fn revision(
+pub(super) fn revision(
     workspace: &Workspace,
     repo: &Arc<ReadonlyRepo>,
     rev: &str,

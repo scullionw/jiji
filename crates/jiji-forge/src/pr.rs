@@ -600,6 +600,7 @@ mod tests {
                     remote_has_unmerged: false,
                 })
                 .collect(),
+            gerrit: None,
             git_remotes: vec![],
             conflicts: vec![],
             operations: vec![],

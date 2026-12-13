@@ -63,6 +63,9 @@ pub struct RepoSnapshot {
     /// remote excluded). Forge detection — which GitHub project does this
     /// repo publish to — reads these; `jiji-core` itself only reports them.
     pub git_remotes: Vec<GitRemote>,
+    /// Local config and URL hints only. Opening the graph never contacts Gerrit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gerrit: Option<crate::gerrit::Target>,
     pub conflicts: Vec<ConflictItem>,
     /// Newest first.
     pub operations: Vec<OperationItem>,

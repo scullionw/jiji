@@ -2,6 +2,7 @@
 mod args;
 mod desktop;
 mod file;
+mod gerrit;
 mod mcp;
 mod output;
 mod review;
@@ -280,6 +281,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             out.emit(&checked, text)?;
             Ok(0)
         }
+        Command::Gerrit(args) => gerrit::execute(&vcs, args, out),
         Command::File(args) => file::execute(&vcs, args, out),
         Command::Desktop(nav) => {
             let state = desktop::send(&vcs, nav)?;

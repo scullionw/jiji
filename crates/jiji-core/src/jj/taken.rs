@@ -274,7 +274,7 @@ fn collect_all(
 
 /// Whether `now` was rewritten from `copy` in this repository, in one
 /// step or in many.
-fn rewritten_from(
+pub(super) fn rewritten_from(
     repo: &Arc<ReadonlyRepo>,
     now: &CommitId,
     copy: &CommitId,

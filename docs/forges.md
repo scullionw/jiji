@@ -97,3 +97,52 @@ See the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/),
 [Origin API](https://docs.grok.com/build/agents-window/api/origin) and
 [Origin CLI](https://docs.grok.com/build/agents-window/origin/cli/reference/commands).
 
+
+## Gerrit
+
+Configure the target in jj, or pass `--remote` and `--branch`. Jiji
+recognizes a `gerrit` remote, a `*.googlesource.com` project, SSH port
+29418 and jj’s `gerrit` settings. The Git fetch and push destinations
+must agree. Upload needs an installed `jj` with `jj gerrit upload` on
+your path. Gerrit uses Git credentials.
+
+```sh
+jj config set --repo gerrit.default-remote origin
+jj config set --repo gerrit.default-remote-branch main
+jiji gerrit upload -r @ --dry-run
+jiji gerrit upload -r @
+jiji gerrit update -r @- --dry-run
+jiji gerrit update -r @- --patch-set 2
+```
+
+**Upload** plans the linear mutable stack through the selected tip. It
+uses a pinned operation and commit, lets jj generate transient
+`Change-Id` trailers and reports the review links from the server. Each
+verified upload records its exact Git patch-set commit in Jiji’s data
+directory, shared by workspaces for that project and target branch.
+Another upload checks the advertised refs for every recorded layer.
+A newer patch set on a parent blocks the whole stack. These are client
+checks. A concurrent server change after the last check can still race
+the push.
+
+**Update** fetches the latest advertised patch-set object without moving
+bookmarks, tracking refs or `FETCH_HEAD`. Even a dry run of Update needs
+that object. It checks `Change-Id`, previews affected paths, applies the
+patch to the current parent and rebases descendants in one undoable
+operation. If you changed the same local revision, inspect the preview
+before adding `--replace-local`. Pass `--patch-set N` to stop when the
+latest version differs from the one you reviewed. Undo can restore your
+work locally. Remote uploads stay on Gerrit.
+
+Before a first upload on another machine, or after an interrupted upload,
+check an existing change with `jiji gerrit update -r @ --number 301 --dry-run`.
+Jiji cannot detect an unknown review by number until the server reports
+its link or you supply the number. If a server hides patch-set refs,
+Jiji cannot verify them. Use the service to inspect the request. The
+integration test `python3 scripts/test-gerrit.py` uses the real jj CLI
+and a disposable Git receive hook. It does not cover live Gerrit access
+controls, plugins or email notifications.
+
+See [jj’s Gerrit workflow](https://docs.jj-vcs.dev/latest/gerrit/) and
+[Gerrit’s change refs](https://gerrit-review.googlesource.com/Documentation/intro-user.html).
+

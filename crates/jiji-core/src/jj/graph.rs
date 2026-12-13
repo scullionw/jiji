@@ -342,6 +342,12 @@ pub(super) fn build_snapshot(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| repo_path.clone());
 
+    let git_remotes = git_remotes(store);
+    let gerrit = super::gerrit::detect(
+        workspace.settings(),
+        &git_remotes,
+        trunk.as_ref().map(|t| t.name.as_str()),
+    );
     Ok(RepoSnapshot {
         repo_path,
         repo_name,
@@ -357,7 +363,8 @@ pub(super) fn build_snapshot(
         workstreams,
         nodes,
         bookmarks,
-        git_remotes: git_remotes(store),
+        git_remotes,
+        gerrit,
         conflicts,
         operations,
         resolve_tool: crate::merge_tool::available_tool_name(workspace.settings()),

@@ -66,6 +66,7 @@ pub fn snapshot(nodes: Vec<GraphNode>, bookmarks: Vec<BookmarkState>) -> RepoSna
         workstreams: vec![],
         nodes,
         bookmarks,
+        gerrit: None,
         git_remotes: vec![jiji_core::snapshot::GitRemote::new(
             "origin",
             "https://github.com/o/r",

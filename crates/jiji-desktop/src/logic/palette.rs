@@ -1592,6 +1592,7 @@ mod tests {
             repo_path: "/tmp/repo".into(),
             working_copy: String::new(),
             trunk_bookmark: "main".into(),
+            gerrit: None,
             git_remotes: vec![],
             nodes: vec![
                 change("wxyz", NodeKind::WorkingCopy, &["mnop"], &[]),
@@ -1814,6 +1815,7 @@ mod tests {
             "repo.fetch"
         ));
         let remoted = RepoSnapshot {
+            gerrit: None,
             git_remotes: vec![GitRemote::new("origin", "https://example.com/r.git")],
             ..stack()
         };

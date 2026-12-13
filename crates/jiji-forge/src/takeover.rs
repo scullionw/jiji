@@ -811,6 +811,7 @@ mod tests {
                 bookmark("profile", "b1", SyncState::Synced),
                 bookmark("their-fix", "t1", SyncState::RemoteOnly),
             ],
+            gerrit: None,
             git_remotes: vec![],
             conflicts: vec![],
             operations: vec![],

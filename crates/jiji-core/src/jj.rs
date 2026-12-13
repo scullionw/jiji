@@ -79,6 +79,7 @@ mod converge;
 mod demo;
 pub use demo::DemoRepo;
 mod remotes;
+mod gerrit;
 mod requests;
 mod diff;
 pub use diff::{tool, DiffSession, DiffStat};
@@ -3535,6 +3536,28 @@ impl RepoBackend for JjBackend {
             }
         };
         create_workspace(&workspace, &repo, name, destination, parents, false)
+    }
+
+    fn preview_gerrit(
+        &self,
+        path: &Path,
+        data: &Path,
+        request: &crate::gerrit::Request,
+        network: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::gerrit::Preview, BackendError> {
+        gerrit::preview(self, path, data, request, network, cancel)
+    }
+
+    fn run_gerrit(
+        &self,
+        path: &Path,
+        data: &Path,
+        plan: &crate::gerrit::Preview,
+        network: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::gerrit::Outcome, BackendError> {
+        gerrit::run(self, path, data, plan, network, cancel)
     }
 
     fn preview_request(

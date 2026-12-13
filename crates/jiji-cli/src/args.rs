@@ -48,6 +48,9 @@ pub enum Command {
         #[arg(long)]
         remote: Vec<String>,
     },
+    /// Upload to Gerrit or update a local change from a patch set
+    #[command(subcommand)]
+    Gerrit(crate::gerrit::Gerrit),
     /// Follow file history or compare a path across revisions
     #[command(subcommand)]
     File(crate::file::File),

@@ -1000,6 +1000,33 @@ pub trait RepoBackend: Send + Sync {
         bookmark: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Read an exact stack or an incoming Gerrit patch set.
+    fn preview_gerrit(
+        &self,
+        _path: &Path,
+        _data: &Path,
+        _request: &crate::gerrit::Request,
+        _network: bool,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::gerrit::Preview, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Gerrit needs a jj Git backend.".into(),
+        ))
+    }
+
+    fn run_gerrit(
+        &self,
+        _path: &Path,
+        _data: &Path,
+        _plan: &crate::gerrit::Preview,
+        _network: bool,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::gerrit::Outcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Gerrit needs a jj Git backend.".into(),
+        ))
+    }
+
     /// Resolve a pasted request against this project's Git remotes. A
     /// preview reads an advertised ref without importing any commits.
     fn preview_request(

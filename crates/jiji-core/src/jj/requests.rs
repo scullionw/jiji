@@ -7,14 +7,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-struct Git {
+pub(super) struct Git {
     options: git::GitSubprocessOptions,
     dir: PathBuf,
     network: bool,
 }
 
 impl Git {
-    fn new(
+    pub(super) fn new(
         workspace: &Workspace,
         repo: &ReadonlyRepo,
         network: bool,
@@ -41,6 +41,16 @@ impl Git {
         timeout: u64,
         cancel: &AtomicBool,
     ) -> Result<Vec<u8>, BackendError> {
+        self.run_bounded(args, timeout, 8192, cancel)
+    }
+
+    pub(super) fn run_bounded(
+        &self,
+        args: &[&str],
+        timeout: u64,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, BackendError> {
         let mut cmd = std::process::Command::new(&self.options.executable_path);
         cmd.envs(&self.options.environment)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -56,7 +66,7 @@ impl Git {
             .arg("--git-dir")
             .arg(&self.dir)
             .args(args);
-        let out = crate::process::run(&mut cmd, None, 8192, Duration::from_secs(timeout), cancel)
+        let out = crate::process::run(&mut cmd, None, limit, Duration::from_secs(timeout), cancel)
             .map_err(mutation_err)?;
         if let Some(message) = out.stopped {
             return Err(mutation_err(message));
@@ -67,6 +77,11 @@ impl Git {
             } else {
                 "Only local Git remotes are available in offline mode."
             }));
+        }
+        if out.truncated {
+            return Err(mutation_err(
+                "Git returned too much data to verify the review ref.",
+            ));
         }
         Ok(out.stdout)
     }

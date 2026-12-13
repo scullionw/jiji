@@ -44,6 +44,10 @@ jobs:
           python3 scripts/bench-review.py --runs 12 --desktop 2 \
             --first-budget 50 --output "$RUNNER_TEMP/review.json" \
             tiny wide dense beyond single rename large stack
+      - name: Exercise Gerrit uploads and patch sets against a local Git remote
+        run: |
+          command -v jj >/dev/null || brew install jj
+          python3 scripts/test-gerrit.py
       - name: Exercise blocking tools on disposable inputs
         run: python3 scripts/test-tools.py
       - name: Check a live CLI and MCP session against the desktop
