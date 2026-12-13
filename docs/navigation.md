@@ -136,3 +136,36 @@ one undo step. A clean run writes no formatter operation. If files, the
 operation or the tool definitions change during preview or execution,
 reopen the dialog and check the new inputs. Undo cannot roll back a program’s
 own side effects.
+
+## Finding a regression
+
+Open **Bisect** from the palette, a change’s menu or a range toolbar.
+For a selection, Jiji preloads the oldest commit as Good and the newest
+as Bad. With one change Good defaults to `trunk()`. The search assumes
+the problem persists once introduced. A custom range like `main..@`
+takes precedence. Its heads are assumed bad and the parents of the
+range’s roots good.
+
+Each step checks out a fresh tree in a temporary folder. The original
+working copy, bookmarks and workspace list stay put. Test manually
+with Terminal, then choose Good, Bad or Skip. Alternatively enter a shell
+test and choose **Run once** or **Run to end**. For instance, in a trusted
+project that uses Cargo, try `cargo test --locked regression_name`.
+
+- Exit 0 means Good. Exit 125 skips. Exit 127, a signal, cancellation
+  or a ten-minute timeout stops without making a decision. Other exit
+  codes mean Bad. Review the output, particularly if setup failed.
+- Your shell command runs with your permissions in the temporary tree.
+  It can access other files and the network. This folder has no jj
+  or Git metadata, installed dependencies or untracked files. Scripts
+  that need those inputs must handle setup themselves. The full commit
+  ID is in `JIJI_BISECT_COMMIT`.
+- Show diff pauses in the graph. Use the Bisect button to return.
+  Back retracts a decision. The graph labels correspond to exact commit
+  versions. Skips near the boundary can leave more than one suspect.
+- Each step discards the preceding folder including edits. **Keep folder**
+  leaves it in temporary storage. Copy important files elsewhere. Closing
+  the tab also releases the tree. The search and decisions are saved
+  locally per workspace, except in the demo. Commands and output are
+  never saved. Resume in the palette after restarting. **End search**
+  forgets the checkpoint.

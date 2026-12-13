@@ -661,30 +661,75 @@ impl WorkbenchView {
                 .into_any_element(),
             WorkbenchMode::Focus => self.render_focus(width, keys, cx).into_any_element(),
         };
-        v_flex().size_full().child(head).child(
-            div()
-                .id("graph-pane")
-                .bg(t.gutter_surface)
-                .role(Role::ListBox)
-                .aria_label("Change graph")
-                .a11y(|node| node.set_multiselectable())
-                .key_context("GraphPane")
-                .on_key_down(cx.listener(Self::graph_key))
-                .track_focus(&self.graph_focus)
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("graph-scroller")
-                        .size_full()
-                        .scroll_y()
-                        .track_scroll(&self.scroll)
-                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                        .child(body),
+        let status =
+            self.app
+                .read(cx)
+                .ui()
+                .bisect
+                .as_ref()
+                .map(|stage| match stage.search.current() {
+                    Some(candidate) => format!("Test {}  ·  {}", candidate.change, candidate.title),
+                    None => "Search finished".to_owned(),
+                });
+        v_flex()
+            .size_full()
+            .child(head)
+            .when_some(status, |pane, label| {
+                pane.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(32.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .border_b_1()
+                        .border_color(t.border2)
+                        .child(
+                            btn("bisect-resume", "Bisect")
+                                .small()
+                                .tooltip("Continue bisect")
+                                .on_click(|_, _, cx| {
+                                    crate::app::app(cx).update(cx, |m, cx| {
+                                        m.send_intent(
+                                            crate::app::UiIntent::Show(crate::app::Overlay::Bisect),
+                                            cx,
+                                        )
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(TEXT_XS))
+                                .text_color(t.text2)
+                                .child(truncated(label)),
+                        ),
                 )
-                .child(scrollbar("graph-scrollbar", &self.scroll)),
-        )
+            })
+            .child(
+                div()
+                    .id("graph-pane")
+                    .bg(t.gutter_surface)
+                    .role(Role::ListBox)
+                    .aria_label("Change graph")
+                    .a11y(|node| node.set_multiselectable())
+                    .key_context("GraphPane")
+                    .on_key_down(cx.listener(Self::graph_key))
+                    .track_focus(&self.graph_focus)
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("graph-scroller")
+                            .size_full()
+                            .scroll_y()
+                            .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .child(body),
+                    )
+                    .child(scrollbar("graph-scrollbar", &self.scroll)),
+            )
     }
 
     fn graph_key(
@@ -1561,6 +1606,28 @@ impl WorkbenchView {
             ),
             bookmarks.len() + node.tags.len() + workspaces.len(),
         );
+        if let Some(mark) = self
+            .app
+            .read(cx)
+            .ui()
+            .bisect
+            .as_ref()
+            .and_then(|stage| stage.label(&node.commit_id))
+            .filter(|_| labels.fits(46.))
+        {
+            labels.add(
+                tag(
+                    mark,
+                    if mark == "Bad" {
+                        t.danger
+                    } else {
+                        t.accent_strong
+                    },
+                )
+                .id(("bisect", key))
+                .tooltip(tooltip("Bisect result for this version")),
+            );
+        }
         if is_compare_base && labels.fits(62.) {
             labels.add(
                 tag("diff base", t.accent_strong)

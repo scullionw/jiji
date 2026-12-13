@@ -5,6 +5,7 @@
 //! it.
 
 mod diffs;
+pub(crate) mod bisect;
 mod forge;
 mod menu;
 mod mutations;
@@ -183,6 +184,7 @@ pub struct TabUi {
     /// ⇧-click multi-selection: a contiguous run of one workstream,
     /// head-first, containing `selected_node` (the anchor). The diff pane
     /// renders it as one combined diff.
+    pub bisect: Option<Arc<bisect::Stage>>,
     pub selected_range: Option<Vec<String>>,
     /// Workstream expanded in the workbench; `None` falls back to the
     /// active (working-copy) workstream.
@@ -211,6 +213,7 @@ impl Default for TabUi {
         Self {
             section: Section::Workbench,
             selected_node: None,
+            bisect: None,
             selected_range: None,
             focused_workstream: None,
             last_mutation: None,
@@ -282,6 +285,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Bisect,
     Formatters,
     Tags,
     Overview,

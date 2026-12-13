@@ -111,6 +111,24 @@ impl WorkbenchView {
             })
             .child(div().flex_1())
             .when(
+                self.snapshot.backend == "jj-lib" && self.diff_width > 520.,
+                |bar| {
+                    bar.child(
+                        icon_btn("range-bisect", IconName::Search)
+                            .size(24., 14.)
+                            .tooltip("Bisect between the oldest and newest selected commits")
+                            .on_click(|_, _, cx| {
+                                crate::app::app(cx).update(cx, |m, cx| {
+                                    m.send_intent(
+                                        crate::app::UiIntent::Show(crate::app::Overlay::Bisect),
+                                        cx,
+                                    )
+                                })
+                            }),
+                    )
+                },
+            )
+            .when(
                 self.snapshot.backend == "jj-lib" && self.diff_width > 480.,
                 |row| {
                     row.child(

@@ -560,6 +560,12 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
             ));
         }
         change.push(MenuItem::new(
+            "change.bisect",
+            "Bisect from Here…",
+            IconName::Search,
+            intent(UiIntent::Show(crate::app::Overlay::Bisect)),
+        ));
+        change.push(MenuItem::new(
             "change.tags",
             "Manage Tags…",
             IconName::Tag,

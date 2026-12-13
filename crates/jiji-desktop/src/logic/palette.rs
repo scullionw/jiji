@@ -992,6 +992,16 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         if snapshot.backend == "jj-lib" {
             items.push(
                 item(
+                    "change.bisect",
+                    "Change",
+                    "Bisect…",
+                    IconName::Search,
+                    PaletteAction::Intent(UiIntent::Show(crate::app::Overlay::Bisect)),
+                )
+                .keywords("find regression good bad run test between skip resume"),
+            );
+            items.push(
+                item(
                     "change.format",
                     "Change",
                     "Run formatters…",
