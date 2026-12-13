@@ -111,7 +111,18 @@ python3 scripts/bench-review.py --no-build --jump --desktop 8 --hz 120 \
   --input-budget 50 --output /tmp/jiji-jumps.json --traces /tmp/jiji-jump-events
 ```
 
-The trace directory must be new. Pass case names like `wide beyond stack`
+To check an existing run on any machine with Python 3, place its report
+and traces together. The replay script checks the requested revisions,
+loads and frames, rebuilds timing samples and verifies the summaries.
+Memory samples come from the raw report. For those it checks the sample
+count and arithmetic. For a backend-only report, omit the directory.
+
+```sh
+python3 scripts/replay-review.py /tmp/jiji-review.json /tmp/jiji-review-events
+python3 scripts/replay-review.py /tmp/jiji-jumps.json /tmp/jiji-jump-events --csv > jumps.csv
+```
+
+When recording a run, use a new trace directory. Pass case names like `wide beyond stack`
 for a subset. The script builds the locked release binaries and runs
 offline on disposable repositories with isolated configuration and
 application data. Use `--no-build` only when both binaries are current.

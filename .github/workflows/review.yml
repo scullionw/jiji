@@ -48,6 +48,8 @@ jobs:
             tiny wide dense beyond single rename large stack media conflict minified repeated unicode history clean
           python3 scripts/bench-review.py --no-build --runs 3 --desktop 2 --hz 120 \
             --jump --traces "$RUNNER_TEMP/jump-events" --output "$RUNNER_TEMP/jump.json"
+          python3 scripts/replay-review.py "$RUNNER_TEMP/review.json" "$RUNNER_TEMP/review-events"
+          python3 scripts/replay-review.py "$RUNNER_TEMP/jump.json" "$RUNNER_TEMP/jump-events"
       - name: Exercise Gerrit uploads and patch sets against a local Git remote
         run: |
           command -v jj >/dev/null || brew install jj

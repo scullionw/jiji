@@ -1,9 +1,11 @@
 """Regression checks for the scripted latency report. No GUI or repo required."""
 import runpy
+import tempfile
 from pathlib import Path
 import unittest
 
 BENCH = runpy.run_path(str(Path(__file__).with_name("bench-review.py")))
+REPLAY = runpy.run_path(str(Path(__file__).with_name("replay-review.py")))["replay"]
 
 
 class Trace(unittest.TestCase):
@@ -108,6 +110,39 @@ class Trace(unittest.TestCase):
         self.rows.clear()
         with self.assertRaisesRegex(RuntimeError, "final match"):
             self.tiny(repeated=hits, back=False)
+
+    def test_replay_checks_raw_samples_percentiles_and_the_trace_set(self):
+        raw = self.tiny()
+        raw.update(fresh_first=[230], first=[170, 135], peak_MiB=[111000])
+        summary = {stage: BENCH["summarize"](values) for stage, values in raw.items()}
+        report = {"tiny": {
+            "jump": False, "raw": raw, "summary_ms": summary,
+            "samples_us": {"fresh": [{"first": 230}], "warm": [{"first": 170}, {"first": 135}],
+                           "targets": self.targets},
+        }}
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            with self.assertRaisesRegex(ValueError, "no desktop traces"):
+                REPLAY(report, directory)
+            path = directory / "tiny-0.csv"
+            trace = "\n".join(self.rows)
+            path.write_text(trace)
+            self.assertEqual(REPLAY(report, directory), 1)
+            raw["first"][0] = 1
+            with self.assertRaisesRegex(ValueError, "raw values differ"):
+                REPLAY(report, directory)
+            raw["first"][0] = 170
+            summary["cached_draw"]["p95"] += 1
+            with self.assertRaisesRegex(ValueError, "summary differs"):
+                REPLAY(report, directory)
+            summary["cached_draw"] = BENCH["summarize"](raw["cached_draw"])
+            path.write_text(trace.replace(",draw,-,260", ",draw,-,360"))
+            with self.assertRaisesRegex(ValueError, "cached_draw"):
+                REPLAY(report, directory)
+            path.write_text(trace)
+            (directory / "other.csv").write_text(trace)
+            with self.assertRaisesRegex(ValueError, "Unexpected traces"):
+                REPLAY(report, directory)
 
     def test_typing_requires_a_full_query_and_a_subsequent_frame(self):
         self.assertEqual(self.tiny()["type_input"], [1200])
