@@ -211,7 +211,7 @@ impl PublishView {
         let view = cx.entity().downgrade();
         let method = self.land_method;
         let bypass = self.land_bypass;
-        v_flex()
+        let methods = v_flex()
             .gap(px(10.))
             .child(self.heading("Merge rules", None, cx))
             .child(h_flex().child(segmented(
@@ -235,7 +235,11 @@ impl PublishView {
                         this.replan_land(cx);
                     });
                 },
-            )))
+            )));
+        if self.provider(cx) != jiji_forge::ForgeProvider::GitHub {
+            return methods.child(self.para("Auto chooses an available merge method. Each request must pass its checks before landing.",TEXT_XS,t.text3)).into_any_element();
+        }
+        methods
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -429,7 +433,9 @@ impl PublishView {
         // GitHub's own stack: offered once there are two pull requests to
         // link, and always while one exists to dissolve.
         let linked = stack.github_stack.is_some();
-        if plan.segments.len() >= 2 || linked {
+        if self.provider(cx) == jiji_forge::ForgeProvider::GitHub
+            && (plan.segments.len() >= 2 || linked)
+        {
             let wanted = stack_link_wanted(plan, linked);
             sections.side.push(
                 v_flex()

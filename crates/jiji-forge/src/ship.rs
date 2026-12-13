@@ -170,6 +170,9 @@ pub trait ShipVcs {
 /// The GitHub side of a ship that has pull requests to finish. A ship of
 /// work with no pull requests never asks it anything.
 pub trait ShipForge {
+    fn service_name(&self) -> &'static str {
+        "GitHub"
+    }
     fn update_pr_base(&self, number: u64, base: &str) -> Result<(), ForgeError>;
     /// Take the open pull requests out of a GitHub stack; answers the
     /// ones GitHub kept in it.
@@ -228,10 +231,10 @@ impl ShipForge for crate::submit::RepoForge<'_> {
     }
 }
 
-/// GitHub when detected (including when signed out), then origin or
+/// Preferred forge when detected (including when signed out), then origin or
 /// the first configured remote. Both hosts show the chosen remote before pushing.
 pub fn ship_target(remotes: &[GitRemote]) -> Option<(&GitRemote, Option<crate::ForgeRepo>)> {
-    let repo = crate::detect_github_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())));
+    let repo = crate::detect_forge_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())));
     let name = repo.as_ref().map_or("origin", |repo| repo.remote.as_str());
     let remote = remotes
         .iter()
@@ -246,6 +249,14 @@ pub fn ship_target(remotes: &[GitRemote]) -> Option<(&GitRemote, Option<crate::F
 pub const SHIPPED_WITHOUT_GITHUB: &str = "GitHub was not asked, so this plan knows of no pull \
      requests. GitHub still marks merged one whose commits this push puts on its base (as a \
      rule the one based on trunk); pull requests above it stay open, as they are";
+
+pub fn unverified_ship(provider: crate::ForgeProvider) -> String {
+    if provider == crate::ForgeProvider::GitHub {
+        SHIPPED_WITHOUT_GITHUB.into()
+    } else {
+        format!("{} is disconnected. This pushes directly to trunk without checking open requests. Review their bases and merge status on the service.", provider.name())
+    }
+}
 
 /// Build the ship plan for the stack under `head_id` (a snapshot node id —
 /// any mutable change, bookmarked or not; shipping needs no PR and no
@@ -268,6 +279,12 @@ pub fn plan_ship(
     head_id: &str,
 ) -> Result<ShipPlan, ForgeError> {
     crate::remote::check_push(snapshot, remote)?;
+    let service = snapshot
+        .git_remotes
+        .iter()
+        .find(|r| r.name == remote)
+        .and_then(|r| crate::parse_forge_url(remote, &r.url))
+        .map_or("the server", |repo| repo.provider.name());
     if let Some(prs) = prs {
         prs.require_complete()?;
     }
@@ -426,9 +443,9 @@ pub fn plan_ship(
                     branch_pushes.push(name.clone());
                 } else if !same_commit(&pr.head_commit, &node.commit_id) {
                     blockers.push(format!(
-                        "#{}'s branch on GitHub is at {}, not at {} where \u{201c}{name}\u{201d} \
+                        "#{}'s branch on {service} is at {}, not at {} where \u{201c}{name}\u{201d} \
                          is here: something pushed to it since the last fetch. Shipped as it \
-                         is here, GitHub would not mark #{} merged \u{2014} fetch, and look at \
+                         is here, {service} would not mark #{} merged \u{2014} fetch, and look at \
                          what arrived",
                         pr.number,
                         &pr.head_commit[..pr.head_commit.len().min(node.commit_id.len().max(8))],
@@ -608,7 +625,7 @@ pub fn plan_ship(
         // A pull request that is not one of this work's, whose head is
         // one of the commits that ship: a bookmark was moved onto their
         // commits. The push of that branch, or of trunk, would put their
-        // head inside its base, and GitHub would mark it merged. A push
+        // head inside its base, and {service} would mark it merged. A push
         // cannot be taken back, so this is refused before the first one,
         // as Publish refuses it.
         //
@@ -902,6 +919,7 @@ pub fn execute_ship(
             plan.blockers.join("; ")
         )));
     }
+    let service = forge.map_or("the server", ShipForge::service_name);
     let mut steps: Vec<ShipStep> = plan
         .actions
         .iter()
@@ -936,7 +954,7 @@ pub fn execute_ship(
                     Some((Ok(true), bookmark, remote)) => {
                         steps[at].detail = Some(format!(
                             "Pushed {bookmark} to {remote}: the push reported an error \
-                             ({message}), and GitHub has \u{201c}{bookmark}\u{201d} at the \
+                             ({message}), and {service} has \u{201c}{bookmark}\u{201d} at the \
                              shipped commit all the same"
                         ));
                         steps[at].status = SubmitStepStatus::Done;
@@ -1123,7 +1141,8 @@ fn run_ship_step(
     vcs: &dyn ShipVcs,
     forge: Option<&dyn ShipForge>,
 ) -> Result<String, String> {
-    let github = || forge.ok_or_else(|| "GitHub is not connected".to_owned());
+    let service = forge.map_or("the server", ShipForge::service_name);
+    let github = || forge.ok_or_else(|| "The service is not connected".to_owned());
     match action {
         ShipAction::RebaseOntoTrunk { root_change, .. } => vcs
             .rebase_onto_trunk(root_change)
@@ -1193,7 +1212,7 @@ fn run_ship_step(
                 Ok(states) => states,
                 Err(err) => {
                     return Ok(format!(
-                        "could not ask GitHub whether {} {} merged ({err}); look there",
+                        "could not ask {service} whether {} {} merged ({err}); look there",
                         crate::pr::number_list(numbers),
                         if numbers.len() == 1 { "is" } else { "are" },
                     ))
@@ -1211,13 +1230,13 @@ fn run_ship_step(
             let mut story: Vec<String> = Vec::new();
             if !merged.is_empty() {
                 story.push(format!(
-                    "GitHub marked {} merged",
+                    "{service} marked {} merged",
                     crate::pr::number_list(merged)
                 ));
             }
             if !open.is_empty() {
                 story.push(format!(
-                    "{} {} still open: GitHub has not marked {} merged yet; look again in a \
+                    "{} {} still open: {service} has not marked {} merged yet; look again in a \
                      moment",
                     crate::pr::number_list(&open),
                     if open.len() == 1 { "is" } else { "are" },

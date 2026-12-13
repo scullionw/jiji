@@ -2705,7 +2705,13 @@ impl RepoBackend for JjBackend {
             .map_err(mutation_err)?
             .git_repo_path()
             .to_owned();
-        let pr_ref = format!("refs/pull/{number}/head");
+        let is_gitlab = git_remotes(repo.store())
+            .iter()
+            .find(|r| r.name == remote)
+            .and_then(|r| crate::request::Project::parse(&r.url))
+            .is_some_and(|p| p.host == "gitlab.com");
+        let namespace = if is_gitlab { "merge-requests" } else { "pull" };
+        let pr_ref = format!("refs/{namespace}/{number}/head");
         let temp_ref = format!("refs/jiji/pr-{number}-head");
         run_git(
             &subprocess_options,

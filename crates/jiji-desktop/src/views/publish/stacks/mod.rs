@@ -59,6 +59,15 @@ impl PublishView {
     }
 
     pub(super) fn plan_selected(&mut self, stack: PublishStack, cx: &mut Context<Self>) {
+        self.open_stack_plan(stack, false, cx);
+    }
+
+    pub(super) fn open_stack_plan(
+        &mut self,
+        stack: PublishStack,
+        publish_only: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.page = Page::Stacks;
         self.mode = Mode::Publish;
         self.submit.clear();
@@ -76,7 +85,8 @@ impl PublishView {
             self.dismiss_take_over(cx);
         }
         if self.connected(cx) {
-            match (stack.pr_count > 0, stack.head_bookmark, stack.submit_head) {
+            let land = !publish_only && stack.segments.last().is_some_and(|top| top.pr.is_some());
+            match (land, stack.head_bookmark, stack.submit_head) {
                 (true, Some(bookmark), Some(_)) => self.load_land_plan(bookmark, cx),
                 (_, _, Some(head)) => self.load_plan(head, cx),
                 _ => {}

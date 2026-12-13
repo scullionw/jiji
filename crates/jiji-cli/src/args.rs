@@ -9,7 +9,7 @@ use jiji_forge::{LandOptions, MergeMethod};
     bin_name = "jiji",
     version,
     about = "Manage local changes and publish, review, and land Jujutsu PR stacks",
-    after_help = "HEAD defaults to the current stack. Use --dry-run to inspect a write command.\nAuthentication uses the same keychain, environment, or gh CLI token as the app.\nWith no command, or with a bare path, opens the desktop app."
+    after_help = "HEAD defaults to the current stack. Use --dry-run to inspect a write command.\nAuthentication uses the same keychain, environment, or forge CLI token as the app.\nWith no command, or with a bare path, opens the desktop app."
 )]
 pub struct Cli {
     /// Repository directory (also accepts a nested directory or file)
@@ -103,7 +103,7 @@ pub enum Command {
         /// Match a title, bookmark, or PR number
         #[arg(long)]
         search: Option<String>,
-        /// Read local stacks without contacting GitHub
+        /// Read local stacks without contacting a forge
         #[arg(long)]
         offline: bool,
     },
@@ -111,7 +111,7 @@ pub enum Command {
     #[command(visible_alias = "stack")]
     Status {
         head: Option<String>,
-        /// Read local stack structure without contacting GitHub
+        /// Read local stack structure without contacting a forge
         #[arg(long)]
         offline: bool,
     },
@@ -151,8 +151,11 @@ pub enum Command {
         #[command(subcommand)]
         command: PrCommand,
     },
-    /// Inspect or manage the shared GitHub connection
+    /// Inspect or manage a shared forge connection
     Auth {
+        /// github.com, gitlab.com, codeberg.org or origin.cursor.com
+        #[arg(long, default_value = "github.com", global = true)]
+        host: String,
         #[command(subcommand)]
         command: AuthCommand,
     },
@@ -299,14 +302,14 @@ pub enum PrCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
-    /// Show the token source and connected GitHub account
+    /// Show the token source and connected account
     Status,
     /// Validate a token from stdin and store it in the system keychain
     Login {
         #[arg(long, required = true)]
         with_token: bool,
     },
-    /// Remove Jiji's keychain token (environment and gh tokens are managed externally)
+    /// Remove Jiji's keychain token (environment and CLI tokens are managed externally)
     Logout,
 }
 

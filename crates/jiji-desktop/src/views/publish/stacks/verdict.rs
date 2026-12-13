@@ -273,17 +273,22 @@ impl PublishView {
                     ),
             );
         }
-        Verdict::new(t.text2, Glyph::Icon(IconName::Lock), "Connect to GitHub")
-            .lede("Sign in to see checks, reviews and how this stack can land.")
-            .action(
-                btn("plan-connect", "Connect GitHub")
-                    .primary()
-                    .large()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.connection.open(window, cx);
-                        cx.notify();
-                    })),
-            )
+        let service = self.provider(cx).name();
+        Verdict::new(
+            t.text2,
+            Glyph::Icon(IconName::Lock),
+            format!("Connect to {service}"),
+        )
+        .lede("Sign in to see checks, reviews and how this stack can land.")
+        .action(
+            btn("plan-connect", format!("Connect {service}"))
+                .primary()
+                .large()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.connection.open(window, cx);
+                    cx.notify();
+                })),
+        )
     }
 
     /// A stack that is only on GitHub: someone else's, or one whose
@@ -299,9 +304,9 @@ impl PublishView {
             .first()
             .and_then(|segment| segment.pr.as_ref())
             .map(|pr| pr.number);
-        let mut verdict = Verdict::new(t.text2, Glyph::Icon(IconName::ArrowDown), "On GitHub only")
-            .lede(
-                "Fetch its head to review it here, or take it over to publish and land it as \
+        let title = format!("On {} only", self.provider(cx).name());
+        let mut verdict = Verdict::new(t.text2, Glyph::Icon(IconName::ArrowDown), title).lede(
+            "Fetch its head to review it here, or take it over to publish and land it as \
                  your own.",
             );
         if let Some(number) = bottom {
@@ -362,9 +367,8 @@ impl PublishView {
                             }),
                     ),
                 );
-            verdict.footnote = Some(
-                "Jiji lands each pull request as GitHub clears it. Keep this repository open.",
-            );
+            verdict.footnote =
+                Some("Jiji lands each request when ready. Keep this repository open.");
             if status.record.state.options.bypass {
                 verdict = verdict.item(
                     Say::Heed,
@@ -375,7 +379,7 @@ impl PublishView {
         }
         if self.land.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Checking readiness…")
-                .lede("Reading checks, reviews and branches from GitHub.");
+                .lede("Reading checks, reviews and branches.");
         }
         if let Some(outcome) = &self.land.outcome {
             let mut verdict = if outcome.failed {
@@ -415,7 +419,7 @@ impl PublishView {
                 ));
             } else {
                 verdict = Verdict::new(t.text2, Glyph::Icon(IconName::GitMerge), "Land this stack")
-                    .lede("Its plan appears here once GitHub has been asked.");
+                    .lede("Its plan appears here after the next refresh.");
             }
             return verdict;
         };
@@ -573,7 +577,7 @@ impl PublishView {
         let published = stack.pr_count > 0;
         if self.submit.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Checking for updates…")
-                .lede("Comparing your stack with GitHub.");
+                .lede("Comparing your stack with remote branches.");
         }
         let mut verdict = if let Some(outcome) = &self.submit.outcome {
             if outcome.failed {
@@ -585,7 +589,7 @@ impl PublishView {
                 .lede("What finished is kept. Look at the steps below, then check again.")
             } else {
                 Verdict::new(t.ok, Glyph::Icon(IconName::Check), "Stack published")
-                    .lede("GitHub has what is here.")
+                    .lede("Your changes are published.")
             }
             .action(
                 btn("submit-again", "Check again")
@@ -754,7 +758,7 @@ impl PublishView {
         };
         if self.takeover.loading {
             return Verdict::new(t.accent_strong, Glyph::Turning, "Reading the pull request…")
-                .lede("Asking GitHub for it as it is now.");
+                .lede("Refreshing the pull request.");
         }
         let Some(plan) = &self.takeover.plan else {
             let mut verdict = Verdict::new(

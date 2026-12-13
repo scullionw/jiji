@@ -5,6 +5,10 @@
 pub enum ForgeError {
     #[error("{0}")]
     Service(String),
+    #[error("{0}")]
+    MissingToken(String),
+    #[error("{0}")]
+    ServiceAuth(String),
     #[error(
         "No GitHub token found. Connect in the Publish section, set GITHUB_TOKEN, or run `gh auth login`"
     )]
@@ -53,7 +57,8 @@ impl ForgeError {
     pub fn code(&self) -> &'static str {
         match self {
             ForgeError::Service(_) => "forge_failed",
-            ForgeError::NoToken => "no_token",
+            ForgeError::NoToken | ForgeError::MissingToken(_) => "no_token",
+            ForgeError::ServiceAuth(_) => "auth_failed",
             ForgeError::AuthFailed(_) | ForgeError::Forbidden(_) => "auth_failed",
             ForgeError::RateLimited(_) => "rate_limited",
             ForgeError::NotFound(_) => "not_found",

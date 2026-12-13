@@ -234,6 +234,9 @@ impl ReadinessForge for Project<'_> {
 }
 
 impl ShipForge for Project<'_> {
+    fn service_name(&self) -> &'static str {
+        self.service().name()
+    }
     fn update_pr_base(&self, n: u64, base: &str) -> Result<()> {
         SubmitForge::update_pr_base(self, n, base)
     }

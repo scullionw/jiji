@@ -197,6 +197,7 @@ fn landed_head_plan(
     vcs: &dyn LandVcs,
     options: &LandOptions,
 ) -> Result<Option<LandPlan>, ForgeError> {
+    let service = repo.provider.name();
     let Some(bookmark) = snapshot
         .bookmarks
         .iter()
@@ -259,7 +260,7 @@ fn landed_head_plan(
     } else if !based_on_it.is_empty() {
         blockers.push(LandBlocker::needs_user(format!(
             "\u{201c}{head_bookmark}\u{201d} landed (#{}), and {} still based on it. Jiji does \
-             not delete a branch that open pull requests are based on: GitHub would move or \
+             not delete a branch that open pull requests are based on: {service} would move or \
              close them. If they are a stack of yours here, land that stack and it takes \
              \u{201c}{head_bookmark}\u{201d} with it; otherwise leave the branch",
             merged.number,
@@ -457,6 +458,7 @@ pub fn plan_land(
     vcs: &dyn LandVcs,
     options: &LandOptions,
 ) -> Result<LandPlan, ForgeError> {
+    let service = repo.provider.name();
     repo.check_remote(snapshot)?;
     if options.bypass && repo.provider != crate::ForgeProvider::GitHub {
         return Err(ForgeError::Land(format!(
@@ -778,7 +780,7 @@ pub fn plan_land(
                 ),
             };
             blockers.push(LandBlocker::needs_user(format!(
-                "\u{201c}{}\u{201d} and its GitHub branch differ, and Publish does not push \
+                "\u{201c}{}\u{201d} and its {service} branch differ, and Publish does not push \
                  the merge under it, which changes nothing itself. {how}",
                 raw.bookmark
             )));
@@ -796,7 +798,7 @@ pub fn plan_land(
             )));
         } else if !bookmark_synced(snapshot, raw.bookmark) {
             blockers.push(LandBlocker::needs_user(format!(
-                "\u{201c}{}\u{201d} and its GitHub branch differ — publish the stack \
+                "\u{201c}{}\u{201d} and its {service} branch differ — publish the stack \
                  first, so what merges is what you see here",
                 raw.bookmark
             )));
@@ -804,7 +806,7 @@ pub fn plan_land(
             // The bookmark reads in sync against the last fetch, yet
             // GitHub's branch is somewhere else: it moved since.
             blockers.push(LandBlocker::behind_remote(format!(
-                "#{}'s branch on GitHub is at {}, not at {top_commit} where \
+                "#{}'s branch on {service} is at {}, not at {top_commit} where \
                  \u{201c}{}\u{201d} is here — something pushed to it; fetch and look at \
                  what arrived before landing",
                 pr.number,
@@ -877,7 +879,7 @@ pub fn plan_land(
                     requested.label()
                 ),
                 None => format!(
-                    "{}/{} allows none of GitHub's merge methods — check the \
+                    "{}/{} allows none of {service}'s merge methods — check the \
                      repository's merge settings",
                     repo.owner, repo.name
                 ),
@@ -1211,6 +1213,7 @@ fn reconcile_actions(
     warnings: &mut Vec<String>,
     blockers: &mut Vec<LandBlocker>,
 ) -> Vec<LandAction> {
+    let service = repo.provider.name();
     let mut actions: Vec<LandAction> = Vec::new();
     let top = landed
         .iter()
@@ -1357,7 +1360,7 @@ fn reconcile_actions(
             "{} {} in GitHub stack {stack}, a stack of {} own that starts on \
              \u{201c}{base}\u{201d}. GitHub lets no one else change a base inside a stack, so \
              {} cannot be pointed at \u{201c}{trunk}\u{201d}, and \u{201c}{base}\u{201d} could \
-             not be deleted after landing without GitHub closing a pull request \u{2014} ask \
+             not be deleted after landing without {service} closing a pull request \u{2014} ask \
              {} to move that stack off \u{201c}{base}\u{201d}, or to dissolve it, and land then",
             jiji_core::name_list(&members),
             if one { "is" } else { "are" },

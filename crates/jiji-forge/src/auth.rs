@@ -53,7 +53,7 @@ impl TokenSource {
 pub struct ForgeAuth {
     /// `None` — no token anywhere; the UI offers connecting.
     pub source: Option<TokenSource>,
-    /// GitHub login the token last verified as, when known.
+    /// Account the token last verified as, when known.
     pub login: Option<String>,
 }
 
@@ -62,16 +62,24 @@ pub struct ForgeAuth {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForgeStatus {
-    /// GitHub repo behind the open jj repo's preferred remote, when one is.
+    /// Project behind the open jj repo's preferred remote, when one is.
     pub repo: Option<ForgeRepo>,
     pub auth: ForgeAuth,
 }
 
 /// A token plus where it came from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedToken {
     pub token: String,
     pub source: TokenSource,
+}
+
+impl std::fmt::Debug for ResolvedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedToken")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Persistent token storage. One implementation is the real keychain; tests

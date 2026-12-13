@@ -182,8 +182,8 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         )?;
         return Ok(0);
     }
-    if let Command::Auth { command } = command {
-        return auth(command, out);
+    if let Command::Auth { command, host } = command {
+        return auth(&host, command, out);
     }
     let path = repo_root(&cli.repo)?;
     let vcs = LocalVcs {
@@ -506,15 +506,16 @@ impl AutoLandPrs for ForgeContext {
 
 impl ForgeContext {
     fn connect(snapshot: &RepoSnapshot) -> Result<Self> {
-        let repo = detect_github_repo(
+        let repo = detect_forge_repo(
             snapshot
                 .git_remotes
                 .iter()
                 .map(|r| (r.name.as_str(), r.url.as_str())),
         )
-        .ok_or_else(no_github_remote)?;
+        .ok_or_else(no_forge_remote)?;
+        require_online()?;
         let token =
-            resolve_token(&KeychainTokenStore::new(&repo.host))?.ok_or(ForgeError::NoToken)?;
+            resolve_token(&KeychainTokenStore::new(&repo.host))?.ok_or_else(|| repo.no_token())?;
         let client = client::connect(Some(&repo), &token.token)?;
         let prs = client.open_prs(&repo)?;
         Ok(Self { repo, client, prs })
@@ -543,7 +544,8 @@ impl ForgeContext {
 
 fn read_forge(snapshot: &RepoSnapshot, offline: bool) -> Result<Option<ForgeContext>> {
     if offline
-        || detect_github_repo(
+        || std::env::var("JIJI_OFFLINE").as_deref() == Ok("1")
+        || detect_forge_repo(
             snapshot
                 .git_remotes
                 .iter()
@@ -635,7 +637,7 @@ fn resolve_head(
         .clone()
         .ok_or_else(|| {
             Error::usage(
-                "This stack is only on GitHub. Fetch its head with `jiji pr fetch NUMBER` first.",
+                "This stack is only on the remote. Fetch its head with `jiji pr fetch NUMBER` first.",
             )
         })
 }
@@ -907,7 +909,7 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
         args.head.as_deref(),
     )?;
     let change = head_change(&snapshot, &head)?;
-    let (target, github) = jiji_forge::ship_target(&snapshot.git_remotes)
+    let (target, repo) = jiji_forge::ship_target(&snapshot.git_remotes)
         .ok_or_else(|| Error::usage("This repository has no git remote to ship to"))?;
     let target = target.clone();
     if !args.dry_run {
@@ -931,8 +933,9 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
                 .into(),
         );
     }
-    if github.is_some() && forge.is_none() {
-        plan.warnings.push(jiji_forge::SHIPPED_WITHOUT_GITHUB.into());
+    if let (Some(repo), None) = (repo, &forge) {
+        plan.warnings
+            .push(jiji_forge::unverified_ship(repo.provider));
     }
     out.preflight(&output::ship_plan(&plan))?;
     // GitHub, for a plan that finishes pull requests. A plan made without
@@ -1081,6 +1084,9 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
             )?;
         }
         PrCommand::Rerun { dry_run, .. } => {
+            if forge.repo.provider != ForgeProvider::GitHub {
+                return Err(Error::usage(format!("Retry jobs on {}.", pr.url)));
+            }
             let report = if dry_run {
                 None
             } else {
@@ -1119,8 +1125,27 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
     Ok(0)
 }
 
-fn auth(command: AuthCommand, out: &mut Output) -> Result<i32> {
-    let store = KeychainTokenStore::new("github.com");
+fn require_online() -> Result<()> {
+    if std::env::var("JIJI_OFFLINE").as_deref() == Ok("1") {
+        return Err(Error::usage("Forge access is disabled by JIJI_OFFLINE=1."));
+    }
+    Ok(())
+}
+
+fn auth(host: &str, command: AuthCommand, out: &mut Output) -> Result<i32> {
+    let host = host.to_ascii_lowercase();
+    let provider = ForgeProvider::for_host(&host).ok_or_else(|| {
+        Error::usage("Use github.com, gitlab.com, codeberg.org or origin.cursor.com.")
+    })?;
+    require_online()?;
+    let store = KeychainTokenStore::new(&host);
+    let repo = ForgeRepo {
+        host: host.clone(),
+        provider,
+        remote: String::new(),
+        owner: String::new(),
+        name: String::new(),
+    };
     match command {
         AuthCommand::Status => {
             let Some(token) = resolve_token(&store)? else {
@@ -1129,41 +1154,44 @@ fn auth(command: AuthCommand, out: &mut Output) -> Result<i32> {
                         source: None,
                         login: None,
                     },
-                    "Not connected. Run `gh auth login` or `jiji auth login --with-token`.\n",
+                    format!("Not connected to {host}. {}\n", provider.login_help()),
                 )?;
                 return Ok(1);
             };
-            let login = GitHubClient::for_github_com(&token.token)?.viewer()?;
+            let login = client::connect(Some(&repo), &token.token)?.viewer()?;
             out.emit(
                 &ForgeAuth {
                     source: Some(token.source),
                     login: Some(login.clone()),
                 },
-                format!("Connected as @{login} via {}\n", token.source.description()),
+                format!(
+                    "Connected to {host} as {login} via {}\n",
+                    token.source.description()
+                ),
             )?;
         }
         AuthCommand::Login { .. } => {
             if io::stdin().is_terminal() {
-                return Err(Error::usage("Pass the token on stdin from a pipe or file. Use `gh auth login` for interactive sign-in."));
+                return Err(Error::usage("Pass the token on stdin from a pipe or file."));
             }
             let mut token = String::new();
             io::stdin().take(65_537).read_to_string(&mut token)?;
             if token.trim().is_empty() || token.len() > 65_536 {
-                return Err(Error::usage("Expected a GitHub token on stdin"));
+                return Err(Error::usage("Expected a forge token on stdin"));
             }
-            let login = GitHubClient::for_github_com(token.trim())?.viewer()?;
+            let login = client::connect(Some(&repo), token.trim())?.viewer()?;
             store.set(token.trim())?;
             out.emit(
                 &ForgeAuth {
                     source: Some(TokenSource::Keychain),
                     login: Some(login.clone()),
                 },
-                format!("Connected as @{login}; token stored in the system keychain.\n"),
+                format!("Connected to {host} as {login}. Token stored in the system keychain.\n"),
             )?;
         }
         AuthCommand::Logout => {
             store.delete()?;
-            out.emit(&json!({"removed": "keychain"}), "Removed Jiji's keychain token. Environment and gh CLI tokens are managed externally.\n")?;
+            out.emit(&json!({"removed": "keychain"}), "Removed Jiji's keychain token. Environment and CLI tokens are managed externally.\n")?;
         }
     }
     Ok(0)

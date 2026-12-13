@@ -170,7 +170,7 @@ pub fn land_action_text(action: &LandAction, remote: &str) -> String {
 pub fn take_over_action_text(action: &TakeOverAction) -> String {
     match action {
         TakeOverAction::Fetch { remote } => {
-            format!("Fetch from {remote}, so the branch here is what GitHub has now")
+            format!("Fetch from {remote}, to update the local branch")
         }
         TakeOverAction::TakeOver {
             bookmark,
@@ -338,7 +338,7 @@ pub fn ship_action_text(action: &ShipAction) -> String {
             format!("Push {bookmark} to {remote} — this is the shipping step")
         }
         ShipAction::ConfirmMerged { numbers } => {
-            format!("Check that GitHub marked {} merged", pr_numbers(numbers))
+            format!("Check the merge status of {}", pr_numbers(numbers))
         }
         ShipAction::RetargetAbove {
             number,
@@ -867,7 +867,7 @@ mod tests {
             ship_action_text(&ShipAction::ConfirmMerged {
                 numbers: vec![41, 42, 43]
             }),
-            "Check that GitHub marked #41, #42 and #43 merged"
+            "Check the merge status of #41, #42 and #43"
         );
         let above = |theirs: bool| {
             ship_action_text(&ShipAction::RetargetAbove {
@@ -1066,7 +1066,7 @@ mod tests {
             take_over_action_text(&TakeOverAction::Fetch {
                 remote: "origin".into()
             }),
-            "Fetch from origin, so the branch here is what GitHub has now"
+            "Fetch from origin, to update the local branch"
         );
         assert_eq!(
             take_over_action_text(&TakeOverAction::TakeOver {

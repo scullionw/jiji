@@ -127,7 +127,7 @@ impl ForgeRepo {
         if self.provider == ForgeProvider::GitHub {
             ForgeError::NoToken
         } else {
-            ForgeError::Service(format!(
+            ForgeError::MissingToken(format!(
                 "No {} token. {}",
                 self.provider.name(),
                 self.provider.login_help()

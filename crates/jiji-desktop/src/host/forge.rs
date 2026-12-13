@@ -12,8 +12,8 @@ use jiji_core::snapshot::{GitRemote, RepoSnapshot};
 use jiji_core::BackendError;
 use jiji_forge::github::feedback::Feedback;
 use jiji_forge::{
-    detect_github_repo, execute_land, execute_ship, execute_submit, execute_take_over,
-    no_github_remote, plan_give_back, plan_land, plan_ship, plan_submit, plan_take_over,
+    detect_forge_repo, execute_land, execute_ship, execute_submit, execute_take_over,
+    no_forge_remote, plan_give_back, plan_land, plan_ship, plan_submit, plan_take_over,
     pr_template_candidates, resolve_token, AutoLandPrs, CiRerunReport, ForgeAuth, ForgeError,
     ForgeRepo, ForgeStatus, KeychainTokenStore, LandOptions, LandOutcome, LandPlan, PrSummary,
     PrTemplate, PublishStack, ReadinessPlan, RepoPrState, ResolvedToken, ShipOutcome, ShipPlan,
@@ -259,7 +259,7 @@ impl Preview<LandPlan> {
             segments: self.plan.segments,
             ..jiji_forge::AutoLandState::queued(
                 &self.plan.head_bookmark,
-                self.repo.ok_or_else(no_github_remote)?,
+                self.repo.ok_or_else(no_forge_remote)?,
             )
         })
     }
@@ -285,7 +285,7 @@ impl Host {
     /// The GitHub repo behind an open repo's remotes, when there is one.
     pub(crate) fn detected_repo(&self, repo_path: &str) -> Option<ForgeRepo> {
         let remotes = self.current_git_remotes(repo_path);
-        detect_github_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())))
+        detect_forge_repo(remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())))
     }
 
     fn connection_status(&self, repo_path: &str, verify: bool) -> HostResult<ForgeStatus> {
@@ -316,12 +316,20 @@ impl Host {
     /// The in-app login: validate the pasted token against the API, then
     /// store it in the system keychain. An invalid token is refused and
     /// nothing is stored.
-    pub fn forge_login(&self, repo_path: &str, token: &str) -> HostResult<()> {
+    pub fn forge_login(
+        &self,
+        repo_path: &str,
+        expected: Option<&ForgeRepo>,
+        token: &str,
+    ) -> HostResult<()> {
         let token = token.trim();
         if token.is_empty() {
             return Err(ForgeError::AuthFailed("no token was entered".into()).into());
         }
         let repo = self.detected_repo(repo_path);
+        if repo.as_ref() != expected {
+            return Err(plan_stale("The destination", "connect"));
+        }
         let client = self.forge.api.client(repo.as_ref(), token)?;
         let login = client.viewer()?;
         self.forge.api.store_token(repo.as_ref(), token)?;
@@ -343,8 +351,11 @@ impl Host {
 
     /// Remove Jiji's stored token. Tokens managed outside Jiji
     /// (environment, gh CLI) are untouched.
-    pub fn forge_logout(&self, repo_path: &str) -> HostResult<()> {
+    pub fn forge_logout(&self, repo_path: &str, expected: Option<&ForgeRepo>) -> HostResult<()> {
         let repo = self.detected_repo(repo_path);
+        if repo.as_ref() != expected {
+            return Err(plan_stale("The destination", "disconnect"));
+        }
         self.forge.api.delete_token(repo.as_ref())?;
         self.forge.for_token(repo.as_ref(), None)?;
         Ok(())
@@ -360,11 +371,11 @@ impl Host {
     }
 
     fn forge_account(&self, repo_path: &str) -> HostResult<(ForgeRepo, Arc<Account>)> {
-        let repo = self.detected_repo(repo_path).ok_or_else(no_github_remote)?;
+        let repo = self.detected_repo(repo_path).ok_or_else(no_forge_remote)?;
         let account = self
             .forge
             .account(Some(&repo))?
-            .ok_or(ForgeError::NoToken)?;
+            .ok_or_else(|| repo.no_token())?;
         Ok((repo, account))
     }
 
@@ -374,7 +385,7 @@ impl Host {
         let (repo, account) = self.forge_account(repo_path)?;
         let auth = account.auth(true)?;
         let prs = account.client.open_prs(&repo).inspect_err(|err| {
-            if matches!(err, ForgeError::AuthFailed(_)) {
+            if err.code() == "auth_failed" {
                 *account.login.lock().expect("forge login lock poisoned") = None;
             }
         })?;
@@ -470,7 +481,7 @@ impl Host {
         let _lock = self.workflow_lock(path)?;
         let (repo, client) = self.forge_client(path)?;
         if repo != *expected {
-            return Err(plan_stale("The GitHub repository", "change review status"));
+            return Err(plan_stale("The forge repository", "change review status"));
         }
         let outcome = jiji_forge::execute_readiness(plan, &*client.publishing(&repo))?;
         if outcome.failed {
@@ -663,9 +674,9 @@ impl Host {
         let side = self.ship_side(repo.as_ref())?;
         let prs = side.as_ref().map(|(_, prs)| prs);
         let mut plan = plan_ship(&snapshot, prs, &target.name, head)?;
-        if repo.is_some() && prs.is_none() {
+        if let (Some(repo), None) = (&repo, prs) {
             plan.warnings
-                .push(jiji_forge::SHIPPED_WITHOUT_GITHUB.into());
+                .push(jiji_forge::unverified_ship(repo.provider));
         }
         Ok(Preview::new(&snapshot, repo, plan))
     }
@@ -792,7 +803,7 @@ fn a_plan_expires_on_an_edit_or_remote_change_outside_the_app() {
 #[test]
 fn a_verified_client_is_shared_only_for_the_same_host_and_credential() {
     let state = ForgeState::new(crate::testing::forge::Fixture::mock_stack().boxed());
-    let mut repo = detect_github_repo([("origin", "git@github.com:owner/a.git")]).unwrap();
+    let mut repo = detect_forge_repo([("origin", "git@github.com:owner/a.git")]).unwrap();
     let token = |value: &str| {
         Some(ResolvedToken {
             source: TokenSource::Environment,

@@ -3198,7 +3198,7 @@ fn a_pull_request_merged_into_another_branch_has_not_landed() {
     let blocker = &plan.blockers[0];
     assert!(!blocker.wait);
     assert!(
-        blocker.message.contains("#1 (auth) is closed as merged on GitHub")
+        blocker.message.contains("#1 (auth) is closed as merged")
             && blocker.message.contains("merged into \u{201c}profile\u{201d}, not \u{201c}main\u{201d}")
             && blocker.message.contains("publish the stack"),
         "{}",

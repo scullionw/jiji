@@ -707,6 +707,9 @@ pub trait LandVcs {
 /// The forge side of planning and executing a land, implemented by
 /// [`LandRepoForge`] over the real client, a stub in tests.
 pub trait LandForge {
+    fn service_name(&self) -> &'static str {
+        "GitHub"
+    }
     /// The merged PR a branch once headed, if any — how already-merged
     /// segments are recognized without an open PR to go by.
     fn find_merged_pr(&self, branch: &str) -> Result<Option<PrSummary>, ForgeError>;
@@ -924,7 +927,7 @@ pub(crate) fn classify_candidate(
         PrState::Merged => return Readiness::AlreadyMerged,
         PrState::Closed => {
             return Readiness::Blocked(vec![LandBlocker::needs_user(format!(
-                "#{number} was closed on GitHub without merging — reopen it or publish again"
+                "#{number} was closed without merging — reopen it or publish again"
             ))])
         }
         PrState::Open => {}
@@ -940,7 +943,7 @@ pub(crate) fn classify_candidate(
     }
     if land.auto_merge_enabled && !options.bypass {
         return Readiness::AutomationRunning(format!(
-            "auto-merge is already enabled on #{number}; GitHub merges it once its \
+            "auto-merge is already enabled on #{number}. It merges once its \
              requirements are met — run Land again afterwards to reconcile"
         ));
     }
@@ -964,7 +967,7 @@ pub(crate) fn classify_candidate(
              the fetched trunk, publish, and land again"
         ))),
         Mergeable::Unknown => blockers.push(LandBlocker::transient(format!(
-            "GitHub is still working out whether #{number} merges cleanly — plan \
+            "The server is still working out whether #{number} merges cleanly — plan \
              again in a moment"
         ))),
         Mergeable::Mergeable => {}
@@ -1017,7 +1020,7 @@ pub(crate) fn classify_candidate(
     }
     if land.merge_state == MergeStateStatus::Blocked && waits.is_empty() {
         waits.push(format!(
-            "GitHub reports #{number} is blocked by a repository requirement"
+            "The server reports #{number} is blocked by a repository requirement"
         ));
     }
     if waits.is_empty() {
@@ -1044,7 +1047,7 @@ fn automation_status(
         Readiness::Ready | Readiness::WaitingOnAutomatable(_) => Ok(None),
         Readiness::AutomationRunning(note) => Ok(Some(note)),
         Readiness::AlreadyMerged => Ok(Some(format!(
-            "#{number} already merged on GitHub — run Land again to reconcile"
+            "#{number} already merged — run Land again to reconcile"
         ))),
         Readiness::Blocked(blockers) => Err(blockers
             .into_iter()
@@ -1096,13 +1099,13 @@ fn merged_elsewhere(number: u64, bookmark: &str, into: &str, trunk: &str) -> Str
         // GitHub names trunk and a commit trunk does not have: the branch
         // was rewritten, or the commit never reached it.
         return format!(
-            "#{number} ({bookmark}) is closed as merged on GitHub, but the commit it \
+            "#{number} ({bookmark}) is closed as merged, but the commit it \
              merged as is not part of \u{201c}{trunk}\u{201d} and \u{201c}{trunk}\u{201d} does \
              not hold its changes — publish the stack to open a new pull request for them"
         );
     }
     format!(
-        "#{number} ({bookmark}) is closed as merged on GitHub, but it merged into \
+        "#{number} ({bookmark}) is closed as merged, but it merged into \
          \u{201c}{into}\u{201d}, not \u{201c}{trunk}\u{201d}, so its changes have not \
          landed — publish the stack to open a new pull request for them"
     )
@@ -1113,7 +1116,7 @@ fn merged_elsewhere(number: u64, bookmark: &str, into: &str, trunk: &str) -> Str
 /// publish again from commits trunk already has, so the bookmark stays.
 fn kept_nothing(number: u64, bookmark: &str, trunk: &str, paths: &[String], more: u32) -> String {
     format!(
-        "#{number} is merged on GitHub and the commits under \u{201c}{bookmark}\u{201d} are \
+        "#{number} is marked merged and the commits under \u{201c}{bookmark}\u{201d} are \
          part of \u{201c}{trunk}\u{201d}'s history, but the merge that brought them in did not \
          keep their changes ({}). \u{201c}{bookmark}\u{201d} was left alone: it is what still \
          names that work",
@@ -1136,13 +1139,13 @@ fn missing_changes(
     let paths = path_list(paths, more);
     if same_head {
         format!(
-            "#{number} is merged on GitHub, but \u{201c}{trunk}\u{201d} does not hold \
+            "#{number} is marked merged, but \u{201c}{trunk}\u{201d} does not hold \
              everything under \u{201c}{bookmark}\u{201d} ({paths}) — rebase onto the fetched \
              trunk and publish to open a pull request for what is left"
         )
     } else {
         format!(
-            "#{number} is merged on GitHub, but it was merged from another commit than \
+            "#{number} is marked merged, but it was merged from another commit than \
              \u{201c}{bookmark}\u{201d} has here, and \u{201c}{trunk}\u{201d} does not hold \
              everything under \u{201c}{bookmark}\u{201d} ({paths}) — rebase onto the fetched \
              trunk and publish to open a pull request for what is left"

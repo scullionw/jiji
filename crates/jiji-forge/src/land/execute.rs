@@ -59,6 +59,7 @@ fn retarget(
     trunk: &str,
     forge: &dyn LandForge,
 ) -> Result<String, String> {
+    let service = forge.service_name();
     let land = forge
         .pr_land_state(number, trunk)
         .map_err(|err| err.to_string())?;
@@ -69,7 +70,7 @@ fn retarget(
     }
     if land.base_branch == to_base {
         return Ok(format!(
-            "GitHub already retargeted #{number} onto {to_base}"
+            "{service} already retargeted #{number} onto {to_base}"
         ));
     }
     if land.stack.is_some() {
@@ -104,6 +105,7 @@ pub(super) fn retarget_other(
     forge: &dyn LandForge,
     vcs: &dyn LandVcs,
 ) -> Result<String, String> {
+    let service = forge.service_name();
     let land = forge
         .pr_land_state(number, trunk)
         .map_err(|err| err.to_string())?;
@@ -148,7 +150,9 @@ pub(super) fn retarget_other(
         )
     };
     if land.base_branch == to_base {
-        return Ok(format!("GitHub already pointed {who} at {to_base}. {shows}"));
+        return Ok(format!(
+            "{service} already pointed {who} at {to_base}. {shows}"
+        ));
     }
     if land.base_branch != from_base {
         return Ok(format!(
@@ -276,6 +280,7 @@ fn merge_plain(
     commit_message: Option<&str>,
     trunk: &str,
 ) -> Result<String, String> {
+    let service = forge.service_name();
     match forge.merge_pr(number, method, expected_head, commit_title, commit_message) {
         Ok(()) => Ok(format!("Merged #{number} ({bookmark}) into {trunk}")),
         Err(err) => {
@@ -284,7 +289,7 @@ fn merge_plain(
             if let Ok(after) = forge.pr_land_state(number, trunk) {
                 if after.state == PrState::Merged {
                     return Ok(format!(
-                        "Merged #{number} ({bookmark}) into {trunk} (GitHub reported an \
+                        "Merged #{number} ({bookmark}) into {trunk} ({service} reported an \
                          error, but the merge went through)"
                     ));
                 }
@@ -391,6 +396,7 @@ fn run_land_step(
     vcs: &dyn LandVcs,
     forge: &dyn LandForge,
 ) -> Result<String, String> {
+    let service = forge.service_name();
     let trunk = &plan.base_branch;
     match action {
         LandAction::MarkReadyPr { number, .. } => {
@@ -400,12 +406,12 @@ fn run_land_step(
             match land.state {
                 PrState::Merged => {
                     return Ok(format!(
-                        "#{number} already merged on GitHub — run Land again to reconcile"
+                        "#{number} already merged on {service} — run Land again to reconcile"
                     ))
                 }
                 PrState::Closed => {
                     return Err(format!(
-                        "#{number} was closed on GitHub without merging — reopen it \
+                        "#{number} was closed on {service} without merging — reopen it \
                          or publish again"
                     ))
                 }
@@ -439,7 +445,7 @@ fn run_land_step(
             let base = with.last().map_or(trunk.as_str(), |below| below.bookmark.as_str());
             match classify_candidate(*number, &land, base, trunk, &plan.options) {
                 Readiness::AlreadyMerged => Ok(format!(
-                    "#{number} was already merged on GitHub; reconciling"
+                    "#{number} was already merged on {service}; reconciling"
                 )),
                 Readiness::AutomationRunning(story) => Err(story),
                 Readiness::WaitingOnAutomatable(reasons) => Err(format!(
@@ -624,13 +630,13 @@ fn run_land_step(
                 .map_err(|err| err.to_string())?;
             if land.state != PrState::Merged {
                 return Err(format!(
-                    "#{number} does not read as merged on GitHub after all — {untouched}; \
+                    "#{number} does not read as merged on {service} after all — {untouched}; \
                      land again"
                 ));
             }
             let Some(landing) = land.merge_commit.as_deref() else {
                 return Err(format!(
-                    "GitHub reports #{number} merged without naming the commit, so \
+                    "{service} reports #{number} merged without naming the commit, so \
                      there is nothing to check \u{201c}{trunk}\u{201d} against — {untouched}"
                 ));
             };
@@ -788,7 +794,7 @@ fn run_land_step(
                     .map_err(|err| err.to_string())?;
                 if matches!(answer, AsyncMerge::Merged { .. }) {
                     return Ok(format!(
-                        "#{number} already merged on GitHub — run Land again to reconcile"
+                        "#{number} already merged on {service} — run Land again to reconcile"
                     ));
                 }
             } else {
@@ -960,7 +966,7 @@ fn run_land_step(
                 .find(|b| b.is_local && b.name == *bookmark);
             let Some(state) = local.or(tracked) else {
                 return Ok(format!(
-                    "\u{201c}{bookmark}\u{201d} is already gone — GitHub deleted it \
+                    "\u{201c}{bookmark}\u{201d} is already gone — {service} deleted it \
                      on merge and the fetch pruned it here"
                 ));
             };
@@ -1001,7 +1007,7 @@ fn run_land_step(
                     if same_commit(&land.head_commit, at) {
                         return Ok(format!(
                             "\u{201c}{bookmark}\u{201d} moved to {at} with the fetch: the commit \
-                             #{number} was merged from on GitHub, which had more than was \
+                             #{number} was merged from on {service}, which had more than was \
                              here. It was left in place this time, here and on {} — land \
                              again to clean it up",
                             plan.remote
@@ -1024,7 +1030,7 @@ fn run_land_step(
                 // this cleanup.
                 let based = forge.open_prs_based_on(bookmark).map_err(|err| {
                     format!(
-                        "could not ask GitHub which pull requests are based on \
+                        "could not ask {service} which pull requests are based on \
                          \u{201c}{bookmark}\u{201d} ({err}); nothing was deleted, here or on \
                          {} \u{2014} land again",
                         plan.remote
@@ -1075,7 +1081,7 @@ fn run_land_step(
                     };
                     return Ok(format!(
                         "\u{201c}{bookmark}\u{201d} was left in place, here and on {}: {} {verb} \
-                         still based on it, and GitHub closes a pull request when its base \
+                         still based on it, and {service} closes a pull request when its base \
                          branch is deleted. {way_out}",
                         plan.remote,
                         jiji_core::name_list(&listed)
@@ -1106,13 +1112,13 @@ fn run_land_step(
                     }
                     return Ok(if was_local {
                         format!(
-                            "Deleted \u{201c}{bookmark}\u{201d} here; GitHub had deleted its \
+                            "Deleted \u{201c}{bookmark}\u{201d} here; {service} had deleted its \
                              branch on {} already",
                             plan.remote
                         )
                     } else {
                         format!(
-                            "\u{201c}{bookmark}\u{201d}'s branch on {} is gone already: GitHub \
+                            "\u{201c}{bookmark}\u{201d}'s branch on {} is gone already: {service} \
                              deleted it",
                             plan.remote
                         )

@@ -602,7 +602,12 @@ impl WorkbenchView {
             model.take_intent(|intent| {
                 !matches!(
                     intent,
-                    UiIntent::Land { .. } | UiIntent::Ship { .. } | UiIntent::NewWorkspace { .. }
+                    UiIntent::Publish { .. }
+                        | UiIntent::Land { .. }
+                        | UiIntent::Ship { .. }
+                        | UiIntent::TakeOver { .. }
+                        | UiIntent::GiveBack { .. }
+                        | UiIntent::NewWorkspace { .. }
                 )
             })
         });

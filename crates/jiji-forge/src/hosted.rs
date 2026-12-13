@@ -128,9 +128,14 @@ impl Hosted {
         })
         })?;
         let status = response.status();
+        if status.as_u16() == 401 {
+            return Err(ForgeError::ServiceAuth(format!(
+                "{} rejected the token. Reconnect or replace it.",
+                self.service.name()
+            )));
+        }
         if !status.is_success() {
             return Err(self.error(match status.as_u16() {
-                401 => "The token was rejected. Reconnect or replace it.".to_owned(),
                 403 => "Access denied. Check the token permissions and project rules.".to_owned(),
                 404 => "The project, branch or request is missing or inaccessible.".to_owned(),
                 409 | 412 => "The request changed or cannot be merged. Refresh and check its head."

@@ -1168,6 +1168,8 @@ fork PRs work too. Existing local bookmark names are refused. CI reruns target
 failed GitHub Actions jobs on the PR's current head; refusals return a nonzero
 exit code. Both operations support `--dry-run`.
 
+See [forge setup and capabilities](forges.md) for GitLab.com, Codeberg and
+Cursor Origin. Select the account with `jiji auth --host gitlab.com status`.
 Jiji checks the system keychain first. For github.com it then tries
 `GITHUB_TOKEN` and `GH_TOKEN`, even if `GH_HOST` names another host.
 Finally it asks `gh` for credentials for the repository's host. Login reads

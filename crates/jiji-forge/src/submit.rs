@@ -538,6 +538,7 @@ pub fn plan_submit(
     pr_template: Option<&PrTemplate>,
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
+    let service = repo.provider.name();
     let mut options = *options;
     if repo.provider != crate::ForgeProvider::GitHub {
         match options.stack {
@@ -562,7 +563,7 @@ pub fn plan_submit(
         if let (Some(pr), Some(parent)) = (prs.by_branch.get(base), parts.parent) {
             if !crate::land::same_commit(&pr.head_commit, &parent.commit_id) {
                 blockers.push(format!(
-                    "{base} moved on GitHub. Fetch and check the base of this stack before publishing."
+                    "{base} moved on {service}. Fetch and check the base of this stack before publishing."
                 ));
             }
         }
@@ -770,7 +771,7 @@ pub fn plan_submit(
                                 pr.number
                             ),
                             TextWarning::BodyConflict { unfingerprinted: true } => format!(
-                                "#{} ({name}): the PR description was edited on GitHub (or \
+                                "#{} ({name}): the PR description was edited on {service} (or \
                                  predates Jiji's tracking); leaving it alone",
                                 pr.number
                             ),

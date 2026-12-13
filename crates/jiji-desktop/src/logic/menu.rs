@@ -274,6 +274,10 @@ pub fn bookmark_taken(name: &str, bookmarks: &[BookmarkState]) -> bool {
 
 pub fn can_rerun(pr: &PrSummary) -> bool {
     pr.state == PrState::Open && pr.checks == ChecksRollup::Failing
+        && jiji_core::request::Project::parse(&pr.url).is_some_and(|url| {
+            jiji_forge::ForgeProvider::for_host(&url.host)
+                == Some(jiji_forge::ForgeProvider::GitHub)
+        })
 }
 
 // ── Patch text ──
@@ -923,7 +927,17 @@ fn diff_menu(
     sections
 }
 
+fn forge(snapshot: &RepoSnapshot) -> Option<jiji_forge::ForgeRepo> {
+    jiji_forge::detect_forge_repo(
+        snapshot
+            .git_remotes
+            .iter()
+            .map(|r| (r.name.as_str(), r.url.as_str())),
+    )
+}
+
 fn bookmark_menu(
+    snapshot: Option<&RepoSnapshot>,
     bookmark: &BookmarkState,
     pr: Option<&PrSummary>,
     has_remotes: bool,
@@ -939,6 +953,35 @@ fn bookmark_menu(
             ),
             copy_item("bookmark.copyPrUrl", "Copy PR URL", pr.url.clone()),
         ]);
+    }
+    if let Some(snapshot) =
+        snapshot.filter(|_| bookmark.is_local && !bookmark.is_trunk && !bookmark.is_merged)
+    {
+        if let Some(repo) = forge(snapshot) {
+            let mut requests = vec![MenuItem::new(
+                "bookmark.publish",
+                format!("Preview Publish to {}…", repo.provider.name()),
+                IconName::Publish,
+                MenuAction::Intent(UiIntent::Publish {
+                    bookmark: bookmark.name.clone(),
+                }),
+            )];
+            if pr.is_none() && !snapshot.trunk_bookmark.is_empty() {
+                if let Some(url) = repo.compose_url(&snapshot.trunk_bookmark, &bookmark.name) {
+                    requests.push(MenuItem::new(
+                        "bookmark.compose",
+                        if repo.provider == jiji_forge::ForgeProvider::GitLab {
+                            "New Merge Request in Browser…"
+                        } else {
+                            "New Pull Request in Browser…"
+                        },
+                        IconName::Branch,
+                        MenuAction::OpenUrl(url),
+                    ));
+                }
+            }
+            sections.push(requests);
+        }
     }
     let mut ops = Vec::new();
     if bookmark.is_local && has_remotes {
@@ -1185,6 +1228,14 @@ fn breadcrumb_menu(ctx: &MenuContext) -> Vec<MenuSection> {
         IconName::Operations,
         MenuAction::Section(Section::Operations),
     ));
+    if let Some(repo) = ctx.snapshot.and_then(forge) {
+        items.push(MenuItem::new(
+            "breadcrumb.forge",
+            format!("Open Project on {}", repo.provider.name()),
+            IconName::Branch,
+            MenuAction::OpenUrl(repo.project_url()),
+        ));
+    }
     vec![items]
 }
 
@@ -1252,8 +1303,8 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
                 pr,
                 has_remotes,
             },
-            _,
-        ) => sections.extend(bookmark_menu(bookmark, *pr, *has_remotes)),
+            snapshot,
+        ) => sections.extend(bookmark_menu(snapshot, bookmark, *pr, *has_remotes)),
         (
             MenuTarget::Pr {
                 pr,
@@ -2197,6 +2248,35 @@ mod tests {
                 has_remotes: remotes,
             },
         )
+    }
+
+    #[test]
+    fn hosted_menu_targets_the_detected_project_and_hides_unsupported_writes() {
+        let mut snapshot = snapshot();
+        snapshot.trunk_bookmark = "stable".into();
+        snapshot.git_remotes = vec![jiji_core::snapshot::GitRemote {
+            name: "origin".into(),
+            url: "git@gitlab.com:org/sub/repo.git".into(),
+            push_url: None,
+        }];
+        let local = bookmark(|b| b.name = "fix/me".into());
+        let items = menu(
+            Some(&snapshot),
+            MenuTarget::Bookmark {
+                bookmark: &local,
+                pr: None,
+                has_remotes: true,
+            },
+        );
+        assert!(find(&items, "bookmark.publish").is_some());
+        assert!(
+            matches!(&find(&items, "bookmark.compose").unwrap().action, Some(MenuAction::OpenUrl(url))
+            if url.starts_with("https://gitlab.com/org/sub/repo/-/merge_requests/new?") && url.contains("fix%2Fme") && url.ends_with("stable"))
+        );
+        let mut pr = pull(ChecksRollup::Failing);
+        assert!(can_rerun(&pr));
+        pr.url = "https://gitlab.com/org/sub/repo/-/merge_requests/7".into();
+        assert!(!can_rerun(&pr));
     }
 
     #[test]

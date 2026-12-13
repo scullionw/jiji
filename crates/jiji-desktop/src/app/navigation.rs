@@ -274,7 +274,8 @@ impl AppModel {
                 cx.notify();
                 return;
             }
-            UiIntent::Land { .. }
+            UiIntent::Publish { .. }
+            | UiIntent::Land { .. }
             | UiIntent::Ship { .. }
             | UiIntent::TakeOver { .. }
             | UiIntent::GiveBack { .. } => Section::Publish,

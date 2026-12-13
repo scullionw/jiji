@@ -36,8 +36,14 @@ impl Project {
         {
             return None;
         }
+        let host = url.host_str()?.to_ascii_lowercase();
+        let path = if host == "origin.cursor.com" {
+            path.strip_prefix("git/").unwrap_or(path)
+        } else {
+            path
+        };
         Some(Self {
-            host: url.host_str()?.to_ascii_lowercase(),
+            host,
             path: path.to_string(),
             port: matches!(url.scheme(), "http" | "https")
                 .then(|| url.port())
@@ -121,6 +127,13 @@ impl Request {
                 if project.trim_matches('/').split('/').count() < 2 {
                     return Err(invalid());
                 }
+                let project = if url.host_str() == Some("cursor.com") && kind == Kind::Pull {
+                    url.set_host(Some("origin.cursor.com"))
+                        .map_err(|_| invalid())?;
+                    project.strip_prefix("/codebase/").ok_or_else(invalid)?
+                } else {
+                    project
+                };
                 url.set_path(project);
                 let project = Project::parse(url.as_str()).ok_or_else(invalid)?;
                 (
@@ -208,6 +221,23 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cursor_web_links_bind_to_origin_git_only() {
+        let req = Request::new("https://cursor.com/codebase/team/demo/pull/8").unwrap();
+        let remotes = [remote(
+            "origin",
+            "https://origin.cursor.com/git/team/demo.git",
+        )];
+        assert!(req.remote(&remotes, None).is_ok());
+        assert_eq!(req.reference(), "refs/pull/8/head");
+        assert!(
+            Request::new("https://cursor.com/codebase/other/demo/pull/8")
+                .unwrap()
+                .remote(&remotes, None)
+                .is_err()
+        );
+    }
+
     fn remote(name: &str, url: &str) -> GitRemote {
         GitRemote {
             name: name.into(),

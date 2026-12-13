@@ -99,6 +99,7 @@ pub struct PublishView {
     stacks_for: Option<(usize, usize)>,
 
     token: Entity<TextInput>,
+    token_host: Option<String>,
     connecting: bool,
     /// Connect/disconnect refusals; connection-level failures from the
     /// shared sync arrive via the model.
@@ -197,8 +198,8 @@ impl PublishView {
         let app = app(cx);
         let token = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("github_pat_…")
-                .label("GitHub personal access token")
+                .placeholder("Access token")
+                .label("Personal access token")
                 .masked()
         });
         let query = cx.new(|cx| {
@@ -276,6 +277,7 @@ impl PublishView {
             stacks_seq: 0,
             stacks_for: None,
             token,
+            token_host: None,
             connecting: false,
             action_error: None,
             connection: PopoverState::new(cx),
@@ -332,6 +334,16 @@ impl PublishView {
         self.app.read(cx).forge.connection_ready()
     }
 
+    fn provider(&self, cx: &gpui::App) -> jiji_forge::ForgeProvider {
+        self.app
+            .read(cx)
+            .forge
+            .status
+            .as_ref()
+            .and_then(|s| s.repo.as_ref())
+            .map_or(jiji_forge::ForgeProvider::GitHub, |r| r.provider)
+    }
+
     fn needs_connection(&self, cx: &gpui::App) -> bool {
         self.mode != Mode::Ship && !self.connected(cx)
     }
@@ -375,6 +387,20 @@ impl PublishView {
     /// Follow the model: re-read the stacks when the snapshot or the PR
     /// state moved, keep a stack selected, and take pending intents.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let host = self
+            .app
+            .read(cx)
+            .forge
+            .status
+            .as_ref()
+            .and_then(|s| s.repo.as_ref())
+            .map(|repo| repo.host.clone());
+        if host != self.token_host {
+            self.token_host = host;
+            self.land_bypass = false;
+            self.submit_options = SubmitOptions::default();
+            self.token.update(cx, |input, cx| input.set_text("", cx));
+        }
         let (snapshot, prs) = {
             let model = self.app.read(cx);
             (model.snapshot().cloned(), model.forge.prs.clone())
@@ -497,7 +523,8 @@ impl PublishView {
             model.take_intent(|intent| {
                 matches!(
                     intent,
-                    UiIntent::Land { .. }
+                    UiIntent::Publish { .. }
+                        | UiIntent::Land { .. }
                         | UiIntent::Ship { .. }
                         | UiIntent::TakeOver { .. }
                         | UiIntent::GiveBack { .. }
@@ -537,6 +564,25 @@ impl PublishView {
                 }
                 self.page = Page::Stacks;
                 self.ask_give_back(number, cx);
+            }
+            Some(UiIntent::Publish { bookmark }) => {
+                let target = self.stacks.iter().find_map(|stack| {
+                    let end = stack.through_bookmark(&bookmark)?;
+                    end.submit_head.as_ref()?;
+                    let through =
+                        (stack.head_bookmark.as_ref() != Some(&bookmark)).then(|| bookmark.clone());
+                    Some((stack.key.clone(), through, end))
+                });
+                if let Some((key, through, stack)) = target {
+                    self.selected = Some(key);
+                    self.through = through;
+                    self.open_stack_plan(stack, true, cx);
+                } else {
+                    self.stacks_error = Some(format!(
+                        "{bookmark} is no longer on a publishable local stack. Refresh and check its target."
+                    ));
+                    cx.notify();
+                }
             }
             Some(UiIntent::Land { bookmark }) => {
                 self.through = None;
@@ -867,6 +913,13 @@ impl PublishView {
             )
         };
         let connected = self.connected(cx);
+        let provider = self.provider(cx);
+        let service = provider.name();
+        let requests = if provider == jiji_forge::ForgeProvider::GitLab {
+            "Merge requests"
+        } else {
+            "Pull requests"
+        };
         let published = self
             .stacks
             .iter()
@@ -888,7 +941,7 @@ impl PublishView {
             "Publish views",
             vec![
                 Segment::text(Page::Stacks, format!("Stacks  {stack_count}")),
-                Segment::text(Page::Review, format!("Pull requests  {review_count}")),
+                Segment::text(Page::Review, format!("{requests}  {review_count}")),
             ],
             &self.page,
             cx,
@@ -907,13 +960,13 @@ impl PublishView {
                 if connected {
                     format!("@{}", login.unwrap_or_default())
                 } else {
-                    "Connect GitHub".to_owned()
+                    format!("Connect {service}")
                 },
             )
             .ghost()
             .on(self.connection.is_open())
             .expanded(self.connection.is_open())
-            .tooltip("GitHub connection")
+            .tooltip(format!("{service} connection"))
             .trailing(icon(IconName::ChevronDown, 12., t.text3))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.connection.toggle(window, cx);
@@ -928,7 +981,7 @@ impl PublishView {
                 self.connection.panel(
                     "connection-panel",
                     gpui::Role::Dialog,
-                    "GitHub connection",
+                    format!("{service} connection"),
                     panel,
                 ),
                 cx.listener(|this, _, window, cx| {
@@ -992,7 +1045,16 @@ impl PublishView {
         };
         let connected = self.connected(cx);
         let busy = self.connecting;
-        let strong = |text: &'static str| {
+        use jiji_forge::ForgeProvider::*;
+        let provider = self.provider(cx);
+        let service = provider.name();
+        let tokens = match provider {
+            GitHub => "https://github.com/settings/tokens",
+            GitLab => "https://gitlab.com/-/user_settings/personal_access_tokens",
+            Codeberg => "https://codeberg.org/user/settings/applications",
+            CursorOrigin => "https://cursor.com/docs/origin/cli",
+        };
+        let strong = |text: String| {
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text1)
@@ -1004,10 +1066,14 @@ impl PublishView {
             phase,
             ForgePhase::Idle | ForgePhase::Loading | ForgePhase::Verifying
         ) {
-            panel.child(div().text_color(t.text2).child("Checking GitHub…"))
+            panel.child(
+                div()
+                    .text_color(t.text2)
+                    .child(format!("Checking {service}…")),
+            )
         } else if let (true, Some(source)) = (connected, auth.and_then(|auth| auth.source)) {
             let panel = panel
-                .child(strong("Connected to GitHub"))
+                .child(strong(format!("Connected to {service}")))
                 .child(body(format!("Token {}.", token_source_label(source))));
             if source == TokenSource::Keychain {
                 panel.child(
@@ -1023,14 +1089,11 @@ impl PublishView {
         } else {
             let empty = self.token.read(cx).text().trim().is_empty();
             panel
-                .child(strong("Connect to GitHub"))
-                .child(body(
-                    "Use a saved login for this repository or enter a personal access token."
-                        .to_owned(),
-                ))
+                .child(strong(format!("Connect to {service}")))
+                .child(body(provider.login_help().to_owned()))
                 .child(
                     h_flex().pb(px(10.)).child(
-                        btn("forge-use-saved", "Use saved login or gh CLI")
+                        btn("forge-use-saved", "Use saved login or CLI")
                             .small()
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1054,8 +1117,12 @@ impl PublishView {
                 )
                 .child(div().mt(px(10.)).child(self.text_button(
                     "forge-create-token",
-                    "Create a token ↗",
-                    |_, _, cx| crate::open_url(cx, "https://github.com/settings/tokens"),
+                    if provider == CursorOrigin {
+                        "Origin CLI help ↗"
+                    } else {
+                        "Create a token ↗"
+                    },
+                    move |_, _, cx| crate::open_url(cx, tokens),
                     cx,
                 )))
         };
@@ -1300,7 +1367,7 @@ impl Render for PublishView {
             return root.child(empty_state(
                 IconName::Publish,
                 "Add a Git remote",
-                "Ship directly to a Git remote or connect to GitHub for pull requests.",
+                "Ship directly to a Git remote or connect a GitHub, GitLab, Codeberg or Cursor Origin repository.",
                 Some("jj git remote add origin <url>".into()),
                 cx,
             ));
@@ -1586,6 +1653,29 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(bench.land(cx).head_bookmark, "diff-virtualization");
+        assert!(fixture.take_asked().is_empty());
+    }
+
+    #[gpui::test]
+    fn bookmark_publish_previews_just_the_chosen_prefix_without_writing(cx: &mut TestAppContext) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-bookmark", &fixture, true, cx);
+        bench.model.update(cx, |model, cx| {
+            model.send_intent(
+                crate::app::UiIntent::Publish {
+                    bookmark: "diff-model".into(),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view, _| {
+            assert!(view.mode == Mode::Publish);
+            assert_eq!(view.through.as_deref(), Some("diff-model"));
+            let segments = &view.submit.expect_plan().segments;
+            assert_eq!(segments.len(), 1);
+            assert_eq!(segments[0].bookmark, "diff-model");
+        });
         assert!(fixture.take_asked().is_empty());
     }
 
@@ -2002,7 +2092,7 @@ mod tests {
         let blockers = blocking(&plan);
         assert_eq!(blockers.len(), 1, "{blockers:?}");
         assert!(
-            blockers[0].contains("#41 (diff-model) is closed as merged on GitHub")
+            blockers[0].contains("#41 (diff-model) is closed as merged")
                 && blockers[0].contains(
                     "merged into \u{201c}diff-virtualization\u{201d}, not \u{201c}main\u{201d}"
                 ),
@@ -2309,7 +2399,7 @@ mod tests {
             "{steps:?}"
         );
         assert!(
-            steps.contains(&"Check that GitHub marked #41 and #42 merged".to_owned()),
+            steps.contains(&"Check the merge status of #41 and #42".to_owned()),
             "{steps:?}"
         );
         bench.publish.update(cx, |view, cx| view.ship_stack(cx));

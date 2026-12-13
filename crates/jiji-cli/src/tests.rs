@@ -21,6 +21,31 @@ fn command_tree_has_no_conflicting_arguments() {
 }
 
 #[test]
+fn token_management_targets_one_explicit_host_and_still_defaults_to_github() {
+    for (args, expected) in [
+        (vec!["jiji", "auth", "status"], "github.com"),
+        (
+            vec!["jiji", "auth", "--host", "gitlab.com", "status"],
+            "gitlab.com",
+        ),
+        (
+            vec!["jiji", "auth", "status", "--host", "codeberg.org"],
+            "codeberg.org",
+        ),
+    ] {
+        let Some(Command::Auth {
+            host,
+            command: AuthCommand::Status,
+        }) = Cli::try_parse_from(args).unwrap().command
+        else {
+            panic!()
+        };
+        assert_eq!(host, expected);
+    }
+    assert!(Cli::try_parse_from(["jiji", "auth", "login", "token-on-command-line"]).is_err());
+}
+
+#[test]
 fn options_work_before_and_after_the_subcommand() {
     let a = Cli::try_parse_from([
         "jiji",
@@ -616,7 +641,7 @@ fn plans_name_each_pull_request_they_touch() {
         "  2. Dissolve GitHub stack 90 (#7 and #8): its pull requests cannot be retargeted inside it\n",
         "  3. Retarget #8 (top) to main, so the push merges it\n",
         "  4. Push main to origin\n",
-        "  5. Check that GitHub marked #7 and #8 merged\n",
+        "  5. Check the merge status of #7 and #8\n",
         "  6. Retarget #9 by @kim (their-top) to main; it stays open\n",
         // One's own next pull request needs no author.
         "  7. Retarget #10 (next) to main; it stays open\n",

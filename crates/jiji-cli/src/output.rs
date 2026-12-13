@@ -604,7 +604,7 @@ fn ship_action(action: &ShipAction) -> String {
         ShipAction::MoveTrunk { bookmark, to } => format!("Move {bookmark} to {to}"),
         ShipAction::PushTrunk { bookmark, remote } => format!("Push {bookmark} to {remote}"),
         ShipAction::ConfirmMerged { numbers: merged } => {
-            format!("Check that GitHub marked {} merged", numbers(merged))
+            format!("Check the merge status of {}", numbers(merged))
         }
         ShipAction::RetargetAbove {
             number,

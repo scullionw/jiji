@@ -80,8 +80,8 @@ pub use remote::{
     parse_github_url, ForgeProvider, ForgeRepo,
 };
 pub use ship::{
-    execute_ship, plan_ship, ship_target, ShipAction, ShipForge, ShipOutcome, ShipPlan, ShipStep, ShipVcs,
-    SHIPPED_WITHOUT_GITHUB,
+    execute_ship, plan_ship, ship_target, ShipAction, ShipForge, ShipOutcome, ShipPlan, ShipStep,
+    ShipVcs, unverified_ship, SHIPPED_WITHOUT_GITHUB,
 };
 pub use stacks::{discover_stacks, GithubStack, PublishStack, StackSegment, StackStatus};
 pub use submit::{

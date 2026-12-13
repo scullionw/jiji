@@ -358,7 +358,7 @@ impl PublishView {
             .id(SharedString::from(format!("seg-pr-{key}")))
             .role(gpui::Role::Link)
             .aria_label(format!("Pull request #{number}"))
-            .aria_description("Open on GitHub")
+            .aria_description(format!("Open on {}", self.provider(cx).name()))
             .tabbable(cx)
             .flex_shrink_0()
             .font_family(t.mono.clone())
@@ -367,7 +367,10 @@ impl PublishView {
             .tabular()
             .cursor_pointer()
             .hover(|style| style.text_color(t.accent_strong))
-            .tooltip(tooltip(format!("Open pull request #{number} on GitHub")))
+            .tooltip(tooltip(format!(
+                "Open pull request #{number} on {}",
+                self.provider(cx).name()
+            )))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 crate::views::menu::pr_menu(number),
@@ -754,7 +757,7 @@ impl PublishView {
                 other.by_author(),
                 other.base_branch
             ))
-            .aria_description("Open on GitHub")
+            .aria_description(format!("Open on {}", self.provider(cx).name()))
             .tabbable(cx)
             .gap(px(8.))
             .min_w_0()

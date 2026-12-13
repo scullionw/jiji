@@ -272,7 +272,7 @@ impl AppModel {
         if !connect {
             // Detection uses the sanitized remote names and URLs already
             // in the snapshot. No keychain, gh process or API call.
-            let repo = jiji_forge::detect_github_repo(
+            let repo = jiji_forge::detect_forge_repo(
                 remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())),
             );
             self.forge.status = Some(ForgeStatus {
@@ -416,9 +416,14 @@ impl AppModel {
         };
         let sign_in = token.is_some();
         let target = path.clone();
+        let expected = self
+            .forge
+            .status
+            .as_ref()
+            .and_then(|state| state.repo.clone());
         let changed = self.bg(cx, move |host| match token {
-            Some(token) => host.forge_login(&path, &token),
-            None => host.forge_logout(&path),
+            Some(token) => host.forge_login(&path, expected.as_ref(), &token),
+            None => host.forge_logout(&path, expected.as_ref()),
         });
         cx.spawn(async move |this, cx| {
             changed.await?;

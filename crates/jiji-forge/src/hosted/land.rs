@@ -72,6 +72,9 @@ impl Project<'_> {
 }
 
 impl LandForge for Project<'_> {
+    fn service_name(&self) -> &'static str {
+        self.service().name()
+    }
     fn find_merged_pr(&self, branch: &str) -> Result<Option<PrSummary>> {
         self.merged_for(branch)
     }
