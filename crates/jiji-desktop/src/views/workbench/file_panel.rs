@@ -213,7 +213,7 @@ impl WorkbenchView {
         let epoch = self.file_panel.generation;
         let repo = self.snapshot.repo_path.clone();
         let task = self.app.read(cx).bg(cx, move |host| {
-            host.backend()
+            host.backend_for(&repo)
                 .file_history(Path::new(&repo), &rev, &path, limit)
         });
         cx.spawn(async move |this, cx| {
@@ -252,8 +252,10 @@ impl WorkbenchView {
         let repo = self.snapshot.repo_path.clone();
         let pin = self.app.read(cx).ui().file_pin.clone();
         let task = self.app.read(cx).bg(cx, move |host| {
-            let read =
-                |rev: &str, path: &str| host.backend().file_version(Path::new(&repo), rev, path);
+            let read = |rev: &str, path: &str| {
+                host.backend_for(&repo)
+                    .file_version(Path::new(&repo), rev, path)
+            };
             let version = read(&rev, &path)?;
             let preview = Preview::build(&version);
             let compare = pin

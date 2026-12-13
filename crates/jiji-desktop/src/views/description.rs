@@ -61,7 +61,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             let (path, id, cancel) = (root.clone(), id.clone(), cancel.clone());
             move |host| {
                 let reader = host
-                    .backend()
+                    .backend_for(&path)
                     .diff_session(Path::new(&path), &operation, None, &id, false)
                     .map_err(|e| e.to_string())?
                     .ok_or("Open a jj change to generate a description.")?;

@@ -142,6 +142,13 @@ impl Palette {
             },
             &query,
         );
+        if let Some(connection) = model
+            .repo_path()
+            .and_then(|key| model.host.remote.get(&key))
+        {
+            let disconnected = connection.error().is_some();
+            self.items.retain(|item| !matches!(item.action, PaletteAction::Connection(reconnect) if reconnect != disconnected));
+        }
         for item in &mut self.items {
             if let Some(shortcut) = &mut item.shortcut {
                 *shortcut = crate::shortcuts::display(cx, shortcut);
@@ -198,6 +205,8 @@ impl Palette {
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
                 PaletteAction::Request => model.show_request(String::new(), cx),
                 PaletteAction::Clone => model.show_clone(cx),
+                PaletteAction::Remote => model.show_remote(cx),
+                PaletteAction::Connection(reconnect) => model.change_connection(reconnect, cx),
                 PaletteAction::TryDemo => model.try_demo(cx),
                 PaletteAction::Pin(path) => model.toggle_pin(&path, cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),

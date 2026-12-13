@@ -73,7 +73,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             .read(cx)
             .repo_path()
             .and_then(|root| {
-                if app(cx).read(cx).is_demo(&root) {
+                if jiji_core::remote::is_remote(&root) || app(cx).read(cx).is_demo(&root) {
                     return None;
                 }
                 PathBuf::from(root).parent().map(PathBuf::from)

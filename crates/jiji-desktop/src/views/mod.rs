@@ -16,6 +16,7 @@ pub mod operations;
 pub mod overview;
 pub mod palette;
 pub mod publish;
+pub mod remote;
 pub mod request;
 pub mod search;
 pub mod shortcuts;

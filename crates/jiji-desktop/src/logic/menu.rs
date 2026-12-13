@@ -554,7 +554,7 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
         IconName::Bookmark,
         intent(UiIntent::Bookmark),
     ));
-    if snapshot.backend == "jj-lib" {
+    if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
         if avail.rebase {
             change.push(MenuItem::new(
                 "change.format",
@@ -612,7 +612,7 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
         ));
     }
     if avail.abandon {
-        if snapshot.backend == "jj-lib" {
+        if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
             change.push(MenuItem::new(
                 "change.hide",
                 "Hide Change…",
@@ -1363,7 +1363,39 @@ pub fn build_menu(ctx: &MenuContext) -> Vec<MenuSection> {
         (MenuTarget::Surface, _) => sections.extend(surface_menu(ctx, true)),
         _ => {}
     }
+    if ctx
+        .snapshot
+        .is_some_and(|s| jiji_core::remote::is_remote(&s.repo_path))
+    {
+        filter_remote(&mut sections);
+    }
     sections
+}
+
+fn filter_remote(sections: &mut Vec<MenuSection>) {
+    use MenuAction::*;
+    for section in sections.iter_mut() {
+        section.retain_mut(|row| {
+            if !row.children.is_empty() {
+                filter_remote(&mut row.children);
+                return !row.children.is_empty();
+            }
+            match &row.action {
+                Some(
+                    OpenInEditor { .. }
+                    | RevealInFinder(_)
+                    | OpenInTerminal(_)
+                    | ResolveConflict { .. }
+                    | PushBookmark(_)
+                    | FetchPr { .. }
+                    | Section(crate::app::Section::Publish | crate::app::Section::Workspaces),
+                ) => false,
+                Some(Intent(intent)) => !intent.needs_local(),
+                _ => true,
+            }
+        });
+    }
+    sections.retain(|section| !section.is_empty());
 }
 
 #[cfg(test)]

@@ -32,9 +32,25 @@ impl AppModel {
         let Some(path) = self.repo_path() else {
             return Task::ready(Err(no_repo_open()));
         };
+        let remote = if self.on_remote() {
+            let Some(snapshot) = self.snapshot().filter(|_| !self.ui().remote_busy) else {
+                return Task::ready(Err(no_repo_open()));
+            };
+            match self.host.remote.pin(snapshot) {
+                Ok(remote) => Some(remote),
+                Err(e) => return Task::ready(Err(e.into())),
+            }
+        } else {
+            None
+        };
         let ran = self.bg(cx, {
             let path = path.clone();
-            move |host| host.mutate(&path, action)
+            move |host| {
+                host.mutate(&path, move |backend, path| match remote {
+                    Some(remote) => action(&remote, path),
+                    None => action(backend, path),
+                })
+            }
         });
         cx.spawn(async move |this, cx| {
             let outcome = ran.await?;

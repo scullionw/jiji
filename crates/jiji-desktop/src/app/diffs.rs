@@ -131,7 +131,7 @@ impl AppModel {
         let pending = cx
             .background_spawn(async move {
                 let path = Path::new(&read.repo);
-                if let Some(reader) = host.backend().paged_diff(
+                if let Some(reader) = host.backend_for(path).paged_diff(
                     path,
                     &read.op,
                     read.from.as_deref(),
@@ -140,7 +140,7 @@ impl AppModel {
                 )? {
                     return Ok(crate::diff::page::Page::first(reader)?);
                 }
-                let diff = host.backend().diff_at_operation(
+                let diff = host.backend_for(path).diff_at_operation(
                     path,
                     &read.op,
                     read.from.as_deref(),

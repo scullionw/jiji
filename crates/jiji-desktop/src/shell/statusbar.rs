@@ -51,7 +51,26 @@ impl Shell {
             .text_size(px(TEXT_XS))
             .text_color(t.text3);
 
-        if let Some(hint) = &model.drag_hint {
+        let connection = snapshot
+            .as_ref()
+            .and_then(|s| model.host.remote.get(&s.repo_path));
+        if let Some(reason) = connection.as_ref().and_then(|c| c.error()) {
+            let message = ui
+                .error
+                .as_ref()
+                .map(|e| e.message.clone())
+                .unwrap_or(reason);
+            bar = bar.child(dot(t.warn, 6.)).child(
+                div()
+                    .id("ssh-error")
+                    .alert(message.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(t.warn)
+                    .tooltip(tooltip(message.clone()))
+                    .child(message),
+            );
+        } else if let Some(hint) = &model.drag_hint {
             // The live meaning of the drag gesture, mirroring the plan card.
             bar = match hint.allowed {
                 Some(true) => bar
@@ -354,6 +373,48 @@ impl Shell {
         }
 
         bar = bar.child(div().flex_1());
+        if let Some(connection) = connection {
+            let reconnect = connection.error().is_some();
+            let action = if ui.remote_busy {
+                "Working…"
+            } else if reconnect {
+                "Reconnect"
+            } else {
+                "Disconnect"
+            };
+            let host = &connection.endpoint().host;
+            let platform = connection.platform();
+            let app = self.app.clone();
+            bar = bar.child(
+                h_flex()
+                    .id("ssh-status")
+                    .debug_selector(|| "ssh-status".into())
+                    .role(Role::Button)
+                    .aria_label(format!("{action} {host} over SSH"))
+                    .tabbable_in(t.accent)
+                    .gap(px(6.))
+                    .max_w(px(360.))
+                    .px(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.bg_hover))
+                    .child(dot(if reconnect { t.warn } else { t.accent }, 6.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("SSH · {host} · {platform}")),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(t.accent_strong)
+                            .child(action),
+                    )
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |m, cx| m.change_connection(reconnect, cx))
+                    }),
+            );
+        }
 
         // The activity chips: every auto-land job story stays visible from
         // every section (the live job first), and clicking one lands on
@@ -459,7 +520,10 @@ impl Shell {
         }
 
         // The backend names itself only when it is not the usual one.
-        if let Some(snapshot) = snapshot.as_ref().filter(|s| s.backend != "jj-lib") {
+        if let Some(snapshot) = snapshot
+            .as_ref()
+            .filter(|s| !matches!(s.backend.as_str(), "jj-lib" | "ssh"))
+        {
             bar = bar.child(
                 div()
                     .id("backend")

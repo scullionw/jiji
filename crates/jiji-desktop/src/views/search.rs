@@ -113,7 +113,7 @@ impl Search {
             cx.background_executor().timer(DEBOUNCE).await;
             let searched = app.read_with(cx, |model, cx| {
                 model.bg(cx, move |host| {
-                    host.backend()
+                    host.backend_for(&repo)
                         .search_history(Path::new(&repo), &query)
                         .map_err(crate::host::CommandError::from)
                 })

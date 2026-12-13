@@ -25,6 +25,8 @@ pub enum PaletteAction {
     Command(String),
     Shortcuts,
     ChooseRepo,
+    Remote,
+    Connection(bool),
     Overview,
     Tags,
     TryDemo,
@@ -437,7 +439,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             );
         }
         if avail.abandon {
-            if snapshot.backend == "jj-lib" {
+            if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
                 items.push(
                     item(
                         "change.hide",
@@ -513,7 +515,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     }
 
     if let Some(snapshot) = ctx.snapshot {
-        if snapshot.backend == "jj-lib" {
+        if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
             items.push(
                 item(
                     "repo.hidden",
@@ -853,6 +855,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     );
     items.push(
         item(
+            "repo.ssh",
+            "Repository",
+            "Open remote repository…",
+            IconName::Terminal,
+            PaletteAction::Remote,
+        )
+        .keywords("connect ssh server host browse")
+        .secondary(ctx.snapshot.is_none()),
+    );
+    items.push(
+        item(
             "repo.demo",
             "Repository",
             "Try the Metro demo",
@@ -1002,7 +1015,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                 );
             }
         }
-        if snapshot.backend == "jj-lib" {
+        if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
             if !snapshot.git_remotes.is_empty() {
                 for (id, label, update) in [
                     ("change.gerritUpload", "Upload to Gerrit…", false),
@@ -1214,6 +1227,34 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         }
     }
 
+    if ctx
+        .snapshot
+        .is_some_and(|s| jiji_core::remote::is_remote(&s.repo_path))
+    {
+        items.retain(|item| match &item.action {
+            PaletteAction::Command(_)
+            | PaletteAction::ConnectForge
+            | PaletteAction::FetchUpstream
+            | PaletteAction::CheckBranches
+            | PaletteAction::Pin(_)
+            | PaletteAction::Request
+            | PaletteAction::Section(Section::Publish | Section::Workspaces) => false,
+            PaletteAction::Intent(intent) => !intent.needs_local(),
+            _ => true,
+        });
+        for (key, label, reconnect) in [
+            ("ssh.reconnect", "Reconnect to SSH host", true),
+            ("ssh.disconnect", "Disconnect from SSH host", false),
+        ] {
+            items.push(item(
+                key,
+                "Repository",
+                label,
+                IconName::Terminal,
+                PaletteAction::Connection(reconnect),
+            ));
+        }
+    }
     items
 }
 
@@ -1326,7 +1367,11 @@ pub fn goto_matches(
 /// typed, the pickaxe can chase it through history.
 pub fn palette_results(ctx: &PaletteContext, query: &str) -> Vec<PaletteItem> {
     let input = query.trim_start();
-    if ctx.snapshot.is_some() && (input == "jj" || input.starts_with("jj ")) {
+    if ctx
+        .snapshot
+        .is_some_and(|s| !jiji_core::remote::is_remote(&s.repo_path))
+        && (input == "jj" || input.starts_with("jj "))
+    {
         let args = input[2..].trim().to_owned();
         let display = if args.is_empty() {
             "Run a jj command…".to_owned()

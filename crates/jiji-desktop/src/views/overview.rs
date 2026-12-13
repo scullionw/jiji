@@ -218,7 +218,7 @@ impl Overview {
                 let (project, others) = cx
                     .background_spawn(async move {
                         let root = Path::new(&path);
-                        let read = host.backend().graph_snapshot(
+                        let read = host.backend_for(root).graph_snapshot(
                             root,
                             Some(&SnapshotView::Workstreams),
                             extra,
@@ -345,8 +345,9 @@ impl Overview {
                 .background_spawn(async move {
                     let paths = || -> Result<Vec<String>, jiji_core::BackendError> {
                         let path = Path::new(&path);
-                        if let Some(session) =
-                            host.backend().diff_session(path, &op, None, &id, false)?
+                        if let Some(session) = host
+                            .backend_for(path)
+                            .paged_diff(path, &op, None, &id, false)?
                         {
                             let session = session.resolve_renames()?;
                             Ok((0..session.file_count())
@@ -354,7 +355,7 @@ impl Overview {
                                 .collect())
                         } else {
                             Ok(host
-                                .backend()
+                                .backend_for(path)
                                 .change_detail(path, &id)?
                                 .files
                                 .into_iter()

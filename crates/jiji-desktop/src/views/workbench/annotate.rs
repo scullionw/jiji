@@ -131,7 +131,7 @@ impl WorkbenchView {
             return;
         };
         let asked = self.app.read(cx).bg(cx, move |host| {
-            host.backend()
+            host.backend_for(&repo)
                 .file_annotate(std::path::Path::new(&repo), &change, &path)
                 .map_err(crate::host::CommandError::from)
         });

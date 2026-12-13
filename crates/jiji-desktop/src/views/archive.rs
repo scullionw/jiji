@@ -88,7 +88,7 @@ impl Panel {
                 let _lock = apply.then(|| host.workflow_lock(&repo)).transpose()?;
                 let path = Path::new(&repo);
                 let entries = match action {
-                    None => host.backend().hidden(path)?,
+                    None => host.backend_for(path).hidden(path)?,
                     Some(action) => {
                         if !apply {
                             op = host
@@ -99,7 +99,7 @@ impl Panel {
                                 .unwrap_or_default();
                         }
                         vec![host
-                            .backend()
+                            .backend_for(path)
                             .archive_at_operation(path, &action, &op, !apply)?]
                     }
                 };

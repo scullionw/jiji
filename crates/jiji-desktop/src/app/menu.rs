@@ -375,7 +375,10 @@ impl AppModel {
                 self.open_in_editor(&editor, path, line, cx)
             }
             MenuAction::RevealInFinder(path) => {
-                if crate::headless::allow_launch().is_ok() {
+                if !self.on_remote()
+                    && !jiji_core::remote::is_remote(&path)
+                    && crate::headless::allow_launch().is_ok()
+                {
                     cx.reveal_path(Path::new(&path));
                 }
             }

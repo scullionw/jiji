@@ -177,7 +177,7 @@ impl Gerrit {
         let task = m.bg(cx, {
             let flag = cancel.clone();
             move |host| {
-                host.backend().preview_gerrit(
+                host.backend_for(&root).preview_gerrit(
                     Path::new(&root),
                     &data,
                     &request,

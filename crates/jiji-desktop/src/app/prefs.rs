@@ -484,6 +484,9 @@ impl AppModel {
     /// Detected editors in the order menus offer them — the pinned
     /// favorite first when set, else the last-used one.
     pub fn editor_choices(&self) -> Vec<AppInfo> {
+        if self.on_remote() {
+            return Vec::new();
+        }
         let preferred = self.preferred_editor();
         let last: Option<String> = self.store.pref("editor.last");
         let find = |id: &Option<String>| {
@@ -521,6 +524,10 @@ impl AppModel {
         line: Option<u32>,
         cx: &mut Context<Self>,
     ) {
+        if self.on_remote() {
+            self.set_error("External tools require a local workspace.", cx);
+            return;
+        }
         self.store.set_pref("editor.last", &editor);
         if let Err(message) = integrations::open_in_editor(editor, &path, line) {
             self.set_error(message, cx);
@@ -530,6 +537,10 @@ impl AppModel {
     /// Open a directory in the pinned terminal while it is still
     /// installed, else the platform default.
     pub fn open_in_terminal(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.on_remote() {
+            self.set_error("External tools require a local workspace.", cx);
+            return;
+        }
         let preferred = self.preferred_terminal();
         let choice = self
             .terminals

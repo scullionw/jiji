@@ -119,7 +119,7 @@ impl Import {
         self.plan = None;
         self.busy(Some(cancel.clone()), cx);
         let task = app(cx).read(cx).bg(cx, move |host| {
-            host.backend().preview_request(
+            host.backend_for(&root).preview_request(
                 &root,
                 &url,
                 (!remote.is_empty()).then_some(remote.as_str()),

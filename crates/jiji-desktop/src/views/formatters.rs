@@ -40,7 +40,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         let task = m.bg(cx, {
             let path = path.clone();
             move |host| {
-                host.backend()
+                host.backend_for(&path)
                     .preview_formatters(Path::new(&path), &commits)
             }
         });

@@ -8,6 +8,7 @@ mod diffs;
 pub(crate) mod bisect;
 mod control;
 mod forge;
+mod remote;
 mod menu;
 mod mutations;
 mod navigation;
@@ -178,6 +179,30 @@ pub enum UiIntent {
     },
 }
 
+impl UiIntent {
+    pub(crate) fn needs_local(&self) -> bool {
+        matches!(
+            self,
+            Self::Publish { .. }
+                | Self::PublishSeries { .. }
+                | Self::Land { .. }
+                | Self::Ship { .. }
+                | Self::TakeOver { .. }
+                | Self::GiveBack { .. }
+                | Self::NewWorkspace { .. }
+                | Self::Show(
+                    Overlay::Gerrit { .. }
+                        | Overlay::Bisect
+                        | Overlay::Formatters
+                        | Overlay::Request
+                        | Overlay::Command
+                        | Overlay::Description
+                        | Overlay::Feedback(_)
+                )
+        )
+    }
+}
+
 /// The breadcrumb after a mutation: what happened and which operation
 /// recorded it, so the status bar can deep-link into the timeline.
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +214,7 @@ pub struct Breadcrumb {
 /// The repo-scoped state of one tab.
 #[derive(Clone, Debug)]
 pub struct TabUi {
+    pub remote_busy: bool,
     pub section: Section,
     /// Change id selected in the workbench graph.
     pub selected_node: Option<String>,
@@ -223,6 +249,7 @@ impl Default for TabUi {
     fn default() -> Self {
         Self {
             section: Section::Workbench,
+            remote_busy: false,
             selected_node: None,
             bisect: None,
             selected_range: None,
@@ -296,6 +323,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Remote,
     Bisect,
     Description,
     Formatters,
@@ -483,6 +511,9 @@ impl AppModel {
         // away; background tabs load lazily on first activation.
         let persisted = self.store.tabs();
         for repo in &persisted.repos {
+            if jiji_core::remote::is_remote(&repo.path) {
+                continue;
+            }
             self.create_tab(Some(repo.path.clone()), Some(repo.name.clone()));
         }
         if self.tabs.is_empty() {
@@ -585,7 +616,11 @@ impl AppModel {
         let repos: Vec<&Tab> = self
             .tabs
             .iter()
-            .filter(|tab| tab.path.as_deref().is_some_and(|path| !self.is_demo(path)))
+            .filter(|tab| {
+                tab.path
+                    .as_deref()
+                    .is_some_and(|path| !self.is_demo(path) && !jiji_core::remote::is_remote(path))
+            })
             .collect();
         let active = repos
             .iter()
@@ -612,9 +647,16 @@ impl AppModel {
     /// tab holds (a just-closed tab's late publish) are dropped.
     pub fn apply_snapshot(&mut self, snapshot: Arc<RepoSnapshot>, cx: &mut Context<Self>) {
         let active_id = self.active_id;
-        let Some(tab) = self.tab_for_path(&snapshot.repo_path) else {
+        let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path.as_ref() == Some(&snapshot.repo_path))
+        else {
             return;
         };
+        if jiji_core::remote::is_remote(&snapshot.repo_path) {
+            self.host.remote.published(&snapshot);
+        }
         // A republish of what the tab already holds changes nothing.
         if tab
             .snapshot
@@ -721,11 +763,11 @@ impl AppModel {
     /// connection and the upstream check.
     fn follow_repo(&mut self, cx: &mut Context<Self>) {
         let (remotes, path) = match self.snapshot() {
-            Some(snapshot) => (
+            Some(snapshot) if !jiji_core::remote::is_remote(&snapshot.repo_path) => (
                 Some(snapshot.git_remotes.clone()),
                 Some(snapshot.repo_path.clone()),
             ),
-            None => (None, None),
+            _ => (None, None),
         };
         let has_remotes = remotes.as_ref().is_some_and(|remotes| !remotes.is_empty());
         self.sync_forge_connection(remotes, cx);

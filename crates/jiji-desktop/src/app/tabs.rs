@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, PromptLevel};
+use jiji_core::remote::is_remote;
 use jiji_core::snapshot::{RepoSnapshot, SnapshotView};
 
 use super::{AppEvent, AppModel, ClosedTab, Section, MAX_CLOSED};
@@ -204,7 +205,9 @@ impl AppModel {
         let tab = self.tabs.remove(ix);
         if let Some(path) = tab.path {
             self.closed.retain(|closed| closed.path != path);
-            self.closed.push(ClosedTab { path: path.clone() });
+            if !is_remote(&path) {
+                self.closed.push(ClosedTab { path: path.clone() });
+            }
             if self.closed.len() > MAX_CLOSED {
                 self.closed.remove(0);
             }
@@ -280,7 +283,7 @@ impl AppModel {
         intent: Option<super::UiIntent>,
         cx: &mut Context<Self>,
     ) {
-        if !std::path::Path::new(path).join(".jj").is_dir() {
+        if !is_remote(path) && !std::path::Path::new(path).join(".jj").is_dir() {
             self.set_error(format!("No workspace found at {path}"), cx);
             return;
         }
@@ -335,7 +338,7 @@ impl AppModel {
 
     /// A removed workspace must never fall back to an enclosing repository.
     pub fn open_workspace(&mut self, path: &str, cx: &mut Context<Self>) {
-        if std::path::Path::new(path).join(".jj").is_dir() {
+        if !is_remote(path) && std::path::Path::new(path).join(".jj").is_dir() {
             self.open_repo_at(path.to_owned(), cx);
         } else {
             self.set_error(format!("No workspace found at {path}"), cx);
@@ -385,14 +388,21 @@ impl AppModel {
         } else {
             self.store.preferred_view(&path)
         };
-        self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
+        if !is_remote(&path) {
+            self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
+        }
         let opened = self.bg(cx, {
             let path = path.clone();
             move |host| host.open_repo_with(&path, view.as_ref())
         });
         cx.spawn(async move |this, cx| {
             let result = opened.await;
-            let _ = this.update(cx, |this, cx| this.finish_open(tab_id, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                if result.is_err() && is_remote(&path) {
+                    this.bg(cx, move |host| host.close_repo(&path)).detach();
+                }
+                this.finish_open(tab_id, result, cx)
+            });
         })
         .detach();
     }
@@ -421,7 +431,7 @@ impl AppModel {
             let Ok(preview) = cx
                 .background_spawn(async move {
                     let root = crate::host::resolve_open_path(&dir);
-                    host.backend()
+                    host.backend_for(&root)
                         .graph_snapshot(std::path::Path::new(&root), view.as_ref(), 0, false)
                         .map(Arc::new)
                 })
@@ -534,6 +544,14 @@ impl AppModel {
         }
         self.apply_snapshot(snapshot.clone(), cx);
         self.persist_tabs();
+        if is_remote(&repo_path) {
+            if let Some(c) = self.host.remote.get(&repo_path) {
+                self.store.remember_remote(c.endpoint().clone());
+            }
+            self.watch_remote(&repo_path, cx);
+            cx.notify();
+            return;
+        }
         if self.is_demo(&repo_path) {
             cx.notify();
             return;

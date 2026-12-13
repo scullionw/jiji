@@ -90,8 +90,11 @@ impl WorkbenchView {
         panel.check = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    host.backend()
-                        .preview_convergence(std::path::Path::new(&path), &id, &choices)
+                    host.backend_for(&path).preview_convergence(
+                        std::path::Path::new(&path),
+                        &id,
+                        &choices,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

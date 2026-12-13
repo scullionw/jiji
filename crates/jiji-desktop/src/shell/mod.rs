@@ -33,6 +33,8 @@ actions!(
         ShowShortcuts,
         ShowOverview,
         OpenRepo,
+        OpenRemote,
+        Reconnect,
         FindInDiff,
         SearchHistory,
         Refresh,
@@ -130,6 +132,12 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &CheckUpdates, cx| {
         app(cx).update(cx, |model, cx| model.check_for_update_now(cx));
     });
+    cx.on_action(|_: &OpenRemote, cx| {
+        app(cx).update(cx, |model, cx| model.show_remote(cx));
+    });
+    cx.on_action(|_: &Reconnect, cx| {
+        app(cx).update(cx, |model, cx| model.change_connection(true, cx));
+    });
     cx.on_action(|_: &OpenRepo, cx| {
         app(cx).update(cx, |model, cx| model.choose_repo(cx));
     });
@@ -163,6 +171,8 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
             items: vec![
                 MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open Repository…", OpenRepo),
+                MenuItem::action("Open Remote Repository…", OpenRemote),
+                MenuItem::action("Reconnect", Reconnect),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
                 MenuItem::action("Reopen Closed Tab", ReopenTab),
@@ -460,6 +470,7 @@ impl Shell {
                     Overlay::Tags => crate::views::tags::build(window, cx),
                     Overlay::Request => crate::views::request::build(window, cx),
                     Overlay::Overview => crate::views::overview::build(window, cx),
+                    Overlay::Remote => crate::views::remote::build(window, cx),
                     Overlay::Clone => crate::views::checkout::build(window, cx),
                     Overlay::Command => crate::views::command::build(window, cx),
                     Overlay::Shortcuts => crate::views::shortcuts::build(window, cx),
@@ -620,6 +631,9 @@ impl Shell {
             .border_r_1()
             .border_color(t.border2);
         for (ix, (section, glyph)) in items.into_iter().enumerate() {
+            if model.on_remote() && matches!(section, Section::Publish | Section::Workspaces) {
+                continue;
+            }
             let is_active = section == active;
             let group = format!("rail-{ix}");
             let shortcut = crate::shortcuts::native_label(&format!("⌘{}", ix + 1));

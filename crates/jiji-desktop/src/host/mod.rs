@@ -117,6 +117,7 @@ struct RepoSession {
 
 pub struct Host {
     backend: Box<dyn RepoBackend>,
+    pub remote: jiji_core::remote::Hub,
     /// Sessions keyed by the canonical repo path (`snapshot.repo_path`).
     sessions: Mutex<HashMap<String, RepoSession>>,
     events: UnboundedSender<HostEvent>,
@@ -162,6 +163,7 @@ impl Host {
         let (events, receiver) = unbounded();
         let host = Arc::new_cyclic(|this| Self {
             backend,
+            remote: Default::default(),
             sessions: Mutex::new(HashMap::new()),
             events,
             forge: ForgeState::new(forge),
@@ -174,6 +176,27 @@ impl Host {
 
     pub fn backend(&self) -> &dyn RepoBackend {
         self.backend.as_ref()
+    }
+
+    pub fn backend_for(&self, path: impl AsRef<Path>) -> &dyn RepoBackend {
+        if path
+            .as_ref()
+            .to_str()
+            .is_some_and(jiji_core::remote::is_remote)
+        {
+            &self.remote
+        } else {
+            self.backend.as_ref()
+        }
+    }
+
+    pub(crate) fn poll_remote(&self, path: &str) -> HostResult<()> {
+        self.require_open(path)?;
+        self.reload(path, Reload::Watcher, |view, extra| {
+            self.remote
+                .graph_snapshot(Path::new(path), Some(view), extra, true)
+        })
+        .map(|_| ())
     }
 
     pub(crate) fn autoland_path(&self) -> PathBuf {
@@ -249,7 +272,7 @@ impl Host {
     /// A mutation already synced the working copy and Git state.
     pub(crate) fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
         self.reload(path, Reload::Command, |view, extra| {
-            self.backend
+            self.backend_for(path)
                 .graph_snapshot(Path::new(path), Some(view), extra, false)
         })
     }
@@ -260,7 +283,7 @@ impl Host {
     fn start_watcher(&self, path: &str) -> Option<RepoWatcher> {
         // A native watcher can wake GPUI's single-threaded test scheduler
         // from a different thread. Tests drive auto_refresh directly.
-        if cfg!(test) {
+        if cfg!(test) || jiji_core::remote::is_remote(path) {
             return None;
         }
         let host = self.this.clone();
@@ -317,10 +340,13 @@ impl Host {
             return self.refresh_snapshot(&path);
         }
         let snapshot = Arc::new(
-            match self.backend.graph_snapshot(Path::new(&path), view, 0, true) {
+            match self
+                .backend_for(&path)
+                .graph_snapshot(Path::new(&path), view, 0, true)
+            {
                 // A saved query may reference a bookmark that has disappeared.
                 Err(BackendError::RevsetInvalid(_)) if view.is_some() => self
-                    .backend
+                    .backend_for(&path)
                     .graph_snapshot(Path::new(&path), None, 0, false)?,
                 result => result?,
             },
@@ -369,6 +395,7 @@ impl Host {
     /// the repo offers Resume.
     pub fn close_repo(&self, repo_path: &str) {
         self.autoland.detach_for(repo_path);
+        self.remote.remove(repo_path);
         // Drop the native watcher outside the sessions lock.
         let session = self.sessions().remove(repo_path);
         drop(session);
@@ -379,8 +406,12 @@ impl Host {
     pub fn refresh_snapshot(&self, repo_path: &str) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
         self.reload(repo_path, Reload::Command, |view, extra| {
-            self.backend
-                .graph_snapshot(Path::new(repo_path), Some(view), extra, true)
+            self.backend_for(repo_path).graph_snapshot(
+                Path::new(repo_path),
+                Some(view),
+                extra,
+                true,
+            )
         })
     }
 
@@ -406,14 +437,15 @@ impl Host {
     ) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
         self.reload(repo_path, Reload::View(ticket), |_, _| {
-            self.backend.refresh_with(Path::new(repo_path), &view)
+            self.backend_for(repo_path)
+                .refresh_with(Path::new(repo_path), &view)
         })
     }
 
     pub fn expand_history(&self, path: &str, ticket: Weak<()>) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(path)?;
         self.reload(path, Reload::Expand(ticket), |view, extra| {
-            self.backend
+            self.backend_for(path)
                 .graph_snapshot(Path::new(path), Some(view), extra, false)
         })
     }
@@ -442,7 +474,7 @@ impl Host {
         if snapshot.view.includes_all_workstreams() {
             Ok(snapshot)
         } else {
-            self.backend.open(Path::new(path)).map(Arc::new)
+            self.backend_for(path).open(Path::new(path)).map(Arc::new)
         }
     }
 
@@ -461,7 +493,7 @@ impl Host {
         path: &str,
         candidates: &[String],
     ) -> Option<(String, String)> {
-        self.backend
+        self.backend_for(path)
             .trunk_text_file(Path::new(path), candidates)
             .unwrap_or_else(|err| {
                 log::warn!("could not probe trunk for a PR template: {err}");
@@ -473,6 +505,12 @@ impl Host {
     /// including writes from another workspace of this repository.
     pub(crate) fn workflow_lock(&self, path: &str) -> HostResult<MutationLock> {
         let snapshot = self.require_open(path)?;
+        if jiji_core::remote::is_remote(path) {
+            return Err(CommandError::new(
+                "ssh",
+                "This action requires a local workspace.",
+            ));
+        }
         Ok(if snapshot.backend == "mock" {
             MutationLock::in_dir(&self.data_dir)?
         } else {
@@ -490,7 +528,7 @@ impl Host {
         path: &str,
         action: impl FnOnce(&dyn RepoBackend, &Path) -> Result<MutationOutcome, BackendError>,
     ) -> HostResult<MutationOutcome> {
-        let outcome = action(self.backend.as_ref(), Path::new(path))?;
+        let outcome = action(self.backend_for(path), Path::new(path))?;
         self.load_and_publish(path)?;
         Ok(outcome)
     }
@@ -623,6 +661,9 @@ fn mock_forge_pushed(_: &dyn RepoBackend) {}
 /// passes through untouched, so a stale recent entry reports itself missing
 /// instead of quietly opening whichever repo encloses where it used to be.
 pub(crate) fn resolve_open_path(path: &str) -> String {
+    if jiji_core::remote::is_remote(path) {
+        return path.to_owned();
+    }
     let Ok(requested) = Path::new(path).canonicalize() else {
         return path.to_owned();
     };

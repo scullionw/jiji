@@ -237,7 +237,15 @@ impl Bisect {
         let stage = self.stage.clone();
         let job = app(cx).read(cx).bg(cx, {
             let cancel = cancel.clone();
-            move |host| advance(host.backend(), Path::new(&path), stage, action, &cancel)
+            move |host| {
+                advance(
+                    host.backend_for(&path),
+                    Path::new(&path),
+                    stage,
+                    action,
+                    &cancel,
+                )
+            }
         });
         self.script.update(cx, |i, cx| i.set_disabled(true, cx));
         self.error = None;

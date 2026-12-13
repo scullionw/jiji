@@ -187,8 +187,9 @@ impl WorkbenchView {
             action,
         };
         let pinned = doc.clone();
-        let job =
-            cx.background_spawn(async move { store.edit(host.backend(), &key.id, &pinned, edit) });
+        let job = cx.background_spawn(async move {
+            store.edit(host.backend_for(&key.repo), &key.id, &pinned, edit)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {

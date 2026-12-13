@@ -539,7 +539,7 @@ impl AppModel {
             move |host| {
                 if check_only {
                     host.require_open(&path)?;
-                    host.backend()
+                    host.backend_for(&path)
                         .check_remotes(std::path::Path::new(&path), None)
                         .map(|checks| (None, Some(BranchReport::from_checks(checks))))
                         .map_err(crate::host::CommandError::from)

@@ -207,7 +207,7 @@ impl BookmarksView {
         .child(div().w(px(4.)))
         .child(page_filter(&self.filter, window, cx))
         .child(div().flex_1());
-        if snapshot.backend == "jj-lib" {
+        if matches!(snapshot.backend.as_str(), "jj-lib" | "ssh") {
             bar = bar.child(btn("manage-tags", "Tags…").small().on_click(cx.listener(
                 |this, _, _, cx| {
                     this.app
@@ -237,7 +237,7 @@ impl BookmarksView {
                     }),
             );
         }
-        if merged > 0 {
+        if merged > 0 && snapshot.backend != "ssh" {
             let snapshot = snapshot.clone();
             bar = bar.child(
                 btn("bookmarks-cleanup", format!("Clean up merged ({merged})"))
@@ -639,7 +639,7 @@ impl BookmarksView {
                         cx.notify();
                     },
                 )));
-                if tracked_remote.is_some() {
+                if has_remotes && tracked_remote.is_some() {
                     let open = key.clone();
                     actions = actions.child(
                         small("delete-remote", "Delete + remote")
@@ -667,6 +667,7 @@ impl BookmarksView {
                     },
                 )));
             }
+            if has_remotes {
             let open = key.clone();
             actions = actions.child(
                 small("delete-remote", "Delete on remote")
@@ -677,6 +678,7 @@ impl BookmarksView {
                         cx.notify();
                     })),
             );
+            }
         }
         let meta = h_flex()
             .id(SharedString::from(format!("meta-{key}")))

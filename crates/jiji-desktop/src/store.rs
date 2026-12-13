@@ -414,6 +414,24 @@ impl Store {
 
     // ── Recent repositories ──
 
+    pub fn remote_repos(&self) -> Vec<jiji_core::remote::Endpoint> {
+        self.recents.get("ssh").unwrap_or_default()
+    }
+
+    pub fn remember_remote(&mut self, endpoint: jiji_core::remote::Endpoint) {
+        let mut recents = self.remote_repos();
+        recents.retain(|item| item != &endpoint);
+        recents.insert(0, endpoint);
+        recents.truncate(MAX_RECENT);
+        self.recents.set("ssh", &recents);
+    }
+
+    pub fn forget_remote(&mut self, endpoint: &jiji_core::remote::Endpoint) {
+        let mut recents = self.remote_repos();
+        recents.retain(|item| item != endpoint);
+        self.recents.set("ssh", &recents);
+    }
+
     pub fn recent_repos(&self) -> Vec<RecentRepo> {
         self.recents.get("repos").unwrap_or_default()
     }

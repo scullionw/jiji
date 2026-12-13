@@ -819,7 +819,8 @@ impl WorkbenchView {
         let request = self.view_menu.index_request;
         let path = self.snapshot.repo_path.clone();
         let index = self.app.read(cx).bg(cx, move |host| {
-            host.backend().revset_index(std::path::Path::new(&path))
+            host.backend_for(&path)
+                .revset_index(std::path::Path::new(&path))
         });
         cx.spawn(async move |this, cx| {
             if let Ok(index) = index.await {

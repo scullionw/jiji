@@ -50,7 +50,9 @@ pub trait Forge: Send + Sync {
     }
 }
 
-pub use jiji_forge::client::{ForgeClient, Publishing};
+pub use jiji_forge::client::ForgeClient;
+#[cfg(any(test, feature = "headless"))]
+pub use jiji_forge::client::Publishing;
 
 /// GitHub, with the user's own token: the keychain's, the environment's,
 /// or the `gh` CLI's. Every read of the user's credentials comes through
@@ -734,7 +736,7 @@ pub(super) struct HostVcs<'a> {
 
 impl jiji_forge::WorkflowRepo for HostVcs<'_> {
     fn backend(&self) -> &dyn jiji_core::RepoBackend {
-        self.host.backend()
+        self.host.backend_for(self.repo_path)
     }
 
     fn path(&self) -> &std::path::Path {

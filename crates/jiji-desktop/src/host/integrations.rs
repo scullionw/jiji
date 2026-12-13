@@ -76,6 +76,9 @@ pub fn detect_editors() -> Vec<AppInfo> {
 /// Open `path` (a file or directory) in the given editor, jumping to
 /// `line` when the editor CLI supports it.
 pub fn open_in_editor(editor: &str, path: &str, line: Option<u32>) -> Result<(), String> {
+    if jiji_core::remote::is_remote(path) {
+        return Err("External tools require a local path.".to_owned());
+    }
     crate::headless::allow_launch()?;
     let (id, binary, label) = EDITORS
         .iter()
@@ -163,6 +166,9 @@ pub fn detect_terminals() -> Vec<AppInfo> {
 
 /// Open a directory in the given terminal app (None: the platform's own).
 pub fn open_in_terminal(path: &str, terminal: Option<&str>) -> Result<(), String> {
+    if jiji_core::remote::is_remote(path) {
+        return Err("External tools require a local path.".to_owned());
+    }
     crate::headless::allow_launch()?;
     #[cfg(target_os = "macos")]
     {

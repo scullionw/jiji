@@ -157,7 +157,7 @@ impl WorkbenchView {
             return;
         };
         let asked = self.app.read(cx).bg(cx, move |host| {
-            host.backend()
+            host.backend_for(&repo)
                 .change_evolog(Path::new(&repo), &change)
                 .map_err(CommandError::from)
         });
@@ -229,7 +229,7 @@ impl WorkbenchView {
         self.evolution.diffs.insert(key.clone(), Entry::Loading);
         let (from, to) = key.clone();
         let asked = self.app.read(cx).bg(cx, move |host| {
-            host.backend()
+            host.backend_for(&repo)
                 .interdiff(Path::new(&repo), &from, &to)
                 .map_err(CommandError::from)
                 .map(|diff| {

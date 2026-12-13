@@ -50,6 +50,8 @@ jobs:
           python3 scripts/test-gerrit.py --desktop target/release/jiji-desktop
       - name: Exercise blocking tools on disposable inputs
         run: python3 scripts/test-tools.py
+      - name: Exercise remote tabs and lost replies with an isolated local relay
+        run: python3 scripts/test-ssh.py
       - name: Check a live CLI and MCP session against the desktop
         run: python3 scripts/test-control.py
       - uses: actions/upload-artifact@v4

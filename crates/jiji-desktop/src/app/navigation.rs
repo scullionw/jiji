@@ -9,6 +9,10 @@ use crate::logic::inspect::{find_node, stack_position};
 
 impl AppModel {
     pub fn go_to_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.on_remote() && matches!(section, Section::Publish | Section::Workspaces) {
+            self.set_error("This section requires a local workspace.", cx);
+            return;
+        }
         if self.snapshot().is_none() || self.section() == section {
             return;
         }
@@ -68,7 +72,7 @@ impl AppModel {
     }
 
     pub fn show_request(&mut self, seed: String, cx: &mut Context<Self>) {
-        if self.snapshot().is_none() {
+        if self.on_remote() || self.snapshot().is_none() {
             return;
         }
         self.request_seed = seed;
@@ -265,6 +269,10 @@ impl AppModel {
     /// workbench for the change/diff panels, Publish for the land and ship
     /// plans — so the owning surface mounts (if it wasn't) and takes it.
     pub fn send_intent(&mut self, intent: UiIntent, cx: &mut Context<Self>) {
+        if self.on_remote() && intent.needs_local() {
+            self.set_error("This action requires a local workspace.", cx);
+            return;
+        }
         if self.snapshot().is_none() {
             return;
         }

@@ -61,7 +61,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             plan: None,
             busy: false,
             page: 0,
-            offline: m.host.forge.api.offline(),
+            offline: m.on_remote() || m.host.forge.api.offline(),
             error: None,
             scroll: ScrollHandle::new(),
             trap: Trap::new(cx),
@@ -88,7 +88,7 @@ impl Tags {
         let path = PathBuf::from(&self.root);
         let task = app(cx)
             .read(cx)
-            .bg(cx, move |host| host.backend().tags(&path));
+            .bg(cx, move |host| host.backend_for(&path).tags(&path));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {

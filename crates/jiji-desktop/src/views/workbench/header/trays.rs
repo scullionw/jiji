@@ -768,8 +768,13 @@ impl WorkbenchView {
             }
             let answer = cx
                 .background_spawn(async move {
-                    run(host.backend(), std::path::Path::new(&repo), &op, &request)
-                        .map_err(|err| err.to_string())
+                    run(
+                        host.backend_for(&repo),
+                        std::path::Path::new(&repo),
+                        &op,
+                        &request,
+                    )
+                    .map_err(|err| err.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

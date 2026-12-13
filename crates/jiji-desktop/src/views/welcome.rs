@@ -279,6 +279,7 @@ impl Render for WelcomeView {
         let open_app = self.app.clone();
         let demo_app = self.app.clone();
         let clone_app = self.app.clone();
+        let remote_app = self.app.clone();
         let actions = h_flex()
             .gap(px(10.))
             .justify_center()
@@ -314,6 +315,13 @@ impl Render for WelcomeView {
                     .disabled(opening)
                     .tooltip("Clone a Git repository and set up jj")
                     .on_click(move |_, _, cx| clone_app.update(cx, |m, cx| m.show_clone(cx))),
+            )
+            .child(
+                btn("open-remote", "SSH…")
+                    .large()
+                    .disabled(opening)
+                    .tooltip("Open a remote repository over SSH")
+                    .on_click(move |_, _, cx| remote_app.update(cx, |m, cx| m.show_remote(cx))),
             )
             .child(
                 btn("open-demo", if model.preparing_demo { "Preparing…" } else if model.demo.is_some() { "Resume Demo" } else { "Try Demo" })
