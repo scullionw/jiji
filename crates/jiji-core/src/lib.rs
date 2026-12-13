@@ -9,6 +9,7 @@
 //! available for UI development against stable data.
 
 pub mod backend;
+pub mod bisect;
 pub mod checkout;
 pub mod completion;
 pub mod convergence;

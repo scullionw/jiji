@@ -660,6 +660,18 @@ pub trait RepoBackend: Send + Sync {
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Search recorded history without moving or editing any workspace.
+    fn bisect(
+        &self,
+        _path: &Path,
+        _range: &crate::bisect::Range,
+        _resume: Option<&crate::bisect::Checkpoint>,
+    ) -> Result<crate::jj::BisectSearch, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Bisect requires a jj repository.".into(),
+        ))
+    }
+
     /// Preview executable commands and their scope. Does not run any tools.
     fn preview_formatters(
         &self,

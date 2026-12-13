@@ -73,6 +73,8 @@ use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset
 use crate::snapshot::*;
 
 mod conflicts;
+mod bisect;
+pub use bisect::Search as BisectSearch;
 mod converge;
 mod demo;
 pub use demo::DemoRepo;
@@ -2096,6 +2098,16 @@ impl RepoBackend for JjBackend {
             summary,
             target_change: Some(target_change),
         })
+    }
+
+    fn bisect(
+        &self,
+        path: &Path,
+        range: &crate::bisect::Range,
+        resume: Option<&crate::bisect::Checkpoint>,
+    ) -> Result<BisectSearch, BackendError> {
+        let (workspace, head) = self.load_repo_at_head(path)?;
+        bisect::start(workspace, head, range, resume)
     }
 
     fn preview_formatters(
