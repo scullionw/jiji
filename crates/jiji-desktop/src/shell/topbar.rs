@@ -900,6 +900,7 @@ impl Shell {
                         }
                         this.cli_error = None;
                         this.copied_config = None;
+                        this.copied_tool = None;
                         cx.notify();
                     })),
             );
@@ -1187,6 +1188,7 @@ impl Shell {
                             .unwrap_or_else(|| "jiji".into());
                         let config = jiji_cli::mcp_configuration(&exe, &path, allow_navigation);
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(config));
+                        this.copied_tool = None;
                         this.copied_config = Some((path.clone(), allow_navigation));
                         cx.notify();
                     })),
@@ -1194,8 +1196,8 @@ impl Shell {
             );
         }
         sections.push(("repository", machine));
+        let mut machine = section().child(setting_label(IconName::Command, "Command line", cx));
         if let Some(cli) = cli {
-            let mut machine = section().child(setting_label(IconName::Command, "Command line", cx));
             if cli.installed {
                 let notice = cli_notice(&cli);
                 let path = cli.path.unwrap_or_default();
@@ -1255,8 +1257,44 @@ impl Shell {
                         .child(error.clone()),
                 );
             }
-            sections.push(("command-line", machine));
         }
+        let mut configs = h_flex().px(px(8.)).gap(px(6.)).pb(px(4.));
+        for (target, name) in [
+            (jiji_cli::ToolConfig::Jj, "jj"),
+            (jiji_cli::ToolConfig::Git, "Git"),
+        ] {
+            let label = if self.copied_tool == Some(target) {
+                format!("{name} config copied")
+            } else {
+                format!("Copy {name} config")
+            };
+            configs = configs.child(
+                btn(
+                    SharedString::from(format!("copy-{}-config", target.name())),
+                    label,
+                )
+                .small()
+                .tooltip(format!(
+                    "Copy a tool definition for {name} using this executable"
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let program = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.into_os_string().into_string().ok())
+                        .unwrap_or_else(|| "jiji".into());
+                    let config = target
+                        .snippet(&program)
+                        .unwrap_or_else(|_| target.snippet("jiji").unwrap());
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(config));
+                    this.copied_config = None;
+                    this.copied_tool = Some(target);
+                    cx.notify();
+                })),
+            );
+        }
+        machine = machine.child(configs)
+            .child(note("Paste into your user configuration to use Jiji as a diff or merge tool. Your defaults stay the same.".into()));
+        sections.push(("command-line", machine));
         // Which builds this copy takes. Back on Stable, a copy on an alpha
         // keeps it until the next release: nothing goes back a version.
         let app = self.app.clone();

@@ -1,5 +1,6 @@
 //! First-class terminal host for Jiji's shared workflow engine.
 mod args;
+mod config;
 mod desktop;
 mod file;
 mod gerrit;
@@ -22,6 +23,7 @@ use jiji_forge::*;
 use serde_json::json;
 
 pub use args::Tool;
+pub use config::ToolConfig;
 pub use skill::mcp_configuration;
 use args::{AuthCommand, Cli, Command, PrCommand, PublishArgs, TakeOverArgs, WriteArgs};
 use output::Output;
@@ -107,6 +109,16 @@ pub fn run_with_tool(
     tool: impl FnOnce(Tool, &[OsString]) -> i32,
 ) -> i32 {
     let mut args: Vec<_> = args.into_iter().collect();
+    // Accept the conventional two-path diff invocation. Never infer
+    // permission to edit from a pair of paths, even if both are folders.
+    if args.len() == 3
+        && !args[1].to_string_lossy().starts_with('-')
+        && Cli::command().find_subcommand(&args[1]).is_none()
+        && Path::new(&args[1]).symlink_metadata().is_ok()
+        && Path::new(&args[2]).symlink_metadata().is_ok()
+    {
+        args.splice(1..1, ["tool".into(), "diff".into(), "--".into()]);
+    }
     // Preserve the installed launcher's `jiji .` / `jiji /path` interface.
     if args.len() == 2
         && !args[1].to_string_lossy().starts_with('-')
@@ -158,6 +170,11 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     let command = cli.command.unwrap_or(Command::Open { path: None });
     if let Command::Remote(action) = command {
         return remote::execute(action, out);
+    }
+    if let Command::Config { target, program } = command {
+        let config = target.snippet(&program).map_err(Error::usage)?;
+        out.emit(&json!({"target": target.name(), "config": config}), config)?;
+        return Ok(0);
     }
     if let Command::Skill { install_to } = command {
         return skill::run(install_to.as_deref(), out);
@@ -465,6 +482,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         }
         Command::Pr { command } => pr(&vcs, command, out),
         Command::Skill { .. }
+        | Command::Config { .. }
         | Command::Clone { .. }
         | Command::Open { .. }
         | Command::Auth { .. }

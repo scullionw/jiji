@@ -68,6 +68,15 @@ pub enum Command {
     /// Navigate this workspace in the running Jiji desktop
     #[command(subcommand)]
     Desktop(crate::desktop::Navigation),
+    /// Print tool definitions for jj or Git without changing your settings
+    Config {
+        /// Configuration file format
+        #[arg(value_enum, default_value = "jj")]
+        target: crate::ToolConfig,
+        /// Executable to use, for example an absolute path to jiji-desktop
+        #[arg(long, default_value = "jiji")]
+        program: String,
+    },
     /// Open a blocking comparison or editor from jj or Git
     #[command(subcommand)]
     Tool(Tool),

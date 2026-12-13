@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -29,12 +28,27 @@ def check(root, exe):
         assert process.returncode == expected, (args, process.returncode, process.stderr[-2000:])
         return process.stdout
 
+    # Both the Git shell command and the TOML launcher must use this exact
+    # executable, even with shell and config metacharacters in the path.
+    launcher = root / "Jiji's test #1 $temporary"
+    launcher.symlink_to(exe)
+    git_defs = run(exe, "config", "git", "--program", launcher)
+    (root / "tools.gitconfig").write_bytes(git_defs)
+    env["GIT_CONFIG_GLOBAL"] = str(root / "tools.gitconfig")
+    jj_defs = run(exe, "config", "--program", launcher)
+    assert json.loads(run(exe, "config", "jj", "--program", launcher, "--json"))["config"] == jj_defs.decode()
+
     left, right = root / "left", root / "right"
     left.mkdir()
     right.mkdir()
     for name in ("a", "space b"):
         (left / name).write_bytes(b"old\n")
         (right / name).write_bytes(b"new\n")
+    evidence = root / "readonly.json"
+    script = f"wait=250;a11y={evidence};key=cmd-w"
+    run(exe, left, right)
+    assert "Compare files" in evidence.read_text()
+    script = "wait=270;key=escape"
     split = [exe, "tool", "split", left, right]
     run(*split, expected=1)
     assert (right / "a").read_bytes() == (right / "space b").read_bytes() == b"new\n"
@@ -79,9 +93,23 @@ def check(root, exe):
     (git / "test").write_text("changed\n")
     evidence = root / "git.json"
     script = f"wait=250;a11y={evidence};key=cmd-w"
-    run("git", "-c", f'difftool.jiji.cmd={shlex.quote(str(exe))} tool diff "$LOCAL" "$REMOTE"',
-        "difftool", "--tool=jiji", "--dir-diff", "--no-symlinks", cwd=git)
+    run("git", "difftool", "--tool=jiji", "--dir-diff", "--no-symlinks", cwd=git)
     assert "Compare files" in evidence.read_text() and (git / "test").read_bytes() == b"changed\n"
+    added = git / "-more files"
+    added.write_text("extra\n")
+    run("git", "add", "--", added.name, cwd=git)
+    for op in ("--cached", "HEAD"):
+        evidence = root / f"single-{op}.json"
+        script = f"wait=250;a11y={evidence};key=cmd-w"
+        run("git", "difftool", "--trust-exit-code", "--no-prompt", "--tool=jiji", op, "--", added.name, cwd=git)
+        assert added.name in evidence.read_text()
+    run("git", "restore", "--staged", "--", added.name, cwd=git)
+    evidence = root / "deleted.json"
+    script = f"wait=250;a11y={evidence};key=cmd-w"
+    run("git", "rm", "--cached", "-q", "test", cwd=git)
+    run("git", "difftool", "--trust-exit-code", "--no-prompt", "--tool=jiji", "--cached", cwd=git)
+    assert "Compare files" in evidence.read_text()
+    run("git", "restore", "--staged", "test", cwd=git)
     run("git", "switch", "-c", "left", cwd=git)
     run("git", "commit", "-qam", "left", cwd=git)
     run("git", "switch", "-c", "right", "HEAD~", cwd=git)
@@ -89,29 +117,19 @@ def check(root, exe):
     run("git", "commit", "-qam", "right", cwd=git)
     run("git", "merge", "left", cwd=git, expected=1)
     script = "wait=250;key=2;key=cmd-enter"
-    cmd = f'{shlex.quote(str(exe))} tool merge "$BASE" "$LOCAL" "$REMOTE" "$MERGED"'
-    run("git", "-c", f"mergetool.jiji.cmd={cmd}", "-c", "mergetool.jiji.trustExitCode=true",
-        "mergetool", "--tool=jiji", "--no-prompt", "test", cwd=git)
+    run("git", "mergetool", "--tool=jiji", "--no-prompt", "test", cwd=git)
     assert (git / "test").read_bytes() == b"changed\n"
     assert not run("git", "ls-files", "-u", cwd=git)
-    print("Verified Git directory diff and mergetool", flush=True)
+    print("Verified generated Git config, file and directory diffs, and mergetool", flush=True)
 
     if not shutil.which("jj"):
         print("jj not on PATH, skipped the jj command checks")
         return
     repo = root / "jj"
     repo.mkdir()
-    (root / "config.toml").write_text(f'''[user]
-name = "Jiji test"
-email = "test@example.invalid"
-[ui]
-editor = "true"
-[merge-tools.jiji]
-program = {json.dumps(str(exe))}
-diff-args = ["tool", "diff", "$left", "$right"]
-edit-args = ["tool", "split", "$left", "$right"]
-merge-args = ["tool", "merge", "$base", "$left", "$right", "$output", "--path=$path"]
-''')
+    (root / "config.toml").write_bytes(
+        b'[user]\nname = "Jiji test"\nemail = "test@example.invalid"\n[ui]\neditor = "true"\n' + jj_defs
+    )
 
     def jj(*args):
         return run("jj", *args, cwd=repo)

@@ -100,3 +100,33 @@ fn jobs_share_desktop_progress_and_keep_legacy_watches_and_overrides_separate() 
     assert!(jobs(&["--state-file", "missing"]).is_empty());
     assert!(!repo.join("missing.lock").exists());
 }
+
+#[test]
+fn config_is_paste_ready_without_a_repo_and_never_edits_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jiji"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let jj = run(&["config"]);
+    assert!(jj.status.success());
+    let text = String::from_utf8(jj.stdout).unwrap();
+    assert!(text.starts_with("[merge-tools.jiji]\nprogram = \"jiji\"\n"));
+    assert!(text.contains("edit-args") && text.contains("merge-args"));
+    let git = run(&["config", "git", "--json"]);
+    assert!(git.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&git.stdout).unwrap();
+    assert_eq!(value["target"], "git");
+    let config = value["config"].as_str().unwrap();
+    assert!(config.contains("[difftool \"jiji\"]") && config.contains("[mergetool \"jiji\"]"));
+    assert!(!config.contains("[diff]") && !config.contains("[merge]"));
+    for program in [" ", "tool\n[ui]", "\u{1b}"] {
+        let error = run(&["config", "git", "--program", program]);
+        assert_eq!(error.status.code(), Some(2));
+        assert!(error.stdout.is_empty());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

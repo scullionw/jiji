@@ -9,6 +9,10 @@ The standalone `jiji` executable and the desktop app share `jiji-core` and
 classification, `trunk()` configuration, publishing, and landing use the same
 Rust implementation. Stack commands run without a desktop window.
 
+Run `jiji config` or `jiji config git` to print the [blocking diff,
+split and merge tool definitions](terminal-tools.md). Append
+`--program PATH` to specify the launcher. This command needs no checkout.
+
 ## Remote workspaces
 
 [Set up an SSH host](ssh.md) with `jiji remote browse`, `jiji remote install`

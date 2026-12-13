@@ -6,17 +6,33 @@ Make sure `jiji --help` lists `tool`. The app bundle includes everything
 needed. With a standalone CLI, place `jiji-desktop` next to it, install
 Jiji in /Applications or set `JIJI_DESKTOP` to the executable.
 
+## Copy the tool definition
+
+Run `jiji config` for jj or `jiji config git` for Git. Paste the output
+into your user configuration. Each defines a tool named `jiji`. Neither
+changes your existing defaults. Replace an existing definition of the
+same name. The command works outside a repository and only prints text.
+
+The generated command calls `jiji` on PATH. To use a particular build,
+pass `--program "/path/to/jiji-desktop"`. In the desktop, **Settings →
+Command line → Copy jj config** or **Copy Git config** uses the path
+of that copy of the app. Copy again if you move it.
+
+For a read-only comparison you can also use `jiji LEFT RIGHT` with
+two existing file or directory paths. Use `jiji tool diff -- LEFT RIGHT`
+for names that could be parsed as commands or options. Editing requires
+an explicit tool command.
+
 ## Jujutsu
 
-Add this table to your jj configuration. Setting the default editor is
-optional.
+`jiji config` prints this table.
 
 ```toml
 [merge-tools.jiji]
 program = "jiji"
-diff-args = ["tool", "diff", "$left", "$right"]
-edit-args = ["tool", "split", "$left", "$right"]
-merge-args = ["tool", "merge", "$base", "$left", "$right", "$output", "--path=$path"]
+diff-args = ["tool", "diff", "--", "$left", "$right"]
+edit-args = ["tool", "split", "--", "$left", "$right"]
+merge-args = ["tool", "merge", "--path=$path", "--", "$base", "$left", "$right", "$output"]
 ```
 
 ```sh
@@ -41,13 +57,22 @@ or unchanged output as a cancellation.
 
 ## Git
 
+After adding the output of `jiji config git`, open the whole comparison,
+one file at a time or a conflict.
+
+```sh
+git difftool --tool=jiji --dir-diff --no-symlinks
+git difftool --tool=jiji --no-prompt -- path/to/file
+git mergetool --tool=jiji
+```
+
 For a one-off command, no Git config changes are needed.
 
 ```sh
-git -c 'difftool.jiji.cmd=jiji tool diff "$LOCAL" "$REMOTE"' \
+git -c 'difftool.jiji.cmd=jiji tool diff -- "$LOCAL" "$REMOTE"' \
   difftool --tool=jiji --dir-diff --no-symlinks
 
-git -c 'mergetool.jiji.cmd=jiji tool merge "$BASE" "$LOCAL" "$REMOTE" "$MERGED"' \
+git -c 'mergetool.jiji.cmd=jiji tool merge -- "$BASE" "$LOCAL" "$REMOTE" "$MERGED"' \
   -c mergetool.jiji.trustExitCode=true mergetool --tool=jiji
 ```
 
