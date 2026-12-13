@@ -299,6 +299,7 @@ pub enum Overlay {
     Bisect,
     Description,
     Formatters,
+    Gerrit { update: bool },
     Tags,
     Overview,
     Request,

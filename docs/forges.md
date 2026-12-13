@@ -100,6 +100,11 @@ See the [GitLab merge request API](https://docs.gitlab.com/api/merge_requests/),
 
 ## Gerrit
 
+Right-click a mutable change and choose **Upload to Gerrit** or **Update
+from Gerrit**. The command palette also offers both actions for other
+Git remotes. Review the target and patch sets, then click **Upload stack**
+or **Apply patch set**. A changed parent offers **Review update**.
+
 Configure the target in jj, or pass `--remote` and `--branch`. Jiji
 recognizes a `gerrit` remote, a `*.googlesource.com` project, SSH port
 29418 and jj’s `gerrit` settings. The Git fetch and push destinations

@@ -21,7 +21,7 @@ echo '  https://review.invalid/c/project/+/301 Parser [NEW]' >&2
 """
 
 
-def exercise(root, binary):
+def exercise(root, binary, desktop):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("JJ_", "GIT_", "JIJI_"))}
     env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"),
                JJ_CONFIG=str(root / "config.toml"), JIJI_DATA_DIR=str(root / "data"),
@@ -84,6 +84,16 @@ def exercise(root, binary):
     advanced = git("show-ref")
     assert cli("upload", expected=3)["plan"]["blockers"]
     assert git("show-ref") == advanced
+    if desktop:
+        evidence = root / "gerrit-preview.json"
+        script = ("wait=1050;key=cmd-k;type=upload to gerrit;wait=200;key=enter;"
+                  f"wait=1600;a11y={evidence};key=cmd-enter;wait=240")
+        subprocess.run([desktop], env=dict(env, JIJI_HEADLESS="1", JIJI_OPEN=str(repo),
+                                           JIJI_SCRIPT=script), timeout=30, check=True)
+        view = evidence.read_text()
+        assert "Review update" in view and "301 · Patch set 1 → 2" in view
+        assert "Upload stack" not in view and git("show-ref") == advanced
+        print("Desktop blocked an upload when the parent advanced")
     target = ("update", "-r", "@-")
     assert cli(*target, "--patch-set", "1", expected=3)["outcome"] is None
     preview = cli(*target, "--dry-run")["plan"]
@@ -111,8 +121,9 @@ def exercise(root, binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/debug/jiji"))
+    parser.add_argument("--desktop", type=Path, help="Also check a headless desktop build")
     args = parser.parse_args()
     if not shutil.which("jj") or not shutil.which("git"):
         parser.error("Requires jj with Gerrit support and Git")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(directory).resolve(), args.binary.resolve())
+        exercise(Path(directory).resolve(), args.binary.resolve(), args.desktop and args.desktop.resolve())

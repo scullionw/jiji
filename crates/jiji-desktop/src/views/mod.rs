@@ -9,6 +9,7 @@ mod dialog;
 pub mod bisect;
 pub mod description;
 pub mod formatters;
+pub mod gerrit;
 pub mod feedback;
 pub mod menu;
 pub mod operations;

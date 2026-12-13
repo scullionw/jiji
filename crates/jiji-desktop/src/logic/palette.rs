@@ -1003,6 +1003,29 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             }
         }
         if snapshot.backend == "jj-lib" {
+            if !snapshot.git_remotes.is_empty() {
+                for (id, label, update) in [
+                    ("change.gerritUpload", "Upload to Gerrit…", false),
+                    ("change.gerritUpdate", "Update from Gerrit…", true),
+                ] {
+                    items.push(
+                        item(
+                            id,
+                            "Change",
+                            label,
+                            if update {
+                                IconName::ArrowDown
+                            } else {
+                                IconName::ArrowUp
+                            },
+                            PaletteAction::Intent(UiIntent::Show(crate::app::Overlay::Gerrit {
+                                update,
+                            })),
+                        )
+                        .keywords("patch set review jj gerrit change id remote"),
+                    );
+                }
+            }
             items.push(
                 item(
                     "change.bisect",

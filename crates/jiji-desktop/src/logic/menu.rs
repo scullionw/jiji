@@ -689,6 +689,23 @@ fn change_menu(
     )];
 
     let mut publish = Vec::new();
+    if snapshot.gerrit.is_some() && !node.is_settled() {
+        for (id, label, update) in [
+            ("change.gerritUpload", "Upload to Gerrit…", false),
+            ("change.gerritUpdate", "Update from Gerrit…", true),
+        ] {
+            publish.push(MenuItem::new(
+                id,
+                label,
+                if update {
+                    IconName::ArrowDown
+                } else {
+                    IconName::ArrowUp
+                },
+                intent(UiIntent::Show(crate::app::Overlay::Gerrit { update })),
+            ));
+        }
+    }
     if !node.is_settled() && node.parent_count <= 1 && forge(snapshot).is_some() {
         publish.push(MenuItem::new(
             "change.publishSeries",
