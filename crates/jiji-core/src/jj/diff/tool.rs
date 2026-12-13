@@ -182,27 +182,44 @@ impl DirectoryDiff {
     }
 
     pub fn open(left: &Path, right: &Path, editable: bool) -> io::Result<Self> {
-        let dirs = left.symlink_metadata()?.is_dir() && right.symlink_metadata()?.is_dir();
+        // In single-file difftool mode Git names an absent side with
+        // the null device. Do not open it or report an empty modification.
+        let absent = |path: &Path| {
+            path == Path::new("/dev/null")
+                || (cfg!(windows) && path.as_os_str().eq_ignore_ascii_case("NUL"))
+        };
+        let directory =
+            |p: &Path| -> io::Result<bool> { Ok(!absent(p) && p.symlink_metadata()?.is_dir()) };
+        let dirs = directory(left)? && directory(right)?;
         if editable && !dirs {
             return Err(invalid("Split needs two temporary directories"));
         }
-        let roots = [left.canonicalize()?, right.canonicalize()?];
+        let mut roots = [left.to_owned(), right.to_owned()];
         let (before, after) = if dirs {
+            roots = [left.canonicalize()?, right.canonicalize()?];
             if roots[0].starts_with(&roots[1]) || roots[1].starts_with(&roots[0]) {
                 return Err(invalid("Expected disjoint temporary directories"));
             }
             read_trees(&roots[0], &roots[1])?
         } else {
-            let name = right
+            if absent(left) && absent(right) {
+                return Err(invalid("A comparison needs at least one file"));
+            }
+            let name = if absent(right) { left } else { right }
                 .file_name()
                 .and_then(|s| s.to_str())
-                .ok_or_else(|| invalid("Invalid file name"))?
-                .to_owned();
+                .ok_or_else(|| invalid("Invalid file name"))?;
             let mut remaining = MAX_BYTES;
-            (
-                Tree::from([(name.clone(), Entry::read(left, &mut remaining)?)]),
-                Tree::from([(name, Entry::read(right, &mut remaining)?)]),
-            )
+            let mut read = |path: &Path| -> io::Result<Tree> {
+                if absent(path) {
+                    return Ok(Tree::new());
+                }
+                Ok(Tree::from([(
+                    name.to_owned(),
+                    Entry::read(path, &mut remaining)?,
+                )]))
+            };
+            (read(left)?, read(right)?)
         };
         let mut budget = DiffBudget::new(false);
         budget.lines = 100_000;
@@ -593,6 +610,25 @@ impl ThreeWay {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_git_null_device_means_an_absent_file_only_in_read_mode() {
+        let root = tempdir().unwrap();
+        let file = root.path().join("empty.txt");
+        fs::write(&file, b"").unwrap();
+        let absent = Path::new("/dev/null");
+        for (before, after, expected) in [
+            (absent, file.as_path(), FileStatus::Added),
+            (file.as_path(), absent, FileStatus::Removed),
+        ] {
+            let pair = DirectoryDiff::open(before, after, false).unwrap();
+            assert_eq!(pair.diff().files[0].path, "empty.txt");
+            assert_eq!(pair.diff().files[0].status, expected);
+            assert!(DirectoryDiff::open(before, after, true).is_err());
+        }
+        assert!(DirectoryDiff::open(absent, absent, false).is_err());
+        assert_eq!(fs::read(file).unwrap(), b"");
+    }
 
     #[test]
     fn split_verifies_both_trees_and_splices_exact_bytes() {
