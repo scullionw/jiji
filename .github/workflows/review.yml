@@ -25,6 +25,20 @@ jobs:
           persist-credentials: false
       - name: Run workspace tests
         run: cargo test --workspace --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check the browser worker, component types, and offline CLI round trip
+        run: |
+          cargo build --locked -p jiji-cli
+          node --test web/worker.test.cjs
+          npm install --prefix "$RUNNER_TEMP/reader" --no-save --ignore-scripts --no-audit --no-fund \
+            playwright@1.66.0 typescript@5.9.3
+          export NODE_PATH="$RUNNER_TEMP/reader/node_modules"
+          "$NODE_PATH/.bin/tsc" --noEmit --lib dom,es2023 --strict web/index.d.ts
+          "$NODE_PATH/.bin/playwright" install chromium webkit
+          node --test web/browser.test.cjs
+          JIJI_BROWSER=webkit node --test web/browser.test.cjs
       - name: Measure review and check exact counts on disposable repositories
         run: |
           python3 scripts/bench-review.py --runs 12 --desktop 2 \

@@ -8,6 +8,7 @@ mod review;
 mod skill;
 mod vcs;
 mod watch;
+mod web;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
@@ -290,6 +291,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         }
         Command::Mcp(args) => mcp::serve(&vcs, args),
         Command::Review(args) => review::execute(&vcs, args, out),
+        Command::Web(args) => web::execute(&vcs, args, out),
         Command::Hide {
             revision,
             stack,

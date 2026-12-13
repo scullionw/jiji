@@ -1253,3 +1253,18 @@ commit. Fetch to inspect the difference.
 In the desktop palette choose **Check remote branches without fetching**.
 Hover over the result in the title bar for details. Clicking that button
 performs a fetch. Automatic checks are optional in Settings.
+
+## Browser review
+
+```sh
+jiji web export -r @ ../review.html
+jiji web apply ../jiji-feedback.json --dry-run
+jiji web apply ../jiji-feedback.json
+```
+
+Use a fresh path outside the checkout. The HTML works offline. A `.json`
+destination exports data for a trusted browser viewer. Existing notes
+and marks are excluded unless you add `--include-review`. A returned
+review is applied as `agent:browser` by default, subject to a revision
+and review version check. See [browser review](../web/README.md) for
+attribution, limits, and the standalone web client.

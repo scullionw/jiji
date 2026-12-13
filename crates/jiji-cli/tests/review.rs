@@ -400,3 +400,109 @@ fn the_bundled_skill_installs_in_a_new_directory_and_preserves_edits() {
     assert!(!install().status.success());
     assert_eq!(std::fs::read_to_string(file).unwrap(), "personalized");
 }
+
+#[test]
+fn a_portable_review_is_private_and_feedback_is_atomic_and_guarded() {
+    let dir = fixture();
+    let root = dir.path();
+    let repo = root.join("with spaces");
+    let web = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jiji"))
+            .current_dir(root)
+            .args(["--json", "-R", "with spaces", "web"])
+            .args(args)
+            .env("JJ_CONFIG", root.join("config.toml"))
+            .env("JIJI_DATA_DIR", root.join("data"))
+            .env("JIJI_OFFLINE", "1")
+            .output()
+            .unwrap()
+    };
+    let status = || serde_json::from_slice::<Value>(&run(root, &[]).stdout).unwrap();
+    let text = "</script><script>fail()</script>\n";
+    std::fs::write(repo.join("one file"), text).unwrap();
+    assert!(run(root, &["note", "two", "-m", "Private recheck"])
+        .status
+        .success());
+    let export = web(&["export", "preview.html"]);
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    assert!(!web(&["export", "preview.html"]).status.success());
+    let html = std::fs::read_to_string(root.join("preview.html")).unwrap();
+    assert!(html.contains("connect-src 'none'"));
+    assert!(!html.contains("Private recheck"));
+    assert!(!html.contains(text.trim()));
+    assert!(!html.contains(root.to_str().unwrap()));
+    assert!(!html.contains("<script src="));
+    let (_, data) = html
+        .split_once(r#"<script id="jiji-snapshot" type="application/json">"#)
+        .unwrap();
+    let doc: Value = serde_json::from_str(data.split_once("</script>").unwrap().0).unwrap();
+    assert_eq!(
+        doc["files"][0]["diff"]["content"]["hunks"][0]["lines"][0]["segments"][0]["text"],
+        text.trim()
+    );
+    assert!(web(&["export", "copy.json", "--include-review"])
+        .status
+        .success());
+    let copy: Value =
+        serde_json::from_slice(&std::fs::read(root.join("copy.json")).unwrap()).unwrap();
+    assert_eq!(copy["review"]["notes"][0]["body"], "Private recheck");
+    let mut feedback = serde_json::json!({
+        "format":"jiji.feedback/1","commit_id":doc["commit_id"],"change_id":doc["change_id"],
+        "version":doc["version"],"actions":[
+            {"action":"mark","path":"two","reviewed":true},
+            {"action":"note","path":"one file","anchor":{"hunk":1,"line":["new",77]},"body":"Check escaping"}
+        ]
+    });
+    let write = |f: &Value| {
+        std::fs::write(root.join("reply.json"), serde_json::to_vec(f).unwrap()).unwrap()
+    };
+    write(&feedback);
+    let apply = || web(&["apply", "reply.json"]);
+    assert!(!apply().status.success());
+    assert_eq!(status()["version"], 1);
+    feedback["actions"][1]["anchor"]["line"][1] = 1.into();
+    write(&feedback);
+    assert!(web(&["apply", "reply.json", "--dry-run"]).status.success());
+    assert_eq!(status()["version"], 1);
+    let applied = apply();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let after = status();
+    assert_eq!(after["version"], 3);
+    assert_eq!(after["notes"][1]["author"], "agent:browser");
+    assert_eq!(after["files"][1]["owners"][0], "agent:browser");
+    assert!(!apply().status.success());
+    feedback["version"] = 3.into();
+    feedback["actions"] = serde_json::json!([
+        {"action":"mark","path":"two","hunk":1,"reviewed":false},
+        {"action":"mark","path":"one file","hunk":1,"reviewed":true},
+        {"action":"mark","path":"two","reviewed":true},
+        {"action":"mark","path":"one file","reviewed":false},
+        {"action":"mark","path":"two","hunk":1,"reviewed":false}
+    ]);
+    write(&feedback);
+    assert!(apply().status.success());
+    let after = status();
+    assert_eq!(after["version"], 8);
+    assert!(after["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|file| file["owners"] == serde_json::json!([])));
+    feedback["version"] = 8.into();
+    feedback["actions"] = serde_json::json!([{"action":"resolve","id":1,"resolved":true}]);
+    write(&feedback);
+    assert!(!web(&["apply", "reply.json", "--human"]).status.success());
+    feedback["actions"] = serde_json::json!([{"action":"mark","path":"two","reviewed":true}]);
+    write(&feedback);
+    std::fs::write(repo.join("two"), "overwritten\n").unwrap();
+    assert!(!apply().status.success());
+    assert_eq!(status()["version"], 8);
+}

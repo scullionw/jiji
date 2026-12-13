@@ -1,12 +1,12 @@
 //! Local review of a change, independent of any forge. Keep fingerprints,
 //! never a copy of the patch. A rewritten hunk keeps a decision only if its
 //! exact patch and bounded context are unique at both ends of the rewrite.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::snapshot::{SplitHunk, SplitSelection};
 use crate::{BackendError, RepoBackend};
@@ -363,15 +363,25 @@ impl Ledger {
         }
     }
 
-    fn apply(&mut self, doc: &Document, edit: Edit) -> Result<(), BackendError> {
-        if edit.version != self.version || edit.commit_id != doc.commit_id {
-            return Err(BackendError::StalePreview);
+    fn apply(
+        &mut self,
+        doc: &Document,
+        edits: impl IntoIterator<Item = Edit>,
+    ) -> Result<(), BackendError> {
+        // A browser can return thousands of hunk decisions on one file. Match
+        // the old fingerprints at most once per owner and path. A whole-file
+        // edit supersedes earlier hunk decisions, in the supplied order.
+        #[derive(Default)]
+        struct Pending {
+            whole: Option<bool>,
+            hunks: BTreeMap<usize, bool>,
         }
-        let who = edit.actor.name()?;
+        let mut pending: BTreeMap<(&str, String), Pending> = BTreeMap::new();
+        let by_path: BTreeMap<_, _> = doc.files.iter().map(|f| (f.path.as_str(), f)).collect();
         let file_for = |path: &str| {
-            doc.files
-                .iter()
-                .find(|f| f.path == path)
+            by_path
+                .get(path)
+                .copied()
                 .ok_or_else(|| invalid(format!("{path} is not in this change.")))
         };
         let index = |n: usize, len: usize| {
@@ -379,101 +389,116 @@ impl Ledger {
                 .filter(|i| *i < len)
                 .ok_or_else(|| invalid("Choose an available hunk, numbered from 1."))
         };
-        let version = self
-            .version
-            .checked_add(1)
-            .ok_or_else(|| invalid("Review version overflow."))?;
-        match edit.action {
-            Action::Mark {
-                path,
-                hunk,
-                reviewed,
-            } => {
-                let file = file_for(&path)?;
-                let marks = self.marks.entry(path.clone()).or_default();
-                let indices = if let Some(hunk) = hunk {
-                    let i = index(hunk, file.hunks.len())?;
-                    let mut picked = marks.get(&who).map(|m| m.indices(file)).unwrap_or_default();
-                    if reviewed {
-                        picked.insert(i);
-                    } else {
-                        picked.remove(&i);
-                    }
-                    picked
-                } else if reviewed {
-                    (0..file.hunks.len()).collect()
-                } else {
-                    BTreeSet::new()
-                };
-                let whole = if hunk.is_none() {
-                    reviewed
-                } else {
-                    indices.len() == file.hunks.len()
-                };
-                if !whole && indices.is_empty() {
-                    marks.remove(&who);
-                    if marks.is_empty() {
-                        self.marks.remove(&path);
-                    }
-                } else {
-                    marks.insert(
-                        who,
-                        Mark {
-                            identity: file.identity.clone(),
-                            kind: file.kind.clone(),
-                            whole,
-                            hunks: indices.into_iter().map(|i| file.hunks[i].clone()).collect(),
-                        },
-                    );
-                }
+        for edit in edits {
+            if edit.version != self.version || edit.commit_id != doc.commit_id {
+                return Err(BackendError::StalePreview);
             }
-            Action::Note { path, anchor, body } => {
-                let file = file_for(&path)?;
-                if body.trim().is_empty() || body.len() > 65536 {
-                    return Err(invalid("Enter a note of up to 64 KiB."));
-                }
-                let hunk = if let Some(anchor) = &anchor {
-                    let h = &file.hunks[index(anchor.hunk, file.hunks.len())?];
-                    if let Some((side, line)) = anchor.line {
-                        let (start, count) = line_range(&h.range, side);
-                        if line < start || line - start >= count {
-                            return Err(invalid("The line is outside this side of the hunk."));
-                        }
-                    }
-                    Some(h.clone())
-                } else {
-                    None
-                };
-                let note = Note {
-                    id: version,
-                    author: who,
-                    body,
+            let who = edit.actor.name()?;
+            let version = self
+                .version
+                .checked_add(1)
+                .ok_or_else(|| invalid("Review version overflow."))?;
+            match edit.action {
+                Action::Mark {
                     path,
-                    anchor,
-                    commit_id: doc.commit_id.clone(),
-                    resolved: false,
-                    state: NoteState::Current,
-                };
-                self.notes.push(SavedNote {
-                    note,
-                    identity: file.identity.clone(),
-                    kind: file.kind.clone(),
                     hunk,
-                });
-            }
-            Action::Resolve { id, resolved } => {
-                let n = self
-                    .notes
-                    .iter_mut()
-                    .find(|n| n.note.id == id)
-                    .ok_or_else(|| invalid("No review note with that ID."))?;
-                if who != HUMAN && who != n.note.author {
-                    return Err(invalid("Agents can only change their own notes."));
+                    reviewed,
+                } => {
+                    let file = file_for(&path)?;
+                    let update = pending.entry((&file.path, who)).or_default();
+                    if let Some(hunk) = hunk {
+                        let i = index(hunk, file.hunks.len())?;
+                        update.hunks.insert(i, reviewed);
+                    } else {
+                        update.hunks.clear();
+                        update.whole = Some(reviewed);
+                    }
                 }
-                n.note.resolved = resolved;
+                Action::Note { path, anchor, body } => {
+                    let file = file_for(&path)?;
+                    if body.trim().is_empty() || body.len() > 65536 {
+                        return Err(invalid("Enter a note of up to 64 KiB."));
+                    }
+                    let hunk = if let Some(anchor) = &anchor {
+                        let h = &file.hunks[index(anchor.hunk, file.hunks.len())?];
+                        if let Some((side, line)) = anchor.line {
+                            let (start, count) = line_range(&h.range, side);
+                            if line < start || line - start >= count {
+                                return Err(invalid("The line is outside this side of the hunk."));
+                            }
+                        }
+                        Some(h.clone())
+                    } else {
+                        None
+                    };
+                    let note = Note {
+                        id: version,
+                        author: who,
+                        body,
+                        path,
+                        anchor,
+                        commit_id: doc.commit_id.clone(),
+                        resolved: false,
+                        state: NoteState::Current,
+                    };
+                    self.notes.push(SavedNote {
+                        note,
+                        identity: file.identity.clone(),
+                        kind: file.kind.clone(),
+                        hunk,
+                    });
+                }
+                Action::Resolve { id, resolved } => {
+                    let n = self
+                        .notes
+                        .iter_mut()
+                        .find(|n| n.note.id == id)
+                        .ok_or_else(|| invalid("No review note with that ID."))?;
+                    if who != HUMAN && who != n.note.author {
+                        return Err(invalid("Agents can only change their own notes."));
+                    }
+                    n.note.resolved = resolved;
+                }
+            }
+            self.version = version;
+        }
+        for ((path, who), update) in pending {
+            let file = by_path[path];
+            let marks = self.marks.entry(file.path.clone()).or_default();
+            let mut picked = match update.whole {
+                Some(true) => (0..file.hunks.len()).collect(),
+                Some(false) => BTreeSet::new(),
+                None => marks.get(&who).map(|m| m.indices(file)).unwrap_or_default(),
+            };
+            for (i, reviewed) in update.hunks {
+                if reviewed {
+                    picked.insert(i);
+                } else {
+                    picked.remove(&i);
+                }
+            }
+            let whole = if file.hunks.is_empty() {
+                update.whole == Some(true)
+            } else {
+                picked.len() == file.hunks.len()
+            };
+            if !whole && picked.is_empty() {
+                marks.remove(&who);
+                if marks.is_empty() {
+                    self.marks.remove(path);
+                }
+            } else {
+                marks.insert(
+                    who,
+                    Mark {
+                        identity: file.identity.clone(),
+                        kind: file.kind.clone(),
+                        whole,
+                        hunks: picked.into_iter().map(|i| file.hunks[i].clone()).collect(),
+                    },
+                );
             }
         }
-        self.version = version;
         Ok(())
     }
 }
@@ -563,17 +588,31 @@ impl ReviewStore {
         doc: &Document,
         edit: Edit,
     ) -> Result<Status, BackendError> {
-        if edit.commit_id != doc.commit_id {
-            return Err(BackendError::StalePreview);
-        }
+        self.edit_many(backend, revision, doc, [edit], false)
+    }
+
+    /// Validate a whole handoff against one revision and one starting
+    /// ledger version. Only publish the final ledger, never a prefix.
+    pub fn edit_many(
+        &self,
+        backend: &dyn RepoBackend,
+        revision: &str,
+        doc: &Document,
+        edits: impl IntoIterator<Item = Edit>,
+        dry_run: bool,
+    ) -> Result<Status, BackendError> {
         let dest = self.location(doc);
         let dir = dest.parent().unwrap();
         let _lock = self.lock(doc)?;
         let mut ledger = self.read(doc)?;
-        ledger.apply(doc, edit)?;
+        let before = ledger.version;
+        ledger.apply(doc, edits)?;
         let current = backend.review_reader(&doc.workspace, revision)?;
         if current.commit_id() != doc.commit_id || current.change_id() != doc.change_id {
             return Err(BackendError::StalePreview);
+        }
+        if dry_run || before == ledger.version {
+            return Ok(ledger.status(doc));
         }
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(storage)?;
         temp.write_all(&serde_json::to_vec(&ledger).map_err(storage)?)
