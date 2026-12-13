@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use super::*;
 
 mod checkout;
+mod convergence;
 mod diff_session;
 mod inspection;
 mod siblings;

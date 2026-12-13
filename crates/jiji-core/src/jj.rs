@@ -73,6 +73,7 @@ use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset
 use crate::snapshot::*;
 
 mod conflicts;
+mod converge;
 mod demo;
 pub use demo::DemoRepo;
 mod remotes;
@@ -1665,6 +1666,27 @@ impl RepoBackend for JjBackend {
         expected: Option<&str>,
     ) -> Result<MutationOutcome, BackendError> {
         self.split_at(path, change_id, selection, description, true, expected)
+    }
+
+    fn preview_convergence(
+        &self,
+        path: &Path,
+        version: &str,
+        choices: &crate::convergence::Choices,
+    ) -> Result<crate::convergence::Preview, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        converge::preview(&workspace, repo, version, choices)
+    }
+
+    fn converge(
+        &self,
+        path: &Path,
+        version: &str,
+        choices: &crate::convergence::Choices,
+        expected: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_guard, mut workspace, repo) = self.begin_mutation(path, Some(expected))?;
+        converge::apply(&mut workspace, repo, version, choices)
     }
 
     fn parallelize(

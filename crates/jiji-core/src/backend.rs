@@ -489,6 +489,32 @@ pub trait RepoBackend: Send + Sync {
         ))
     }
 
+    /// Preview the full divergence, including copies omitted by the graph.
+    fn preview_convergence(
+        &self,
+        _path: &Path,
+        _version: &str,
+        _choices: &crate::convergence::Choices,
+    ) -> Result<crate::convergence::Preview, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Convergence requires a jj repository.".into(),
+        ))
+    }
+
+    /// Re-evaluate the choices at the previewed operation and write one
+    /// successor of every visible copy, rebasing descendants.
+    fn converge(
+        &self,
+        _path: &Path,
+        _version: &str,
+        _choices: &crate::convergence::Choices,
+        _expected: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Convergence requires a jj repository.".into(),
+        ))
+    }
+
     /// Remove direct ancestry among selected revisions as in jj parallelize.
     /// Children outside the selection continue to inherit all their work.
     fn parallelize(
