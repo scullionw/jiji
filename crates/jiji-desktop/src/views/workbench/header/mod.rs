@@ -118,7 +118,8 @@ pub(super) struct HeaderState {
     /// Where focus goes back to when the open tray closes.
     back: Return,
     dest_scroll: UniformListScrollHandle,
-    files_scroll: ScrollHandle,
+    files_scroll: UniformListScrollHandle,
+    files_cursor: usize,
     facts_scroll: ScrollHandle,
 }
 
@@ -200,7 +201,8 @@ impl HeaderState {
             list_focus: cx.focus_handle().tab_stop(true),
             back: Return::default(),
             dest_scroll: UniformListScrollHandle::new(),
-            files_scroll: ScrollHandle::new(),
+            files_scroll: UniformListScrollHandle::new(),
+            files_cursor: 0,
             facts_scroll: ScrollHandle::new(),
         }
     }

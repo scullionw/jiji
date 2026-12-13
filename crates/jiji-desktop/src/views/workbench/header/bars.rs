@@ -17,7 +17,8 @@ use crate::logic::merge::{can_merge, untouched_tag};
 use crate::logic::pr::{pr_badge, pr_for_bookmark, PrTone};
 use crate::logic::text::{counted, file_title, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
-use crate::ui::focus::FocusRow;
+use crate::ui::vertical_only;
+use crate::views::workbench::diffpane::{TreeActivate, TreeDown, TreeEnd, TreeHome, TreeUp};
 use crate::ui::ScrollY as _;
 use crate::ui::{
     btn, diffstat, file_icon, file_name, from_now, h_flex, icon, icon_btn, label_box, node_mark,
@@ -1233,11 +1234,20 @@ impl WorkbenchView {
             .child(self.layout_toggle(cx))
     }
 
+    fn select_file_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let last = self.surface.read(cx).files().len().saturating_sub(1);
+        self.header.files_cursor = index.min(last);
+        self.header
+            .files_scroll
+            .scroll_to_item(self.header.files_cursor, gpui::ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
     /// "N files +a −r": the jump-to-a-file menu.
     pub(in crate::views::workbench) fn render_files_menu(
         &mut self,
         tree_room: Option<f32>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let t = theme(cx);
@@ -1322,90 +1332,115 @@ impl WorkbenchView {
             .tooltip(tooltip(format!("Jump to a file · {description}")))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.header.files.toggle(window, cx);
+                this.select_file_row(this.diff.active_file, cx);
                 cx.notify();
             }));
         let mut anchor = div().relative().child(button);
         if open {
-            let kept: Vec<FocusRow> = (0..count)
-                .map(|index| FocusRow::new(("jump-file-row", index), window, cx))
-                .collect();
-            let files = self.surface.read(cx).files();
-            let mut list = v_flex().p(px(4.));
-            for ((index, file), kept) in files.iter().enumerate().zip(kept) {
-                let (glyph, hue) = status_glyph(file.status, &t);
-                let (dir, name) = split_path(&file.path);
-                let (added, removed) = file.counts().unwrap_or_default();
-                let row = h_flex()
-                    .id(("jump-file", index))
-                    .role(Role::MenuItem)
-                    .aria_label(file_title(&file.path, file.renamed_from.as_deref()))
-                    .tabbable_in(t.accent)
-                    .w_full()
-                    .h(px(28.))
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .rounded(px(RADIUS_S))
-                    .font_family(t.mono.clone())
-                    .text_size(px(TEXT_S))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(t.bg_hover))
-                    // The directory gives way first; the whole path, and
-                    // where a rename came from, are on hover.
-                    .tooltip(tooltip(file_title(
-                        &file.path,
-                        file.renamed_from.as_deref(),
-                    )))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.header.files.close(window, cx);
-                        this.jump_to_file(index, cx);
-                        cx.notify();
-                    }))
-                    .child(file_icon(name, 14., cx))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_color(t.text3)
-                                    .child(truncated(dir.to_owned())),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(210.))
-                                    .text_color(t.text1)
-                                    .child(file_name(name)),
-                            ),
-                    )
-                    .when(
-                        file.status != jiji_core::snapshot::FileStatus::Modified,
-                        |el| el.child(div().text_size(px(TEXT_XS)).text_color(hue).child(glyph)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(px(6.))
-                            .text_size(px(TEXT_XS))
-                            .children(stat("+", added, t.add_fg))
-                            .children(stat("−", removed, t.del_fg)),
-                    );
-                list = list.child(kept.stop(row, &self.header.files_scroll, window, cx));
-            }
+            let list = vertical_only(gpui::uniform_list(
+                "files-list",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let t = theme(cx);
+                    let stat = |sign: &str, n: u32, color: Hsla| {
+                        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+                    };
+                    let files = this.surface.read(cx).files();
+                    range
+                        .filter_map(|index| {
+                            let file = files.get(index)?;
+                            let selected = index == this.header.files_cursor;
+                            let (glyph, hue) = status_glyph(file.status, &t);
+                            let (dir, name) = split_path(&file.path);
+                            let (added, removed) = file.counts().unwrap_or_default();
+                            let row = h_flex()
+                                .id(("jump-file", index))
+                                .debug_selector(move || format!("jump-file-{index}"))
+                                .role(Role::ListBoxOption)
+                                .aria_selected(selected)
+                                .when(selected, |row| row.aria_active_descendant().bg(t.bg_hover))
+                                .aria_label(file_title(&file.path, file.renamed_from.as_deref()))
+                                .w_full()
+                                .h(px(28.))
+                                .gap(px(8.))
+                                .px(px(8.))
+                                .rounded(px(RADIUS_S))
+                                .font_family(t.mono.clone())
+                                .text_size(px(TEXT_S))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(t.bg_hover))
+                                // The directory gives way first; the whole path, and
+                                // where a rename came from, are on hover.
+                                .tooltip(tooltip(file_title(
+                                    &file.path,
+                                    file.renamed_from.as_deref(),
+                                )))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.header.files.close(window, cx);
+                                    this.jump_to_file(index, cx);
+                                    cx.notify();
+                                }))
+                                .child(file_icon(name, 14., cx))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_color(t.text3)
+                                                .child(truncated(dir.to_owned())),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(210.))
+                                                .text_color(t.text1)
+                                                .child(file_name(name)),
+                                        ),
+                                )
+                                .when(
+                                    file.status != jiji_core::snapshot::FileStatus::Modified,
+                                    |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(TEXT_XS))
+                                                .text_color(hue)
+                                                .child(glyph),
+                                        )
+                                    },
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .gap(px(6.))
+                                        .text_size(px(TEXT_XS))
+                                        .children(stat("+", added, t.add_fg))
+                                        .children(stat("−", removed, t.del_fg)),
+                                );
+                            Some(row.into_any_element())
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            ))
+            .size_full()
+            .track_scroll(&self.header.files_scroll);
             let panel = popover(cx)
                 .relative()
                 .w(px(420.))
+                .p(px(4.))
                 .child(
                     div()
                         .id("files-menu")
                         .debug_selector(|| "files-menu".into())
-                        .max_h(px(360.))
-                        .scroll_y()
-                        .track_scroll(&self.header.files_scroll)
+                        .h(px((count.min(12) * 28) as f32))
+                        .w_full()
                         .child(list),
                 )
-                .child(scrollbar("files-menu-scrollbar", &self.header.files_scroll));
+                .child(scrollbar(
+                    "files-menu-scrollbar",
+                    &self.header.files_scroll.0.borrow().base_handle,
+                ));
             anchor = anchor.child(popover_layer(
                 if tree_room.is_some() {
                     Anchor::TopLeft
@@ -1415,7 +1450,25 @@ impl WorkbenchView {
                 26.,
                 self.header
                     .files
-                    .panel("files-panel", Role::Menu, "Jump to a file", panel),
+                    .panel("files-panel", Role::ListBox, "Jump to a file", panel)
+                    .key_context("FileTree")
+                    .on_action(cx.listener(|this, _: &TreeHome, _, cx| this.select_file_row(0, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &TreeEnd, _, cx| {
+                            this.select_file_row(usize::MAX, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &TreeUp, _, cx| {
+                        this.select_file_row(this.header.files_cursor.saturating_sub(1), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TreeDown, _, cx| {
+                        this.select_file_row(this.header.files_cursor + 1, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &TreeActivate, window, cx| {
+                        this.header.files.close(window, cx);
+                        this.jump_to_file(this.header.files_cursor, cx);
+                        cx.notify();
+                    })),
                 cx.listener(|this, _, window, cx| {
                     this.header.files.close(window, cx);
                     cx.notify();

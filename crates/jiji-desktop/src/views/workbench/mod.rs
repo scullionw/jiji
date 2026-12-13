@@ -1596,6 +1596,21 @@ mod tests {
         cx.run_until_parked();
         assert!(loaded(0, cx));
         assert!(!loaded(269, cx));
+
+        // The jump list uses one focus stop and creates only visible rows.
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let button = visual.debug_bounds("files-button").unwrap();
+        visual.simulate_click(button.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("jump-file-0").is_some());
+        assert!(visual.debug_bounds("jump-file-269").is_none());
+        visual.simulate_keystrokes("end");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("jump-file-269").is_some());
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("files-menu").is_none());
+        view.read_with(&visual, |v, _| assert_eq!(v.diff.active_file, 269));
     }
 
     #[gpui::test]
