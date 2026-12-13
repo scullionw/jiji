@@ -273,6 +273,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Command,
     Shortcuts,
     Palette,
     Search,
@@ -297,6 +298,7 @@ pub struct AppModel {
     pub overlay: Option<Overlay>,
     /// History search query to start with.
     pub search_seed: String,
+    pub command_seed: String,
     /// The last query typed there, for the next open.
     pub search_last: String,
     /// Pending request for another surface; see [`UiIntent`].
@@ -392,6 +394,7 @@ impl AppModel {
                 next_tab_id: 1,
                 overlay: None,
                 search_seed: String::new(),
+                command_seed: String::new(),
                 search_last: String::new(),
                 intent: None,
                 forge: ForgeUi::default(),

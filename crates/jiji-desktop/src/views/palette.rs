@@ -37,7 +37,7 @@ impl Palette {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app = app(cx);
         let placeholder = if app.read(cx).snapshot().is_some() {
-            "Type a command, change id, or bookmark…"
+            "Type a command, jj log, change ID or bookmark…"
         } else {
             "Type a command…"
         };
@@ -187,6 +187,11 @@ impl Palette {
         self.app.update(cx, |model, cx| {
             model.close_overlay(cx);
             match action {
+                PaletteAction::Command(seed) => {
+                    model.command_seed = seed;
+                    model.overlay = Some(crate::app::Overlay::Command);
+                    cx.notify();
+                }
                 PaletteAction::Shortcuts => model.show_shortcuts(cx),
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),

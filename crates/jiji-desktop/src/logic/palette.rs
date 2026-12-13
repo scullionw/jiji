@@ -22,6 +22,7 @@ use crate::ui::IconName;
 /// the palette never duplicates a consequence-stating panel.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaletteAction {
+    Command(String),
     Shortcuts,
     ChooseRepo,
     OpenRecent(String),
@@ -773,6 +774,39 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         );
     }
 
+    if ctx.snapshot.is_some() {
+        items.push(
+            item(
+                "jj.command",
+                "Repository",
+                "Run a jj command…",
+                IconName::Terminal,
+                PaletteAction::Command(String::new()),
+            )
+            .keywords("terminal raw command line jj cli"),
+        );
+        for topic in [
+            "bookmarks",
+            "config",
+            "filesets",
+            "glossary",
+            "revsets",
+            "templates",
+            "tutorial",
+        ] {
+            items.push(
+                PaletteItem::new(
+                    format!("jj.help.{topic}"),
+                    "Help",
+                    format!("jj help · {topic}"),
+                    IconName::Terminal,
+                    PaletteAction::Command(format!("help -k {topic}")),
+                )
+                .keywords("documentation manual guide")
+                .secondary(true),
+            );
+        }
+    }
     items.push(
         item(
             "keyboard.shortcuts",
@@ -1113,6 +1147,34 @@ pub fn goto_matches(
 /// history-search hand-off as the constant last resort — whatever was
 /// typed, the pickaxe can chase it through history.
 pub fn palette_results(ctx: &PaletteContext, query: &str) -> Vec<PaletteItem> {
+    let input = query.trim_start();
+    if ctx.snapshot.is_some() && (input == "jj" || input.starts_with("jj ")) {
+        let args = input[2..].trim().to_owned();
+        let display = if args.is_empty() {
+            "Run a jj command…".to_owned()
+        } else {
+            format!("Run jj {args}…")
+        };
+        let mut matches = vec![PaletteItem::new(
+            "jj.command",
+            "Repository",
+            display,
+            IconName::Terminal,
+            PaletteAction::Command(args),
+        )
+        .hint("Review before running")];
+        // Retain matching native actions for queries like "jj new".
+        // While typing flags or arguments only the literal command applies.
+        if !input[2..].trim().contains(char::is_whitespace) {
+            let tokens = tokens_of(input);
+            matches.extend(
+                build_items(ctx)
+                    .into_iter()
+                    .filter(|item| item.id != "jj.command" && score_item(item, &tokens) > 0),
+            );
+        }
+        return matches;
+    }
     let items = build_items(ctx);
     let tokens = tokens_of(query);
     if tokens.is_empty() {

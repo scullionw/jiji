@@ -444,6 +444,7 @@ impl Shell {
                     self.overlay_back.take(window, cx);
                 }
                 let view = match kind {
+                    Overlay::Command => crate::views::command::build(window, cx),
                     Overlay::Shortcuts => crate::views::shortcuts::build(window, cx),
                     Overlay::Palette => crate::views::palette::build(window, cx),
                     Overlay::Search => crate::views::search::build(window, cx),

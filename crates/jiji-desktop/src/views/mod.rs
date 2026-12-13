@@ -3,6 +3,7 @@
 pub mod archive;
 mod bookmarks;
 mod conflicts;
+pub mod command;
 mod dialog;
 pub mod feedback;
 pub mod menu;
