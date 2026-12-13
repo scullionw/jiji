@@ -176,6 +176,58 @@ fn a_large_text_file_is_available_by_explicit_request() {
 }
 
 #[test]
+fn a_modified_copy_source_can_show_its_final_text_before_match_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    std::fs::write(root.join("file.txt"), BEFORE_RENAME).unwrap();
+    for i in 0..40 {
+        std::fs::write(root.join(format!("ordinary{i:02}")), format!("{i} base\n")).unwrap();
+    }
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    std::fs::write(
+        root.join("file.txt"),
+        BEFORE_RENAME.replace("three\n", "independent edit\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("moved.txt"),
+        BEFORE_RENAME.replace("two\n", "other edit\n"),
+    )
+    .unwrap();
+    for i in 0..40 {
+        std::fs::write(
+            root.join(format!("ordinary{i:02}")),
+            format!("{i} edited\n"),
+        )
+        .unwrap();
+    }
+    let draft = pinned(&backend, root);
+    assert!(draft.renames_pending());
+    assert_eq!(draft.preview_end(), 1);
+    let first = draft.file(0, false).unwrap();
+    assert_eq!(first.path, "file.txt");
+    assert_eq!(first.status, FileStatus::Modified);
+    let paired = draft.resolve_renames().unwrap();
+    assert_eq!(first, paired.file(0, false).unwrap());
+    let copy = paired.file(1, false).unwrap();
+    assert_eq!(copy.status, FileStatus::Copied);
+    assert_eq!(copy.renamed_from.as_deref(), Some("file.txt"));
+    assert!(!pinned(&backend, root).renames_pending());
+
+    // An addition in front of this modification is not a stable first
+    // entry. A large matrix still defers, now without any speculative text.
+    for i in 0..250 {
+        std::fs::write(root.join(format!("added{i:03}")), "another copy\n").unwrap();
+    }
+    let unstable = pinned(&backend, root);
+    assert!(unstable.renames_pending());
+    assert_eq!(unstable.preview_end(), 0);
+}
+
+#[test]
 fn deferred_rename_pairing_reuses_the_original_endpoints() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

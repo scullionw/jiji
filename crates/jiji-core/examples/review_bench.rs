@@ -214,7 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         let draft = backend.diff_session(root, op, None, id, false)?.unwrap();
         let provisional = draft.renames_pending();
-        let end = jiji_core::reader::initial_end(draft.file_count(), provisional);
+        let end = draft.preview_end();
         let preview = draft.page(0..end, false, &stop)?.unwrap();
         let list = micros(start);
         let reader = draft.resolve_renames()?;
@@ -227,6 +227,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &preview.files[0]
         };
         let first_us = micros(start);
+        if provisional && end > 0 {
+            assert_eq!(
+                first, &preview.files[0],
+                "provisional content changed after pairing"
+            );
+        }
         match case {
             "media" => {
                 assert!(

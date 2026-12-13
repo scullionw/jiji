@@ -23,6 +23,8 @@ use blobs::{Blobs, Pair};
 pub(super) use summary::Summary;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
+// Defer smaller searches too if we can already display the first hunk.
+const DEFER_WITH_FIRST_FILE: usize = 32;
 /// Larger inputs are only read after an explicit single-file request.
 /// The edit verifier keeps its ordinary limits.
 const EXPANDED_BYTES: usize = 16 << 20;
@@ -113,10 +115,16 @@ impl Entry {
     }
 }
 
+enum Pairing {
+    Ready,
+    HeadersOnly,
+    StableFirstFile,
+}
+
 pub struct DiffSession {
     inputs: Arc<Inputs>,
     entries: Vec<Entry>,
-    provisional: bool,
+    pairing: Pairing,
     moves: OnceLock<Arc<MovedBlocks>>,
 }
 
@@ -178,7 +186,7 @@ impl DiffSession {
                 return Ok(Self {
                     inputs,
                     entries,
-                    provisional: false,
+                    pairing: Pairing::Ready,
                     moves: OnceLock::new(),
                 });
             }
@@ -188,16 +196,42 @@ impl DiffSession {
                 .filter(|e| e.values.before.is_absent())
                 .count();
             let pairs = adds.saturating_mul(entries.len().saturating_sub(adds));
-            if adds == 0 || pairs > DEFER_COPY_PAIRS {
-                return Ok(Self {
-                    inputs,
-                    entries,
-                    provisional: adds != 0,
-                    moves: OnceLock::new(),
-                });
-            }
+            // A single new file can make gix compare it to dozens of
+            // modified sources. If the first modification is independent
+            // of that work, show its exact hunks while matching the rest.
+            let pairing = if adds == 0 {
+                Pairing::Ready
+            } else if pairs >= DEFER_WITH_FIRST_FILE && Self::stable_first(&inputs, &entries[0]) {
+                Pairing::StableFirstFile
+            } else if pairs > DEFER_COPY_PAIRS {
+                Pairing::HeadersOnly
+            } else {
+                return Self::paired(inputs);
+            };
+            return Ok(Self {
+                inputs,
+                entries,
+                pairing,
+                moves: OnceLock::new(),
+            });
         }
         Self::paired(inputs)
+    }
+
+    /// In the Git backend a copy can use a modified file as a source,
+    /// but the destination is always an addition. With just one real
+    /// tree pair, matching cannot remove or retarget a modification.
+    /// Exclude merges, conflicts, type changes and synthetic bases.
+    fn stable_first(inputs: &Inputs, first: &Entry) -> bool {
+        let regular =
+            |v: &MergedTreeValue| matches!(v.as_resolved(), Some(Some(TreeValue::File { .. })));
+        inputs.sources.len() == 1
+            && !first.inherited
+            && regular(&first.values.before)
+            && regular(&first.values.after)
+            && !inputs.before.has_conflict()
+            && !inputs.after.has_conflict()
+            && git::get_git_repo(inputs.repo.store()).is_ok()
     }
 
     fn cached_copies(inputs: &Inputs) -> Option<Arc<CopyRecords>> {
@@ -243,7 +277,7 @@ impl DiffSession {
         Ok(Self {
             inputs,
             entries,
-            provisional: false,
+            pairing: Pairing::Ready,
             moves: OnceLock::new(),
         })
     }
@@ -335,20 +369,28 @@ impl DiffSession {
         self.inputs.to.change_id().reverse_hex()
     }
 
+    pub fn preview_end(&self) -> usize {
+        match self.pairing {
+            Pairing::Ready => crate::reader::initial_end(self.file_count(), false),
+            Pairing::StableFirstFile => 1,
+            Pairing::HeadersOnly => 0,
+        }
+    }
+
     /// Until pairing finishes the paths are navigable but read-only.
     pub fn renames_pending(&self) -> bool {
-        self.provisional
+        !matches!(self.pairing, Pairing::Ready)
     }
 
     pub fn resolve_renames(self: &Arc<Self>) -> Result<Arc<Self>, BackendError> {
-        if !self.provisional {
+        if !self.renames_pending() {
             return Ok(self.clone());
         }
         if let Some(copies) = Self::cached_copies(&self.inputs) {
             return Ok(Arc::new(Self {
                 inputs: self.inputs.clone(),
                 entries: Self::index(&self.inputs, &copies)?,
-                provisional: false,
+                pairing: Pairing::Ready,
                 moves: OnceLock::new(),
             }));
         }
@@ -557,7 +599,7 @@ impl DiffSession {
         visible: &ChangeDiff,
         cancelled: &AtomicBool,
     ) -> Result<(), BackendError> {
-        if self.moves.get().is_none() && !self.provisional {
+        if self.moves.get().is_none() && !self.renames_pending() {
             self.scan(Some(visible), cancelled)?;
         }
         Ok(())

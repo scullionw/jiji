@@ -25,7 +25,7 @@ impl Page {
     /// the first header and hunk are useful before the rest of the page.
     pub fn first(reader: Arc<dyn Reader>) -> Result<Prepared, BackendError> {
         let count = reader.file_count();
-        let end = jiji_core::reader::initial_end(count, reader.renames_pending());
+        let end = reader.preview_end();
         let preview = reader.renames_pending() || end < count;
         let diff = reader
             .page(0..end, false, &AtomicBool::new(false))?

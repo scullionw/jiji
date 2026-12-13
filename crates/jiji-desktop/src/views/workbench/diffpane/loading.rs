@@ -251,6 +251,16 @@ impl WorkbenchView {
                 }
                 let pairing = this.diff.loading.pairing();
                 let previous = this.diff.active_file;
+                // Keep the reader's position in a stable first file. A
+                // provisional header has no such anchor yet, and a deleted
+                // path can move to a different row when it becomes a rename.
+                let header_only = pairing
+                    && this
+                        .diff
+                        .loading
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| previous >= page.reader.preview_end());
                 let path = this
                     .surface
                     .read(cx)
@@ -275,7 +285,7 @@ impl WorkbenchView {
                 this.diff.error = None;
                 this.surface.update(cx, |surface, cx| {
                     surface.install_page(&prepared, cx);
-                    if pairing || expand {
+                    if header_only || expand {
                         surface.scroll_to_file(active, cx);
                     }
                 });

@@ -27,6 +27,10 @@ pub trait Reader: Send + Sync {
     fn path(&self, index: usize) -> Option<&str>;
     fn known_stat(&self, index: usize) -> Option<DiffStat>;
     fn moves(&self) -> Option<&Arc<MovedBlocks>>;
+    /// Number of entries that can show their final bodies immediately.
+    fn preview_end(&self) -> usize {
+        initial_end(self.file_count(), self.renames_pending())
+    }
     fn renames_pending(&self) -> bool;
     fn resolve_renames(self: Arc<Self>) -> Result<Arc<dyn Reader>, BackendError>;
     fn file(&self, index: usize, expanded: bool) -> Result<FileDiff, BackendError>;
@@ -58,6 +62,10 @@ impl Reader for DiffSession {
 
     fn moves(&self) -> Option<&Arc<MovedBlocks>> {
         self.moves()
+    }
+
+    fn preview_end(&self) -> usize {
+        self.preview_end()
     }
 
     fn renames_pending(&self) -> bool {
