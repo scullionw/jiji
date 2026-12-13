@@ -193,6 +193,24 @@ jiji ship topic --dry-run
 jiji ship topic
 ```
 
+By default, changes up to each bookmark share a request. Use
+`jiji publish topic --per-change --dry-run` to preview one request per
+nonempty change in a linear series. You can also use a change ID for the
+tip. Each proposed bookmark appears next to the change ID it will name.
+To edit it, repeat `--branch CHANGE=NAME` for each new bookmark you want
+to name. For example, if the preview shows `kkvq` and `lxyy`, run
+
+```sh
+jiji publish topic --per-change --branch kkvq=review/parser --branch lxyy=review/schema --dry-run
+```
+
+Remove `--dry-run` after reviewing the plan. Existing bookmarks keep
+their names. New bookmarks are created together in a single local
+operation, then pushed as a batch. Undo affects local history and cannot
+retract published requests or remote pushes. If a push only partly
+succeeds, fetch and check the next plan.
+
+
 `publish` pushes bookmarks, creates PRs, and updates the stack's PR bases,
 managed descriptions, and stack comments. `submit` is an alias. New PRs
 open ready for review; `--draft` opens them as drafts instead, so GitHub

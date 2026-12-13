@@ -203,6 +203,30 @@ fn codeberg_reads_real_status_shapes_and_rejects_cross_project_credentials_and_r
 
 struct Git;
 impl SubmitVcs for Git {
+    fn create_batch(
+        &self,
+        targets: &[(String, String)],
+        _expected: Option<&str>,
+    ) -> std::result::Result<(String, Option<String>), BackendError> {
+        assert_eq!(
+            targets,
+            &[
+                ("auth".to_owned(), "a".to_owned()),
+                ("profile".to_owned(), "b".to_owned())
+            ]
+        );
+        Ok(("two created".into(), Some("created".into())))
+    }
+    fn push_confirmed(
+        &self,
+        names: &[String],
+        remote: &GitRemote,
+        expected: Option<&str>,
+    ) -> std::result::Result<String, BackendError> {
+        assert_eq!(expected, Some("created"));
+        self.push_bookmarks(names, &remote.name)
+    }
+
     fn push_bookmarks(
         &self,
         names: &[String],
@@ -290,9 +314,7 @@ fn the_same_two_layer_plan_publishes_once_then_is_a_noop_on_each_host() {
                 );
                 snap.git_remotes = vec![GitRemote::new("origin", remote(service))];
                 let project = client.bind(repo);
-                let head = SubmitHead::Bookmark {
-                    name: "profile".to_owned(),
-                };
+                let head = SubmitHead::Change { change: "b".into() };
                 let plan = |snap: &jiji_core::RepoSnapshot, stack| {
                     let prs = RepoPrState::new(project.open_list(false).unwrap(), &repo.owner);
                     crate::plan_submit(
@@ -303,13 +325,18 @@ fn the_same_two_layer_plan_publishes_once_then_is_a_noop_on_each_host() {
                         &project,
                         None,
                         &SubmitOptions {
-                            draft: false,
+                            per_change: true,
                             stack,
+                            ..Default::default()
                         },
                     )
                 };
                 assert!(plan(&snap, StackLink::Link).is_err());
-                let first = plan(&snap, StackLink::LinkNew).unwrap();
+                let mut unbookmarked = snap.clone();
+                unbookmarked.bookmarks.truncate(1);
+                unbookmarked.nodes[0].bookmarks.clear();
+                unbookmarked.nodes[1].bookmarks.clear();
+                let first = plan(&unbookmarked, StackLink::LinkNew).unwrap();
                 assert!(first.blockers.is_empty(), "{:?}", first.blockers);
                 assert_eq!(
                     first

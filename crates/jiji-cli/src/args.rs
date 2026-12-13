@@ -183,6 +183,12 @@ pub struct TakeOverArgs {
 
 #[derive(Debug, Args)]
 pub struct PublishArgs {
+    /// Open a dependent request for every nonempty change in the linear stack
+    #[arg(long)]
+    pub per_change: bool,
+    /// Choose a new branch name by change ID (repeat for more changes)
+    #[arg(long = "branch", value_name = "CHANGE=NAME", requires = "per_change")]
+    pub branches: Vec<String>,
     #[command(flatten)]
     pub write: WriteArgs,
     /// Open new PRs as drafts; existing PRs keep their state (see `jiji draft`)

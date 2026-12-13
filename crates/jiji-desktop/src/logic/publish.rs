@@ -497,6 +497,7 @@ mod tests {
             options: jiji_forge::SubmitOptions {
                 stack,
                 draft: false,
+                ..Default::default()
             },
             segments: Vec::new(),
             actions: if links {

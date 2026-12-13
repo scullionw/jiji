@@ -677,17 +677,37 @@ fn execute_if_ready<T>(
 
 fn publish(vcs: &LocalVcs, args: PublishArgs, out: &mut Output) -> Result<i32> {
     let PublishArgs {
+        per_change,
+        branches,
         write: args,
         draft,
         stack,
         no_stack,
     } = args;
-    let options = publish_options(
+    let mut options = publish_options(
         draft,
         stack,
         no_stack,
         prefs::link_new_stacks(&prefs::data_dir()),
     );
+    options.per_change = per_change;
+    for value in branches {
+        let Some((id, name)) = value
+            .split_once('=')
+            .filter(|(id, name)| !id.is_empty() && !name.is_empty())
+        else {
+            return Err(Error::usage(
+                "Use --branch CHANGE=NAME with an ID from the preview.",
+            ));
+        };
+        if options
+            .branch_names
+            .insert(id.to_owned(), name.to_owned())
+            .is_some()
+        {
+            return Err(Error::usage(format!("More than one branch name for {id}.")));
+        }
+    }
     let _lock = if args.dry_run {
         None
     } else {
@@ -847,6 +867,7 @@ fn publish_options(
             (_, true) => StackLink::Unlink,
             _ => StackLink::Follow,
         },
+        ..Default::default()
     }
     .under_setting(link_new_stacks)
 }

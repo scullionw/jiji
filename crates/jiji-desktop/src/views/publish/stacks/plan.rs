@@ -402,7 +402,7 @@ impl PublishView {
                         cx,
                         cx.listener(move |this, _, _, cx| {
                             if !this.executing() {
-                                this.submit_options = options;
+                                this.submit_options = options.clone();
                                 if let Some(head) = this.plan_head.clone() {
                                     this.load_plan(head, cx);
                                 }
@@ -424,7 +424,7 @@ impl PublishView {
                     plan.options.draft,
                     SubmitOptions {
                         draft: !plan.options.draft,
-                        ..self.submit_options
+                        ..self.submit_options.clone()
                     },
                 )
                 .into_any_element(),
@@ -461,7 +461,7 @@ impl PublishView {
                         wanted,
                         SubmitOptions {
                             stack: stack_link_after_click(linked, wanted),
-                            ..self.submit_options
+                            ..self.submit_options.clone()
                         },
                     ))
                     .child(self.para(

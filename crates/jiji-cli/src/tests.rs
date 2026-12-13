@@ -16,6 +16,30 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn branch_overrides_require_per_change_and_keep_argument_order() {
+    let Some(Command::Publish(args)) = Cli::try_parse_from([
+        "jiji",
+        "publish",
+        "end",
+        "--per-change",
+        "--draft",
+        "--branch",
+        "zz=review/auth",
+        "--branch",
+        "mm=profile",
+        "--dry-run",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    assert!(args.per_change && args.draft && args.write.dry_run);
+    assert_eq!(args.branches, ["zz=review/auth", "mm=profile"]);
+    assert!(Cli::try_parse_from(["jiji", "publish", "--branch", "zz=topic"]).is_err());
+}
+
+#[test]
 fn command_tree_has_no_conflicting_arguments() {
     Cli::command().debug_assert();
 }

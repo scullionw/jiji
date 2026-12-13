@@ -38,6 +38,7 @@
 //! A remote-only base belongs to its owner. Only local segments get
 //! pushes, pull requests and comments. Land handles already-merged PRs.
 
+mod series;
 mod stack;
 pub(crate) use stack::on_top_of;
 
@@ -95,7 +96,7 @@ pub enum StackLink {
 
 /// How the user asked this publish to run. The options ride on the plan,
 /// so the re-derivation before execution judges by the same ones.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitOptions {
     #[serde(default)]
@@ -103,6 +104,12 @@ pub struct SubmitOptions {
     /// Only new PRs are opened as drafts.
     #[serde(default)]
     pub draft: bool,
+    /// Split a linear series at every nonempty change.
+    #[serde(default)]
+    pub per_change: bool,
+    /// Overrides for newly created bookmarks by exact snapshot node ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub branch_names: std::collections::BTreeMap<String, String>,
 }
 
 impl SubmitOptions {
@@ -580,7 +587,7 @@ pub fn plan_submit(
     options: &SubmitOptions,
 ) -> Result<SubmitPlan, ForgeError> {
     let service = repo.provider.name();
-    let mut options = *options;
+    let mut options = options.clone();
     if repo.provider != crate::ForgeProvider::GitHub {
         match options.stack {
             StackLink::Link | StackLink::Unlink => return Err(ForgeError::Plan(format!(
@@ -613,7 +620,16 @@ pub fn plan_submit(
             repo.remote
         ));
     }
-    let planned = planned_segments(snapshot, prs, parts);
+    let planned = if options.per_change {
+        series::segments(snapshot, prs, parts, &options.branch_names, &mut warnings)?
+    } else {
+        if !options.branch_names.is_empty() {
+            return Err(ForgeError::Plan(
+                "Choose one request per change before naming its branches.".into(),
+            ));
+        }
+        planned_segments(snapshot, prs, parts)
+    };
     let head_bookmark = planned
         .last()
         .map(|seg| seg.name.clone())

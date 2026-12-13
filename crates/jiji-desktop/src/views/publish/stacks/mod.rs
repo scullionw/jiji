@@ -134,6 +134,7 @@ impl PublishView {
         // What this card was told wins; untouched, the setting decides.
         let options = self
             .submit_options
+            .clone()
             .under_setting(self.app.read(cx).link_new_stacks());
         let planned = self.app.read(cx).bg(cx, move |host| {
             host.submit_plan(&repo, &head, Some(options))

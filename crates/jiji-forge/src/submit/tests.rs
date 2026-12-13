@@ -599,6 +599,7 @@ fn plan_through(snap: &RepoSnapshot, prs: &RepoPrState, head: &str, stack: Stack
         &SubmitOptions {
             stack,
             draft: false,
+            ..Default::default()
         },
     )
     .unwrap()
@@ -1158,6 +1159,85 @@ fn unbookmarked_snapshot() -> RepoSnapshot {
         ],
         vec![bookmark("main", "m", SyncState::Synced, true)],
     )
+}
+
+fn series(snap: &RepoSnapshot, choices: &[(&str, &str)]) -> Result<SubmitPlan, ForgeError> {
+    let options = SubmitOptions {
+        per_change: true,
+        branch_names: choices
+            .iter()
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .collect(),
+        ..Default::default()
+    };
+    plan_submit(
+        snap,
+        &pr_state(vec![], false),
+        &forge_repo(),
+        &by_change("c2"),
+        &NoComments,
+        None,
+        &options,
+    )
+}
+
+#[test]
+fn per_change_naming_reserves_manual_names_first_and_keeps_existing_bookmarks() {
+    let mut snap = unbookmarked_snapshot();
+    snap.nodes[0].description = "Add config parser".into();
+    let plan = series(&snap, &[]).unwrap();
+    assert_eq!(plan.segments[0].bookmark, "add-config-parser");
+    assert_eq!(plan.segments[1].bookmark, "add-config-parser-2");
+    assert_eq!(plan.segments[1].base, "add-config-parser");
+    assert_eq!(plan.segments[1].change_ids, ["c2"]);
+    let manual = [("c2", "add-config-parser/bridge")];
+    let plan = series(&snap, &manual).unwrap();
+    assert_eq!(plan.segments[0].bookmark, "add-config-parser-2");
+    assert_eq!(plan.segments[1].bookmark, "add-config-parser/bridge");
+    assert_eq!(plan.segments[1].base, "add-config-parser-2");
+    snap.nodes[0].bookmarks.push("top".into());
+    snap.bookmarks
+        .push(bookmark("top", "c2", SyncState::LocalOnly, false));
+    assert!(series(&snap, &manual).is_err());
+    let replay = series(&snap, &[("c2", "top")]).unwrap();
+    assert_eq!(replay.head_bookmark, "top");
+    assert_eq!(
+        replay
+            .actions
+            .iter()
+            .filter(|a| matches!(a, SubmitAction::CreateBookmark { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn per_change_names_and_topology_must_still_fit_the_preview() {
+    let mut snap = unbookmarked_snapshot();
+    for name in [
+        "mAin",
+        "main/topic",
+        "name..oops",
+        "-v",
+        "bad@name",
+        "refs/a.lock",
+        "",
+    ] {
+        assert!(series(&snap, &[("c1", name)]).is_err(), "{name}");
+    }
+    assert!(series(&snap, &[("c1", "draft/a"), ("c2", "draft")]).is_err());
+    assert!(series(&snap, &[("missing", "draft")]).is_err());
+    snap.nodes[1].is_empty = true;
+    let only = series(&snap, &[]).unwrap();
+    assert_eq!(only.segments.len(), 1);
+    assert_eq!(only.segments[0].base, "main");
+    assert!(series(&snap, &[("c1", "unused")]).is_err());
+    snap.nodes[1].is_empty = false;
+    snap.nodes[0].parent_count = 2;
+    assert!(series(&snap, &[]).is_err());
+    snap.nodes[0].parent_count = 1;
+    snap.nodes.pop();
+    assert!(series(&snap, &[]).is_err());
 }
 
 #[test]
@@ -2261,6 +2341,7 @@ fn plan_on(
         &SubmitOptions {
             stack,
             draft: false,
+            ..Default::default()
         },
     )
     .unwrap()
@@ -2337,6 +2418,7 @@ fn the_setting_stands_in_only_for_a_publish_that_was_not_told() {
     let told = |stack| SubmitOptions {
         stack,
         draft: false,
+        ..Default::default()
     };
     // Off, nothing changes.
     assert_eq!(told(StackLink::Follow).under_setting(false).stack, StackLink::Follow);
@@ -3139,6 +3221,7 @@ fn a_partial_listing_never_plans_a_push_or_dissolves_a_stack() {
             &SubmitOptions {
                 stack,
                 draft: false,
+                ..Default::default()
             },
         );
         assert!(
