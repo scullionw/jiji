@@ -34,6 +34,12 @@ For a second pass, press ⌘⇧R and mark part of a change as reviewed.
 Edit another hunk and see which decisions survive. Use ⌘K for commands
 and ⌘/ to look up shortcuts. On Linux and Windows use Ctrl in place of ⌘.
 
+Choose **Walk through landing a stack** from the welcome screen or the
+command palette, or run [`jiji demo`](docs/cli.md#try-a-stack-offline).
+Follow a two-request stack from a failed check to a verified landing.
+The walkthrough uses Git on PATH and a fresh local remote. Pull requests
+and CI are simulated. Your current tab and any Metro edits stay intact.
+
 ## What it does
 
 - **Read history.** A dense graph of your stacks on trunk, lenses for

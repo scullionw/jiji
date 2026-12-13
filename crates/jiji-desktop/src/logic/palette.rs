@@ -30,6 +30,7 @@ pub enum PaletteAction {
     Overview,
     Tags,
     TryDemo,
+    Walkthrough,
     Clone,
     Request,
     OpenRecent(String),
@@ -873,6 +874,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             PaletteAction::TryDemo,
         )
         .keywords("sample example playground disposable")
+        .secondary(true),
+    );
+    items.push(
+        item(
+            "repo.walkthrough",
+            "Repository",
+            "Walk through landing a stack",
+            IconName::Publish,
+            PaletteAction::Walkthrough,
+        )
+        .keywords("walkthrough tutorial offline publish checks auto-land example")
         .secondary(true),
     );
     items.push(

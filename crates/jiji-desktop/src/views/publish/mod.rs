@@ -1414,6 +1414,17 @@ impl Render for PublishView {
             };
         };
         if !has_repo && !loading && snapshot.git_remotes.is_empty() {
+            if self.app.read(cx).is_demo(&snapshot.repo_path) {
+                let model = self.app.clone();
+                return root.child(empty_state(
+                    IconName::Publish,
+                    "Try publishing offline",
+                    "Run a two-request stack in a separate temporary repository. Pull requests and checks are simulated. Your Metro edits stay here.",
+                    None, cx,
+                ).child(div().mt(px(16.)).child(btn("metro-walk","Walk through landing a stack")
+                    .primary()
+                    .on_click(move |_,_,cx|model.update(cx, |m,cx|m.show_walkthrough(cx))))));
+            }
             return root.child(empty_state(
                 IconName::Publish,
                 "Add a Git remote",

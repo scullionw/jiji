@@ -208,6 +208,7 @@ impl Palette {
                 PaletteAction::Remote => model.show_remote(cx),
                 PaletteAction::Connection(reconnect) => model.change_connection(reconnect, cx),
                 PaletteAction::TryDemo => model.try_demo(cx),
+                PaletteAction::Walkthrough => model.show_walkthrough(cx),
                 PaletteAction::Pin(path) => model.toggle_pin(&path, cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
                 PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),

@@ -475,6 +475,7 @@ impl Shell {
                     self.overlay_back.take(window, cx);
                 }
                 let view = match kind {
+                    Overlay::Walkthrough => crate::views::walkthrough::build(window, cx),
                     Overlay::Bisect => crate::views::bisect::build(window, cx),
                     Overlay::Description => crate::views::description::build(window, cx),
                     Overlay::Gerrit { update } => crate::views::gerrit::build(update, window, cx),

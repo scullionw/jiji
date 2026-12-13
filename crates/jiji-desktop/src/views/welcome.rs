@@ -278,6 +278,7 @@ impl Render for WelcomeView {
 
         let open_app = self.app.clone();
         let demo_app = self.app.clone();
+        let walkthrough = self.app.clone();
         let clone_app = self.app.clone();
         let remote_app = self.app.clone();
         let actions = h_flex()
@@ -384,12 +385,21 @@ impl Render for WelcomeView {
                             .text_size(px(TEXT_S))
                             .text_color(t.danger)
                             .child(wrapped(error)),
-                        None => div()
+                        None => h_flex()
                             .id("welcome-hint")
-                            .when(!compact, |el| el.text_center())
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .when(!compact, |el| el.justify_center())
                             .text_size(px(TEXT_S))
                             .text_color(t.text3)
-                            .child("Drop a Git or jj folder here, or try a demo that disappears when you quit."),
+                            .child("Drop a Git or jj folder here.")
+                            .child(btn("welcome-walk", "Walk through landing a stack")
+                                .icon(IconName::Publish)
+                                .ghost()
+                                .small()
+                                .disabled(opening)
+                                .tooltip("Publish, fix a failing check and auto-land in a disposable local repo with simulated pull requests")
+                                .on_click(move |_, _, cx| walkthrough.update(cx, |m, cx| m.show_walkthrough(cx)))),
                     }),
                 &self.scroll,
                 window,

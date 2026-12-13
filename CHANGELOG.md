@@ -4,7 +4,8 @@
 
 - Open a disposable stack with **Try Demo**. Clone a project or open a
   pull request in a separate workspace. Pin repositories and press ⌘⇧O
-  for an overview of work across them.
+  for an overview of work across them. Walk through a failed check and
+  recovery in the app or with [`jiji demo`](docs/cli.md#try-a-stack-offline).
 - The workbench lists changes beyond 1,000 paths and loads file contents
   on demand. Whole-change counts are independent of the rendered context.
   Open large text previews explicitly and follow moved code with ⌥M.

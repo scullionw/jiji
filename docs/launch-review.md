@@ -271,6 +271,7 @@ case only. Keep release claims tied to the build and environment tested.
 | Area | How to try it | Verification so far |
 | --- | --- | --- |
 | Getting started | Try Metro from the welcome screen, clone a project or pin one for later. | Opened the disposable project without a remote or account. Used local Git remotes to exercise clone and both PR and MR workspaces. |
+| Offline stack walkthrough | [`jiji demo`](cli.md#try-a-stack-offline) or **Walk through landing a stack**. | Marked and split two hunks, pushed two branches to a temporary Git remote and resumed from disk after a failing check and the first landing. Verified both squash commits. Pull requests and CI are simulated. |
 | Reading and editing | [Inspect a file](local-review.md#inspect-a-file) for history, pinning, rich previews, working-copy text and conflict editing. | Checked real file history and edits with undo. Inspected rendered Markdown, tables and SVG in release windows. |
 | Navigation | [History and revsets](navigation.md), load more, editable shortcuts, arbitrary jj commands, overview and file jumps. | Tested a user-defined log and revset aliases. Checked navigation across tabs into a file outside the initial page. |
 | Rewrites | [Sibling splits and divergence](local-review.md), range operations, [dragging](navigation.md#drag-in-the-graph), tags, fix and bisect. | Exercised transactions on disposable repos and version choices through the desktop. Bisect isolated a failing revision without changing the original checkout. |
