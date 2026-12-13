@@ -15,10 +15,17 @@ pub(super) struct LineHunk<'a> {
 }
 
 impl<'a> LineHunk<'a> {
-    fn extend(&mut self, kind: DiffLineKind, lines: impl Iterator<Item = &'a [u8]>) {
+    fn extend(
+        &mut self,
+        kind: DiffLineKind,
+        lines: impl Iterator<Item = &'a [u8]>,
+        remaining: &mut usize,
+    ) {
         let start = self.lines.len();
-        self.lines.extend(lines.map(|line| (kind, line)));
+        self.lines
+            .extend(lines.take(*remaining).map(|line| (kind, line)));
         let n = self.lines.len() - start;
+        *remaining -= n;
         if kind != DiffLineKind::Added {
             self.left_line_range.end += n;
         }
@@ -33,8 +40,39 @@ pub(super) fn line_hunks<'a>(
     new: &'a [u8],
     mode: LineCompareMode,
 ) -> Vec<LineHunk<'a>> {
+    limited_line_hunks(old, new, mode, usize::MAX)
+}
+
+/// Keep the split verifier unbounded within its file limit. Preview and
+/// review only need their line budget plus one line to detect truncation.
+/// A byte budget alone still allows millions of short lines.
+pub(super) fn limited_line_hunks<'a>(
+    old: &'a [u8],
+    new: &'a [u8],
+    mode: LineCompareMode,
+    limit: usize,
+) -> Vec<LineHunk<'a>> {
     let diff = diff_by_line([old, new], &mode);
-    from_ranges(old, new, diff.hunk_ranges())
+    from_ranges(old, new, diff.hunk_ranges(), limit)
+}
+
+/// Consume whole lines without storing their offsets. This includes the
+/// newline on the last line taken, if there is one.
+pub(super) fn take_lines<'a>(text: &mut &'a [u8], count: usize) -> &'a [u8] {
+    if count == 0 {
+        return &[];
+    }
+    let end = memchr::memchr_iter(b'\n', text)
+        .nth(count - 1)
+        .map_or(text.len(), |pos| pos + 1);
+    let (lines, tail) = text.split_at(end);
+    *text = tail;
+    lines
+}
+
+pub(super) fn count_lines(bytes: &[u8]) -> usize {
+    memchr::memchr_iter(b'\n', bytes).count()
+        + usize::from(bytes.last().is_some_and(|&b| b != b'\n'))
 }
 
 /// Layout from jj's byte ranges. A background scan of the same pair can
@@ -43,6 +81,7 @@ pub(super) fn from_ranges<'a>(
     old: &'a [u8],
     new: &'a [u8],
     ranges: impl Iterator<Item = jj_lib::diff::DiffHunkRange>,
+    mut remaining: usize,
 ) -> Vec<LineHunk<'a>> {
     use DiffLineKind::*;
     let mut hunks = Vec::new();
@@ -50,26 +89,40 @@ pub(super) fn from_ranges<'a>(
     let mut parts = ranges.peekable();
     let newline = |b: &u8| *b == b'\n';
     while let Some(part) = parts.next() {
+        if remaining == 0 {
+            break;
+        }
         if part.kind == DiffHunkKind::Different {
             current.extend(
                 Removed,
                 old[part.ranges[0].clone()].split_inclusive(newline),
+                &mut remaining,
             );
-            current.extend(Added, new[part.ranges[1].clone()].split_inclusive(newline));
+            current.extend(
+                Added,
+                new[part.ranges[1].clone()].split_inclusive(newline),
+                &mut remaining,
+            );
             continue;
         }
-        let mut lines = new[part.ranges[1].clone()].split_inclusive(newline);
+        let mut text = &new[part.ranges[1].clone()];
         if !current.lines.is_empty() {
-            current.extend(Context, lines.by_ref().take(DIFF_CONTEXT_LINES));
+            let context = take_lines(&mut text, DIFF_CONTEXT_LINES);
+            current.extend(Context, context.split_inclusive(newline), &mut remaining);
         }
-        let remaining = lines.clone().count();
+        let lines = count_lines(text);
         let keep = if parts.peek().is_some() {
             DIFF_CONTEXT_LINES
         } else {
             0
         };
-        let skip = remaining.saturating_sub(keep);
+        let skip = lines.saturating_sub(keep);
         if skip > 0 {
+            if keep == 0 {
+                text = &[];
+            } else {
+                take_lines(&mut text, skip);
+            }
             let left = current.left_line_range.end + skip;
             let right = current.right_line_range.end + skip;
             if !current.lines.is_empty() {
@@ -81,7 +134,7 @@ pub(super) fn from_ranges<'a>(
                 lines: Vec::new(),
             };
         }
-        current.extend(Context, lines.skip(skip));
+        current.extend(Context, text.split_inclusive(newline), &mut remaining);
     }
     if !current.lines.is_empty() {
         hunks.push(current);
@@ -528,6 +581,30 @@ mod tests {
     use jj_lib::diff_presentation::unified::{unified_diff_hunks, DiffLineType};
 
     #[test]
+    fn consuming_lines_preserves_every_byte_and_the_unterminated_tail() {
+        for text in ["", "\n", "\n\nx", "\r\n", "a\nb\n", "é\r\n🍎\n\n雪"] {
+            for n in 0..=8 {
+                let mut tail = text.as_bytes();
+                let got = take_lines(&mut tail, n);
+                let expected: String = text.split_inclusive('\n').take(n).collect();
+                assert_eq!(got, expected.as_bytes());
+                assert_eq!(tail, &text.as_bytes()[expected.len()..]);
+            }
+        }
+    }
+
+    #[test]
+    fn previews_only_materialize_the_requested_prefix_of_a_huge_hunk() {
+        let blank = vec![b'\n'; 4 << 20];
+        for (a, b) in [(&blank[..], &[][..]), (&[][..], &blank[..])] {
+            let page = limited_line_hunks(a, b, LineCompareMode::Exact, 21);
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].lines.len(), 21);
+            assert!(page[0].lines.capacity() < 64);
+        }
+    }
+
+    #[test]
     fn hunks_match_jj_at_context_boundaries_and_eof() {
         for n in 0..=10 {
             let gap = "same\r\n".repeat(n);
@@ -548,6 +625,21 @@ mod tests {
                 );
                 let got = line_hunks(a.as_bytes(), b.as_bytes(), mode);
                 assert_eq!(got.len(), want.len());
+                let len = got.iter().map(|h| h.lines.len()).sum::<usize>();
+                for limit in 0..=len + 1 {
+                    let short = limited_line_hunks(a.as_bytes(), b.as_bytes(), mode, limit);
+                    assert!(short.len() <= got.len());
+                    let mut consumed = 0;
+                    for (full, partial) in got.iter().zip(&short) {
+                        let n = full.lines.len().min(limit - consumed);
+                        assert!(n > 0);
+                        assert_eq!(partial.lines, full.lines[..n]);
+                        assert_eq!(partial.left_line_range.start, full.left_line_range.start);
+                        assert_eq!(partial.right_line_range.start, full.right_line_range.start);
+                        consumed += n;
+                    }
+                    assert_eq!(consumed, limit.min(len));
+                }
                 for (h, expected) in got.iter().zip(want) {
                     assert_eq!(h.left_line_range, expected.left_line_range);
                     assert_eq!(h.right_line_range, expected.right_line_range);

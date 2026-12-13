@@ -112,7 +112,8 @@ impl DiffSession {
         {
             return Ok(file);
         }
-        let hunks = hunks::line_hunks(&old, &new, LineCompareMode::Exact);
+        let hunks =
+            hunks::limited_line_hunks(&old, &new, LineCompareMode::Exact, MAX_DIFF_TOTAL_LINES + 1);
         if hunks.iter().map(|h| h.lines.len()).sum::<usize>() > MAX_DIFF_TOTAL_LINES {
             return Ok(file);
         }

@@ -73,7 +73,7 @@ impl Summary {
                 continue;
             }
             for (i, side) in hunk.contents.into_iter().enumerate() {
-                let n = count_lines(side);
+                let n = hunks::count_lines(side) as u32;
                 if changed {
                     count[i] += n;
                     if indexable && n >= 3 {
@@ -96,11 +96,6 @@ impl Summary {
             ranges,
         }
     }
-}
-
-fn count_lines(bytes: &[u8]) -> u32 {
-    memchr::memchr_iter(b'\n', bytes).count() as u32
-        + u32::from(bytes.last().is_some_and(|&b| b != b'\n'))
 }
 
 impl DiffSession {
@@ -158,7 +153,7 @@ mod tests {
     fn counts_empty_and_unterminated_lines_as_the_rendered_diff_does() {
         for bytes in ["", "\n", "\r\n\r\n", "abc", "a\nb\n", "a\nb\nc", "é🇨🇦\n\r"] {
             assert_eq!(
-                count_lines(bytes.as_bytes()) as usize,
+                hunks::count_lines(bytes.as_bytes()),
                 bytes.split_inclusive('\n').count()
             );
         }

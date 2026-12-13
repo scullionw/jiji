@@ -41,51 +41,71 @@ const DEMOTE_CHANGED_FRACTION: f64 = 0.8;
 /// else as one flat segment. `pair` holds the counterpart's index into
 /// the same slice.
 pub fn refine_lines(lines: &[(DiffLineKind, String)]) -> Vec<DiffLine> {
-    let mut out: Vec<DiffLine> = lines
-        .iter()
-        .map(|(kind, text)| DiffLine {
-            kind: *kind,
-            segments: if text.is_empty() {
-                Vec::new()
+    refine_owned(lines.iter().cloned())
+}
+
+/// The display reader already owns the strings. Move them directly into
+/// the final lines so a file addition needs no second copy or pair table.
+pub(crate) fn refine_owned(
+    lines: impl IntoIterator<Item = (DiffLineKind, String)>,
+) -> Vec<DiffLine> {
+    let mut out: Vec<_> = lines
+        .into_iter()
+        .map(|(kind, text)| {
+            if text.is_empty() {
+                DiffLine {
+                    kind,
+                    segments: Vec::new(),
+                    pair: None,
+                }
             } else {
-                vec![DiffSegment {
-                    text: text.clone(),
-                    changed: *kind != DiffLineKind::Context,
-                }]
-            },
-            pair: None,
+                DiffLine::plain(kind, text)
+            }
         })
         .collect();
     let mut i = 0;
-    while i < lines.len() {
-        if lines[i].0 == DiffLineKind::Context {
+    while i < out.len() {
+        if out[i].kind == DiffLineKind::Context {
             i += 1;
             continue;
         }
         let start = i;
-        while i < lines.len() && lines[i].0 != DiffLineKind::Context {
+        let first = out[i].kind;
+        let mut mixed = false;
+        while i < out.len() && out[i].kind != DiffLineKind::Context {
+            mixed |= out[i].kind != first;
             i += 1;
         }
-        refine_block(lines, &mut out, start..i);
+        if mixed {
+            refine_block(&mut out, start..i);
+        }
     }
     out
 }
 
-fn refine_block(lines: &[(DiffLineKind, String)], out: &mut [DiffLine], block: Range<usize>) {
+/// A block is initially flat. Each pair contains two distinct indices
+/// used exactly once by the alignment.
+fn refine_block(out: &mut [DiffLine], block: Range<usize>) {
+    fn text(line: &DiffLine) -> &str {
+        line.segments.first().map_or("", |s| &s.text)
+    }
     let removed_idx: Vec<usize> = block
         .clone()
-        .filter(|&k| lines[k].0 == DiffLineKind::Removed)
+        .filter(|&k| out[k].kind == DiffLineKind::Removed)
         .collect();
     let added_idx: Vec<usize> = block
-        .filter(|&k| lines[k].0 == DiffLineKind::Added)
+        .filter(|&k| out[k].kind == DiffLineKind::Added)
         .collect();
-    let removed: Vec<&str> = removed_idx.iter().map(|&k| lines[k].1.as_str()).collect();
-    let added: Vec<&str> = added_idx.iter().map(|&k| lines[k].1.as_str()).collect();
-    for (r, a) in pair_lines(&removed, &added) {
+    let pairs = {
+        let removed: Vec<&str> = removed_idx.iter().map(|&k| text(&out[k])).collect();
+        let added: Vec<&str> = added_idx.iter().map(|&k| text(&out[k])).collect();
+        pair_lines(&removed, &added)
+    };
+    for (r, a) in pairs {
         let (ri, ai) = (removed_idx[r], added_idx[a]);
         out[ri].pair = Some(ai as u32);
         out[ai].pair = Some(ri as u32);
-        if let Some((old_segs, new_segs)) = pair_segments(removed[r], added[a]) {
+        if let Some((old_segs, new_segs)) = pair_segments(text(&out[ri]), text(&out[ai])) {
             out[ri].segments = old_segs;
             out[ai].segments = new_segs;
         }

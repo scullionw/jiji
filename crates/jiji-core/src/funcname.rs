@@ -50,7 +50,16 @@ pub fn enclosing_symbol(
     family: FuncFamily,
 ) -> Option<String> {
     let upto = hunk_start.min(lines.len());
-    for raw in lines[..upto].iter().rev() {
+    nearest(lines[..upto].iter().rev().copied(), family)
+}
+
+/// Search backwards through the lines since the previous hunk. A
+/// streaming caller can walk a byte slice without an index per line.
+pub(crate) fn nearest<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    family: FuncFamily,
+) -> Option<String> {
+    for raw in lines {
         let line = String::from_utf8_lossy(raw);
         if declares(line.trim_start(), &line, family) {
             let label: String = line.trim().chars().take(120).collect();

@@ -104,6 +104,41 @@ fn dense_changes_keep_exact_counts_and_can_reopen_the_last_file() {
 }
 
 #[test]
+fn a_million_short_lines_have_exact_counts_and_a_bounded_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_test_repo(root);
+    write_repo_config(root, "snapshot.max-new-file-size = \"4MiB\"\n");
+    let backend = test_backend();
+    let mut text = vec![b'\n'; 1 << 20];
+    text.extend(b"unterminated");
+    std::fs::write(root.join("blank.rs"), text).unwrap();
+    let view = pinned(&backend, root);
+    let stop = AtomicBool::new(false);
+    let before = view.stats(&stop).unwrap().unwrap();
+    assert_eq!(
+        before,
+        [DiffStat::Text {
+            added: (1 << 20) + 1,
+            removed: 0
+        }]
+    );
+    let expanded = view.page(0..1, true, &stop).unwrap().unwrap();
+    let FileDiffContent::Text {
+        hunks,
+        truncated,
+        gaps,
+    } = &expanded.files[0].content
+    else {
+        panic!("expected an explicit text preview");
+    };
+    assert!(*truncated && gaps.is_empty());
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].lines.len(), 100_000);
+    assert_eq!(view.stats(&stop).unwrap().unwrap(), before);
+}
+
+#[test]
 fn a_large_text_file_is_available_by_explicit_request() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

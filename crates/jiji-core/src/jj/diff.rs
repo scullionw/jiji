@@ -129,6 +129,14 @@ struct DiffBudget {
 }
 
 impl DiffBudget {
+    fn keep_bytes(&mut self, bytes: &[u8]) -> String {
+        if bytes.len() > self.context {
+            self.skipped_context = true;
+            return String::new();
+        }
+        self.keep(String::from_utf8_lossy(bytes).into_owned())
+    }
+
     fn keep(&mut self, text: String) -> String {
         if text.len() > self.context {
             self.skipped_context = true;
@@ -203,9 +211,9 @@ fn diff_parts(
         r.last()
             .is_some_and(|part| part.ranges[0].end == old.len() && part.ranges[1].end == new.len())
     }) {
-        hunks::from_ranges(old, new, parts.iter().cloned())
+        hunks::from_ranges(old, new, parts.iter().cloned(), budget.lines + 1)
     } else {
-        hunks::line_hunks(old, new, mode)
+        hunks::limited_line_hunks(old, new, mode, budget.lines + 1)
     };
 
     // Hunk labels come from the side that still has content: the new
@@ -213,16 +221,7 @@ fn diff_parts(
     let family = crate::funcname::FuncFamily::of(path.as_internal_file_string());
     let label_old_side =
         right.content.contents.is_empty() && !left.content.contents.is_empty();
-    let label_lines: Vec<&[u8]> = if family.is_some() {
-        let side: &[u8] = if label_old_side {
-            left.content.contents.as_ref()
-        } else {
-            right.content.contents.as_ref()
-        };
-        side.split(|&b| b == b'\n').collect()
-    } else {
-        Vec::new()
-    };
+    let mut label_text: &[u8] = if label_old_side { old } else { new };
 
     let mut hunks = Vec::new();
     let mut hunks_truncated = false;
@@ -249,42 +248,36 @@ fn diff_parts(
             };
             // Hunk starts are ordered on either side. If there is no new
             // declaration between them, the previous hunk's label still applies.
-            if let Some(label) = crate::funcname::enclosing_symbol(
-                &label_lines[previous_start..],
-                start - previous_start,
-                family,
-            ) {
+            let preceding = hunks::take_lines(&mut label_text, start - previous_start);
+            if let Some(label) = crate::funcname::nearest(preceding.rsplit(|&b| b == b'\n'), family)
+            {
                 context = Some(label);
             }
             previous_start = start;
         }
-        let lines: Vec<_> = hunk
+        let lines = hunk
             .lines
             .iter()
             .take(take)
-            .map(|&(kind, bytes)| (kind, line_text(bytes)))
-            .collect();
+            .map(|&(kind, bytes)| (kind, line_text(bytes)));
         hunks.push(DiffHunk {
             old_start: hunk.left_line_range.start as u32 + 1,
             new_start: hunk.right_line_range.start as u32 + 1,
             context: context.clone(),
-            lines: crate::intraline::refine_lines(&lines),
+            lines: crate::intraline::refine_owned(lines),
         });
     }
     let mut gaps = Vec::new();
     if !hunks_truncated && !hunks.is_empty() && budget.context > 0 {
-        let mut lines = right.content.contents.split_inclusive(|b| *b == b'\n');
+        let mut tail: &[u8] = new;
         let mut cursor = 0;
         for hunk in &raw_hunks {
             let range = &hunk.right_line_range;
-            let hidden = lines.by_ref().take(range.start - cursor);
-            gaps.push(budget.keep(hidden.map(String::from_utf8_lossy).collect()));
-            if !range.is_empty() {
-                lines.nth(range.len() - 1);
-            }
+            gaps.push(budget.keep_bytes(hunks::take_lines(&mut tail, range.start - cursor)));
+            hunks::take_lines(&mut tail, range.len());
             cursor = range.end;
         }
-        gaps.push(budget.keep(lines.map(String::from_utf8_lossy).collect()));
+        gaps.push(budget.keep_bytes(tail));
         if gaps.iter().all(String::is_empty) {
             gaps.clear();
         }
@@ -421,7 +414,7 @@ fn conflict_side(base: &[u8], side: &[u8], remaining: &mut usize) -> Option<Vec<
             append(DiffLineKind::Added, part.contents[1])?;
         }
     }
-    Some(crate::intraline::refine_lines(&lines))
+    Some(crate::intraline::refine_owned(lines))
 }
 
 fn line_text(bytes: &[u8]) -> String {
