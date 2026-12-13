@@ -165,6 +165,21 @@ impl WorkbenchView {
             .as_ref()
             .map(|(choice, _)| choice);
         if node.kind != NodeKind::Immutable && node.diverged_here() && !acting {
+            note = note.child(
+                small(
+                    "copy-combine".into(),
+                    "Combine…",
+                    "Combine divergent versions".into(),
+                    t.accent_strong,
+                )
+                .debug_selector(|| "converge-open".into())
+                .tooltip(tooltip(
+                    "Review the result of combining all versions of this change",
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_tray(super::Tray::Converge, window, cx)
+                })),
+            );
             let label = if siblings.len() == 1 && !snapshot.may_hide_descendants() {
                 "Keep both"
             } else {

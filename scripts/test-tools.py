@@ -143,6 +143,27 @@ merge-args = ["tool", "merge", "$base", "$left", "$right", "$output", "--path=$p
     assert (repo / "a").read_bytes() == b"two\n"
     print("Verified jj diff, split and resolve", flush=True)
 
+    # Two independent rewrites from the same operation. Confirming without
+    # resolving the description must leave both visible versions intact.
+    repo = root / "divergent"
+    repo.mkdir()
+    jj("git", "init", "--colocate")
+    (repo / "file").write_text("base\n")
+    jj("describe", "-m", "first")
+    base_op = jj("op", "log", "--no-graph", "-n1", "-T", "id").decode().strip()
+    jj("describe", "-m", "version A")
+    jj("--at-operation", base_op, "describe", "-r", "@", "-m", "version B")
+    assert len(jj("log", "-r", "divergent()", "--no-graph", "-T", 'commit_id ++ "\n"').splitlines()) == 2
+    env.update(JIJI_OPEN=str(repo), JIJI_DATA_DIR=str(root / "isolated"))
+    evidence = root / "choices.json"
+    script = (f"wait=800;click=755,115;wait=500;key=cmd-enter;wait=300;a11y={evidence};"
+              "key=alt-right;wait=400;key=cmd-enter;wait=780")
+    run(exe)
+    assert "Combine divergent versions" in evidence.read_text()
+    assert not jj("log", "-r", "divergent()", "--no-graph", "-T", "commit_id")
+    assert jj("log", "-r", "@", "--no-graph", "-T", "description").strip() == b"version B"
+    print("Verified divergent version choice and convergence", flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

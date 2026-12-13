@@ -139,3 +139,20 @@ text. Rich text and data previews are limited to 2 MiB.
 original commit is still current before writing. Use the operation log to
 undo a save. Unsaved text stays in memory in that tab across navigation.
 Closing the tab or quitting loses unsaved drafts.
+
+## Combine divergent copies
+
+Select a copy marked `??` in the graph and choose **Combine…**. The panel
+uses jj's evolution history to suggest a description, parents, author and
+contents. Compare the versions below the panel, keep one version whole
+or change the result field by field. **Edit** accepts a new description.
+With focus in the panel, `⌥↑` and `⌥↓` move between fields and `⌥←` and
+`⌥→` choose A or B. If you choose different parents for an existing
+version, its edits are reapplied on the chosen parents.
+
+The plan includes copies and dependents outside the graph filter. It lists
+affected workspaces, bookmarks and remaining file conflicts. **Combine**
+writes one successor of every copy. **Combine & resolve** also opens the
+first conflict for editing. To keep both versions independent, use
+**Keep both** on the divergence notice instead. If the operation changed
+while the panel was open, refresh the preview before applying it.

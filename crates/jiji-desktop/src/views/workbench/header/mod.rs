@@ -4,6 +4,7 @@
 //! the diff down rather than float over it.
 
 mod bars;
+mod converge;
 mod merge_tray;
 mod panel;
 mod split_tray;
@@ -66,6 +67,7 @@ pub(super) enum Tray {
     None,
     Edit,
     Compare,
+    Converge,
     Confirm(Confirm),
     Rebase,
     Absorb,
@@ -117,6 +119,7 @@ pub(super) struct HeaderState {
     split_dest: SplitDestination,
     select_all_files: bool,
     pub(super) merge: merge_tray::MergeState,
+    convergence: Option<converge::Panel>,
     diverge_confirm: Option<(CopyAction, String)>,
     diverge_error: Option<String>,
     pub(super) more: PopoverState,
@@ -205,6 +208,7 @@ impl HeaderState {
             split_dest: SplitDestination::Stack,
             select_all_files: false,
             merge: merge_tray::MergeState::new(window, cx),
+            convergence: None,
             diverge_confirm: None,
             diverge_error: None,
             more: PopoverState::new(cx),
@@ -274,6 +278,7 @@ impl WorkbenchView {
         header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
         header.absorb = None;
+        header.convergence = None;
         header.dest = None;
         header.dest_hover = None;
         header.multi = false;
@@ -425,6 +430,7 @@ impl WorkbenchView {
         self.header.tray = Tray::None;
         self.header.rebase_check = None;
         self.header.absorb = None;
+        self.header.convergence = None;
         self.header.error = None;
         self.header.dest_hover = None;
         window.focus(&self.focus, cx);
@@ -462,6 +468,7 @@ impl WorkbenchView {
         header.rebase_mode = RebaseMode::Stack;
         header.rebase_check = None;
         header.absorb = None;
+        header.convergence = None;
         header.split = Rc::default();
         header.review_plan = None;
         header.select_all_files = false;
@@ -495,6 +502,7 @@ impl WorkbenchView {
                 self.focus_filter_or_list(window, cx)
             }
             Tray::Compare => self.focus_filter_or_list(window, cx),
+            Tray::Converge => self.open_convergence(window, cx),
             Tray::Merge => self.open_merge(window, cx),
             Tray::Split => {
                 self.header.split_desc.update(cx, |input, cx| {
@@ -798,6 +806,7 @@ impl WorkbenchView {
         }
         match self.header.tray.clone() {
             Tray::Edit if command => self.save_description(window, cx),
+            Tray::Converge if command => self.submit_convergence(true, window, cx),
             Tray::Confirm(confirm) if command => self.run_confirmed(confirm, window, cx),
             Tray::Rebase => self.submit_rebase(window, cx),
             Tray::Absorb if command => self.submit_absorb(window, cx),
@@ -1424,7 +1433,7 @@ impl WorkbenchView {
                     .child(selectable("body", body.to_owned()).wrap()),
             );
         }
-        if !ranged && node.is_divergent {
+        if !ranged && node.is_divergent && self.header.tray != Tray::Converge {
             header = header.children(self.render_divergence(&snapshot, node, cx));
         }
         if let (false, Some(note)) = (ranged, self.compare_note(&snapshot, node)) {
@@ -1440,6 +1449,7 @@ impl WorkbenchView {
             );
         }
         let tray = match self.header.tray.clone() {
+            Tray::Converge => Some(self.render_convergence(node, window, cx)),
             Tray::Compare => Some(self.render_compare_tray(&snapshot, node, window, cx)),
             Tray::Confirm(confirm) => self.render_confirm_tray(&snapshot, node, confirm, cx),
             Tray::Rebase => Some(self.render_rebase_tray(&snapshot, node, window, cx)),
