@@ -124,6 +124,7 @@ pub(super) struct DiffState {
     slow: bool,
     seq: u64,
     loading: loading::Loading,
+    travel: Option<(std::time::Instant, String, bool)>,
     pub(super) layout: DiffLayout,
     pub(super) ignore_whitespace: bool,
     pub(super) tree_on: bool,
@@ -173,6 +174,7 @@ impl DiffState {
             slow: false,
             seq: 0,
             loading: loading::Loading::default(),
+            travel: None,
             ignore_whitespace: false,
             layout,
             tree_on: store.pref("diff.tree").unwrap_or(true),
@@ -199,6 +201,14 @@ impl DiffState {
             pinned_to: None,
             bounds: Rc::default(),
         }
+    }
+
+    pub(super) fn navigating(&mut self, id: &str, now: std::time::Instant) {
+        let rapid = self
+            .travel
+            .as_ref()
+            .is_some_and(|(last, _, _)| now.duration_since(*last) < Duration::from_millis(75));
+        self.travel = Some((now, id.to_owned(), rapid));
     }
 
     pub(super) fn expanded_file(&self) -> Option<usize> {
@@ -518,8 +528,34 @@ impl WorkbenchView {
         self.refind(cx);
         self.reveal_conflict(cx);
         self.sync_resolve_offer(cx);
-        self.start_loading(cx);
-        self.prefetch_neighbors(cx);
+        // Keep cache hits and the first hunk immediate. During a held
+        // arrow key, coalesce the remaining page, stats and neighbor reads.
+        if self.diff.travel.as_ref().is_some_and(|(last, id, rapid)| {
+            *rapid
+                && Some(id) == self.diff.want.as_ref().map(|k| &k.id)
+                && cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(*last)
+                    < Duration::from_millis(75)
+        }) {
+            let seq = self.diff.seq;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(36))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.diff.seq == seq {
+                        this.start_loading(cx);
+                        this.prefetch_neighbors(cx);
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.start_loading(cx);
+            self.prefetch_neighbors(cx);
+        }
         cx.notify();
     }
 

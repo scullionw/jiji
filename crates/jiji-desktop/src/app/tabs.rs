@@ -261,9 +261,11 @@ impl AppModel {
     pub(super) fn open_repo_into(&mut self, tab_id: u64, path: String, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_by_id(tab_id) {
             tab.opening = Some(path.clone());
+            tab.opening_preview = None;
             tab.ui.error = None;
         }
         cx.notify();
+        self.preview_slow_open(tab_id, path.clone(), cx);
         let opened = self.bg(cx, {
             let path = path.clone();
             move |host| host.open_repo(&path)
@@ -275,12 +277,80 @@ impl AppModel {
         .detach();
     }
 
+    /// Start the real refresh first. Only pay for the parallel recorded
+    /// read if the foreground tab is still waiting after a frame.
+    fn preview_slow_open(&self, tab_id: u64, path: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(12))
+                .await;
+            let Ok(Some(host)) = this.read_with(cx, |this, _| {
+                let tab = this.tab();
+                (tab.id == tab_id && tab.opening.as_ref() == Some(&path) && tab.snapshot.is_none())
+                    .then(|| this.host.clone())
+            }) else {
+                return;
+            };
+            let dir = path.clone();
+            let Ok(preview) = cx
+                .background_spawn(async move {
+                    let root = crate::host::resolve_open_path(&dir);
+                    host.backend()
+                        .open(std::path::Path::new(&root))
+                        .map(Arc::new)
+                })
+                .await
+            else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.show_recorded(tab_id, &path, preview, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn show_recorded(
+        &mut self,
+        tab_id: u64,
+        path: &str,
+        preview: Arc<RepoSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_id != tab_id {
+            return;
+        }
+        let tab = self.tab_mut();
+        if tab.opening.as_deref() != Some(path) || tab.snapshot.is_some() {
+            return;
+        }
+        tab.opening_preview = Some(preview.clone());
+        // The full comparison key includes the recorded operation. Unsaved
+        // edits found by refresh will request a different key.
+        if let Some(head) = preview.operations.first() {
+            self.prefetch_diff(
+                super::DiffKey {
+                    repo: preview.repo_path.clone(),
+                    op: head.id.clone(),
+                    id: preview.working_copy.clone(),
+                    from: None,
+                    ignore_whitespace: false,
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     pub(super) fn finish_open(
         &mut self,
         tab_id: u64,
         result: HostResult<Arc<RepoSnapshot>>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(tab) = self.tab_by_id(tab_id) {
+            tab.opening_preview = None;
+        }
         let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -490,6 +560,29 @@ mod tests {
     fn open(model: &gpui::Entity<AppModel>, paths: &[&String], cx: &mut TestAppContext) {
         let paths = paths.iter().map(PathBuf::from).collect();
         model.update(cx, |model, cx| model.open_paths(paths, cx));
+    }
+
+    #[gpui::test]
+    fn a_recorded_preview_never_becomes_a_live_snapshot_or_replaces_the_open(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = scratch("open-preview");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let preview = Arc::new(jiji_core::mock::mock_snapshot(std::path::Path::new(&repo)));
+        model.update(cx, |m, cx| {
+            let id = m.active_id;
+            m.tab_mut().opening = Some(repo.clone());
+            m.show_recorded(id, "elsewhere", preview.clone(), cx);
+            assert!(m.tab().opening_preview.is_none());
+            m.show_recorded(id, &repo, preview.clone(), cx);
+            assert!(m.tab().opening_preview.is_some());
+            assert!(m.snapshot().is_none() && m.repo_path().is_none());
+            let live = Arc::new((*preview).clone());
+            m.finish_open(id, Ok(live.clone()), cx);
+            m.show_recorded(id, &repo, preview, cx);
+            assert!(m.tab().opening_preview.is_none());
+            assert!(Arc::ptr_eq(m.snapshot().unwrap(), &live));
+        });
     }
 
     #[gpui::test]

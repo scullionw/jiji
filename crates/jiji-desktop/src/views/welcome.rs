@@ -169,6 +169,65 @@ impl Render for WelcomeView {
         // for that itself, so the pane's height is stated.
         let pane_height = f32::from(window.viewport_size().height) - TITLEBAR_H - STATUSBAR_H - 2.;
         let model = self.app.read(cx);
+        if let Some(recorded) = &model.tab().opening_preview {
+            // Keep this distinct from the active graph. The working copy
+            // and Git refs may both have moved since the recorded operation.
+            let mut preview = v_flex()
+                .size_full()
+                .p(px(22.))
+                .gap(px(6.))
+                .overflow_hidden()
+                .text_size(px(TEXT_M))
+                .text_color(t.text1)
+                .child(
+                    div()
+                        .text_size(px(TEXT_L))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(recorded.repo_name.clone()),
+                )
+                .child(
+                    div()
+                        .id("opening-recorded")
+                        .status("Checking working copy")
+                        .pb(px(10.))
+                        .text_color(t.text2)
+                        .child("Last recorded changes · Checking working copy…"),
+                );
+            for node in recorded.nodes.iter().take(22) {
+                let selected = node.id == recorded.working_copy;
+                let title = node
+                    .description
+                    .lines()
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("No description yet");
+                preview = preview.child(
+                    h_flex()
+                        .h(px(25.))
+                        .gap(px(10.))
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .text_color(if selected { t.accent } else { t.text3 })
+                                .child(if selected { "@" } else { "●" }),
+                        )
+                        .child(
+                            div()
+                                .font_family(t.mono.clone())
+                                .text_color(t.accent_strong)
+                                .child(node.change_id.clone()),
+                        )
+                        .child(div().min_w_0().flex_1().child(truncated(title.to_owned())))
+                        .child(
+                            div()
+                                .text_color(t.text2)
+                                .child(truncated(node.bookmarks.join(", "))),
+                        ),
+                );
+            }
+            return preview;
+        }
         let opening = model.tab().opening.is_some();
         let error = model.ui().error.as_ref().map(|e| e.message.clone());
         let recents = model.recent_repos.clone();

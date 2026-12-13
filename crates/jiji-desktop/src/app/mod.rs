@@ -225,6 +225,9 @@ pub struct Tab {
     /// The path an open in flight is bringing into this tab. The tab is
     /// spoken for from the moment the open starts, not from when it lands.
     pub opening: Option<String>,
+    /// A read-only glimpse of the recorded operation while the first disk
+    /// scan runs. Never a session snapshot, selection or mutation target.
+    pub opening_preview: Option<Arc<RepoSnapshot>>,
     /// Whether the tab ever showed a selection of its own.
     seen: bool,
 }
@@ -513,6 +516,7 @@ impl AppModel {
             snapshot: None,
             ui: TabUi::default(),
             opening: None,
+            opening_preview: None,
             seen: false,
         });
         id
