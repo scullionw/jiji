@@ -437,3 +437,77 @@ fn cold_and_warm_scans_preserve_the_same_move_across_worker_batches() {
         }
     }
 }
+
+#[test]
+fn sparse_edited_renames_agree_with_the_full_backend_including_ties_and_repeated_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    let (old, new) = (root.join("old"), root.join("new"));
+    std::fs::create_dir(&old).unwrap();
+    let body = |i: usize, edited: bool| {
+        // Disjoint groups, two plausible sources within many groups, a
+        // final unterminated line and exact matches at the 50% boundary.
+        let group = i / 4;
+        if i < 3 {
+            let retained = 49 + i;
+            let shared = format!("{i:0width$}\n", width = retained - 1);
+            let extra = if edited { "n" } else { "o" };
+            return shared + &extra.repeat(100 - retained);
+        }
+        let mut s = String::new();
+        for n in 0..12 {
+            let line = match i % 4 {
+                0 | 1 if n < 9 => format!("same group {group:04} {n:02}"),
+                2 if n < 6 => format!("shared part {i:03} {n:02}"),
+                3 if n < 8 => format!("repeated line {group:04}"),
+                _ => format!(
+                    "{} item {i:04} {n:02}",
+                    if edited { "after" } else { "prior" }
+                ),
+            };
+            s.push_str(&line);
+            if n != 11 {
+                s.push_str(if group.is_multiple_of(2) { "\n" } else { "\r\n" });
+            }
+        }
+        s
+    };
+    for i in 0..112 {
+        std::fs::write(old.join(format!("pair{i:03}.txt")), body(i, false)).unwrap();
+    }
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    std::fs::rename(&old, &new).unwrap();
+    for i in 0..112 {
+        std::fs::write(new.join(format!("pair{i:03}.txt")), body(i, true)).unwrap();
+    }
+    let draft = pinned(&backend, root);
+    assert!(draft.renames_pending());
+    let resolved = draft.resolve_renames().unwrap();
+    assert_eq!(resolved.detail(), draft.full_pairing_for_test(true));
+    assert!(
+        resolved
+            .detail()
+            .files
+            .iter()
+            .filter(|f| f.status == FileStatus::Renamed)
+            .count()
+            >= 80
+    );
+
+    for (i, expected) in [(0, false), (1, true), (2, true)] {
+        let to = format!("new/pair{i:03}.txt");
+        let detail = resolved.detail();
+        let file = detail.files.iter().find(|f| f.path == to).unwrap();
+        assert_eq!(file.status == FileStatus::Renamed, expected);
+    }
+
+    // One modification is enough to add possible copy sources. This
+    // changes the matching problem and must take the original path.
+    std::fs::write(root.join("file.txt"), "unrelated edit\n").unwrap();
+    let with_sources = pinned(&backend, root);
+    let normal = with_sources.resolve_renames().unwrap();
+    assert_eq!(normal.detail(), with_sources.full_pairing_for_test(false));
+}

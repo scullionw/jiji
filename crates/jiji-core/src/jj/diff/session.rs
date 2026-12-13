@@ -15,6 +15,7 @@ use super::*;
 use crate::moves::{Builder as MoveBuilder, Location, MovedBlocks};
 
 mod blobs;
+mod renames;
 mod review;
 mod scan;
 mod summary;
@@ -117,6 +118,10 @@ pub struct DiffSession {
     moves: OnceLock<Arc<MovedBlocks>>,
 }
 
+fn copy_weight(r: &jj_lib::backend::CopyRecord) -> usize {
+    512 + 3 * (r.source.as_internal_file_string().len() + r.target.as_internal_file_string().len())
+}
+
 impl DiffSession {
     pub(in crate::jj) fn open(
         repo: &Arc<ReadonlyRepo>,
@@ -208,12 +213,18 @@ impl DiffSession {
                 .map_err(snapshot_err)?;
             for record in blocking_iter(records) {
                 let record = record.map_err(snapshot_err)?;
-                bytes += 512
-                    + 3 * (record.source.as_internal_file_string().len()
-                        + record.target.as_internal_file_string().len());
+                bytes += copy_weight(&record);
                 copies.add_records([record]);
             }
         }
+        Self::with_records(inputs, copies, bytes)
+    }
+
+    fn with_records(
+        inputs: Arc<Inputs>,
+        copies: CopyRecords,
+        bytes: usize,
+    ) -> Result<Self, BackendError> {
         let entries = Self::index(&inputs, &copies)?;
         if let Some((root, cache)) = &inputs.cache {
             if !inputs.sources.is_empty() {
@@ -337,6 +348,12 @@ impl DiffSession {
                 provisional: false,
                 moves: OnceLock::new(),
             }));
+        }
+        if let Some(records) = renames::isolated(&self.inputs, &self.entries) {
+            let bytes = records.iter().map(copy_weight).sum();
+            let mut copies = CopyRecords::default();
+            copies.add_records(records);
+            return Self::with_records(self.inputs.clone(), copies, bytes).map(Arc::new);
         }
         Self::paired(self.inputs.clone()).map(Arc::new)
     }
