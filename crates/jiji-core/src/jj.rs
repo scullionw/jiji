@@ -74,6 +74,7 @@ use crate::snapshot::*;
 
 mod conflicts;
 mod diff;
+pub use diff::{DiffSession, DiffStat};
 mod graph;
 pub mod hidden;
 mod history;
@@ -123,8 +124,8 @@ const MAX_OPERATIONS: usize = 50;
 const MAX_OP_EFFECTS: usize = 6;
 /// `behind_trunk` is informational; stop counting past this.
 const MAX_BEHIND_COUNT: usize = 999;
-/// Changed-file lists are for inspection, not bulk processing; cap them so a
-/// vendored-dependency commit cannot flood the UI.
+/// The maximum number of paths examined per commit by history search.
+/// Interactive diffs index all paths and budget the content separately.
 const MAX_CHANGED_FILES: usize = 1000;
 /// `trunk_text_file` reads repo docs (a PR template) destined for PR
 /// bodies; anything bigger than this is not a document worth inlining.
@@ -182,6 +183,7 @@ pub struct JjBackend {
     /// the jj CLI; tests pin it so they never read the developer's machine.
     user_config: UserConfigSource,
     operations: operations::Cache,
+    diff_reads: diff::ReadCache,
 }
 
 impl Default for JjBackend {
@@ -195,6 +197,7 @@ impl JjBackend {
         Self {
             user_config,
             operations: operations::Cache::default(),
+            diff_reads: diff::ReadCache::default(),
         }
     }
 
@@ -843,6 +846,24 @@ impl RepoBackend for JjBackend {
         build_compare_diff(&repo, from, to, LineCompareMode::Exact, Comparison::Edits)
     }
 
+    fn diff_session(
+        &self,
+        path: &Path,
+        operation_id: &str,
+        from: Option<&str>,
+        to: &str,
+        ignore_whitespace: bool,
+    ) -> Result<Option<Arc<DiffSession>>, BackendError> {
+        let repo = self.diff_reads.at_operation(self, path, operation_id)?;
+        let mode = if ignore_whitespace {
+            LineCompareMode::IgnoreAllSpace
+        } else {
+            LineCompareMode::Exact
+        };
+        DiffSession::open(&repo, from, to, mode, Comparison::Workbench, true)
+            .map(|session| Some(Arc::new(session)))
+    }
+
     fn diff_at_operation(
         &self,
         path: &Path,
@@ -851,22 +872,13 @@ impl RepoBackend for JjBackend {
         to: &str,
         ignore_whitespace: bool,
     ) -> Result<ChangeDiff, BackendError> {
-        let (_workspace, mut repo) = self.load_repo_at_head(path)?;
-        // Usually the graph still shows the head. If another client
-        // advanced it, resolve both change IDs in the graph's original view.
-        if short_operation_id(repo.op_id()) != operation_id {
-            let operation = resolve_operation(&repo, operation_id)?;
-            repo = pollster::block_on(repo.loader().load_at(&operation)).map_err(snapshot_err)?;
-        }
+        let repo = self.diff_reads.at_operation(self, path, operation_id)?;
         let mode = if ignore_whitespace {
             LineCompareMode::IgnoreAllSpace
         } else {
             LineCompareMode::Exact
         };
-        match from {
-            Some(from) => build_compare_diff(&repo, from, to, mode, Comparison::Workbench),
-            None => build_change_diff(&repo, to, mode),
-        }
+        DiffSession::open(&repo, from, to, mode, Comparison::Workbench, false)?.full()
     }
 
     fn search_history(&self, path: &Path, query: &str) -> Result<HistorySearch, BackendError> {

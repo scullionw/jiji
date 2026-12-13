@@ -30,66 +30,17 @@ fn entry_status(
     }
 }
 
+mod session;
+pub use session::{DiffSession, DiffStat};
+pub(super) use session::ReadCache;
+
 pub(super) fn build_change_detail(
     repo: &Arc<ReadonlyRepo>,
     change_id: &str,
 ) -> Result<ChangeDetail, BackendError> {
-    let repo_ref: &dyn Repo = repo.as_ref();
-    let commit = resolve_change_commit(repo, change_id)?;
-
-    let parent_tree =
-        pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
-    let tree = commit.tree();
-    let copy_records = change_copy_records(repo, &commit, None)?;
-    let mut stream = parent_tree.diff_with_copies(&tree, &EverythingMatcher, &copy_records);
-
-    let mut files = Vec::new();
-    let mut truncated = false;
-    pollster::block_on(async {
-        while let Some(entry) = stream.next().await {
-            if files.len() >= MAX_CHANGED_FILES {
-                truncated = true;
-                break;
-            }
-            let values = entry.values.map_err(snapshot_err)?;
-            let (status, renamed_from) = entry_status(
-                &entry.path,
-                values.before.is_absent(),
-                values.after.is_absent(),
-            );
-            files.push(ChangedFile {
-                path: entry.path.target().as_internal_file_string().to_owned(),
-                status,
-                renamed_from,
-                has_conflict: !values.after.is_resolved(),
-            });
-        }
-        Ok::<_, BackendError>(())
-    })?;
-
-    truncated = truncated
-        || include_conflicts(
-            &tree,
-            &mut files,
-            |f| &f.path,
-            |path, _| {
-                Ok(Some(ChangedFile {
-                    path: path.as_internal_file_string().to_owned(),
-                    status: FileStatus::Modified,
-                    renamed_from: None,
-                    has_conflict: true,
-                }))
-            },
-        )?;
-    if truncated {
-        tracing::warn!(change_id, limit = MAX_CHANGED_FILES, "changed-file list truncated");
-    }
-
-    Ok(ChangeDetail {
-        id: change_id.to_owned(),
-        files,
-        truncated,
-    })
+    Ok(DiffSession::open(
+        repo, None, change_id, LineCompareMode::Exact, Comparison::Trees, false,
+    )?.detail())
 }
 
 pub(super) fn build_change_diff(
@@ -97,20 +48,7 @@ pub(super) fn build_change_diff(
     change_id: &str,
     mode: LineCompareMode,
 ) -> Result<ChangeDiff, BackendError> {
-    let repo_ref: &dyn Repo = repo.as_ref();
-    let commit = resolve_change_commit(repo, change_id)?;
-    let parent_tree =
-        pollster::block_on(commit.parent_tree(repo_ref.index())).map_err(snapshot_err)?;
-    let copy_records = change_copy_records(repo, &commit, None)?;
-    diff_trees(
-        repo,
-        change_id.to_owned(),
-        None,
-        parent_tree,
-        commit.tree(),
-        copy_records,
-        mode,
-    )
+    DiffSession::open(repo, None, change_id, mode, Comparison::Trees, false)?.full()
 }
 
 pub(super) enum Comparison {
@@ -126,160 +64,7 @@ pub(super) fn build_compare_diff(
     mode: LineCompareMode,
     comparison: Comparison,
 ) -> Result<ChangeDiff, BackendError> {
-    let from = resolve_change_commit(repo, from_change_id)?;
-    let to = resolve_change_commit(repo, to_change_id)?;
-    let edits = match comparison {
-        Comparison::Trees => false,
-        Comparison::Edits => true,
-        Comparison::Workbench => from.change_id() == to.change_id(),
-    };
-    let mut copy_records = CopyRecords::default();
-    let before = if edits && from.parent_ids() != to.parent_ids() {
-        // The old commit's copy records include changes to the base. They
-        // do not describe this synthetic tree.
-        pollster::block_on(rebase_to_dest_parent(repo.index(), &[from], &to))
-            .map_err(snapshot_err)?
-    } else {
-        let stream = repo
-            .store()
-            .get_copy_records(None, from.id(), to.id())
-            .map_err(snapshot_err)?;
-        let records: Vec<_> = pollster::block_on(stream.collect());
-        copy_records.add_records(
-            records
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(snapshot_err)?,
-        );
-        from.tree()
-    };
-    diff_trees(
-        repo,
-        to_change_id.to_owned(),
-        Some(from_change_id.to_owned()),
-        before,
-        to.tree(),
-        copy_records,
-        mode,
-    )
-}
-
-/// Streams one tree-to-tree diff into renderable per-file content, under
-/// the same file and line budgets regardless of which comparison asked.
-fn diff_trees(
-    repo: &Arc<ReadonlyRepo>,
-    id: String,
-    from: Option<String>,
-    from_tree: jj_lib::merged_tree::MergedTree,
-    to_tree: jj_lib::merged_tree::MergedTree,
-    copy_records: CopyRecords,
-    mode: LineCompareMode,
-) -> Result<ChangeDiff, BackendError> {
-    let tree_diff = from_tree.diff_with_copies(&to_tree, &EverythingMatcher, &copy_records);
-    let labels = MergeDiff::new(from_tree.labels(), to_tree.labels());
-
-    // Conflicted files materialize with jj's standard markers so the diff
-    // shows what the CLI user would see in the working copy.
-    let materialize_options = ConflictMaterializeOptions {
-        marker_style: ConflictMarkerStyle::Diff,
-        marker_len: None,
-        merge: repo.store().merge_options().clone(),
-    };
-
-    let mut stream = std::pin::pin!(materialized_diff_stream(
-        repo.store(),
-        tree_diff,
-        labels
-    ));
-
-    let mut files = Vec::new();
-    let mut truncated = false;
-    let mut budget = DiffBudget {
-        lines: MAX_DIFF_TOTAL_LINES,
-        images: MAX_IMAGE_TOTAL_BYTES,
-        context: 4 << 20,
-    };
-    pollster::block_on(async {
-        while let Some(entry) = stream.next().await {
-            if files.len() >= MAX_CHANGED_FILES {
-                truncated = true;
-                break;
-            }
-            let values = entry.values.map_err(snapshot_err)?;
-            let (status, renamed_from) = entry_status(
-                &entry.path,
-                values.before.is_absent(),
-                values.after.is_absent(),
-            );
-            let has_conflict = matches!(
-                values.after,
-                MaterializedTreeValue::FileConflict(_) | MaterializedTreeValue::OtherConflict { .. }
-            );
-            let path = entry.path.target();
-            let content = if budget.lines == 0 {
-                FileDiffContent::Omitted
-            } else {
-                file_diff_content(
-                    path,
-                    renamed_from.as_deref(),
-                    values,
-                    &materialize_options,
-                    mode,
-                    &mut budget,
-                )?
-            };
-            files.push(FileDiff {
-                path: path.as_internal_file_string().to_owned(),
-                status,
-                renamed_from,
-                has_conflict,
-                content,
-            });
-        }
-        Ok::<_, BackendError>(())
-    })?;
-
-    truncated = truncated
-        || include_conflicts(
-            &to_tree,
-            &mut files,
-            |f| &f.path,
-            |path, value| {
-                let content = if budget.lines == 0 {
-                    FileDiffContent::Omitted
-                } else {
-                    let Some(file) = pollster::block_on(try_materialize_file_conflict_value(
-                        repo.store(),
-                        path,
-                        value,
-                        to_tree.labels(),
-                    ))
-                    .map_err(snapshot_err)?
-                    else {
-                        return Ok(None);
-                    };
-                    conflict_diff_content(&file, &materialize_options, &mut budget)
-                        .unwrap_or_else(|| unrenderable_conflict_content(&file))
-                };
-                Ok(Some(FileDiff {
-                    path: path.as_internal_file_string().to_owned(),
-                    status: FileStatus::Modified,
-                    renamed_from: None,
-                    has_conflict: true,
-                    content,
-                }))
-            },
-        )?;
-    if truncated {
-        tracing::warn!(change_id = id, limit = MAX_CHANGED_FILES, "diff file list truncated");
-    }
-
-    Ok(ChangeDiff {
-        id,
-        from,
-        files,
-        truncated,
-    })
+    DiffSession::open(repo, Some(from_change_id), to_change_id, mode, comparison, false)?.full()
 }
 
 /// MIME type for paths whose extension marks an image the diff shows
@@ -320,6 +105,7 @@ fn image_side(part: &GitDiffPart, mime: &str, image_budget: &mut usize) -> Optio
 /// Bound cached hidden text separately from rendered lines. A large
 /// change can exhaust this without costing later files their visible hunks.
 struct DiffBudget {
+    file_limit: usize,
     lines: usize,
     images: usize,
     context: usize,
@@ -376,8 +162,8 @@ fn file_diff_content(
             new_size: right.mode.map(|_| right.content.contents.len() as u64),
         });
     }
-    if left.content.contents.len() > MAX_DIFF_FILE_BYTES
-        || right.content.contents.len() > MAX_DIFF_FILE_BYTES
+    if left.content.contents.len() > budget.file_limit
+        || right.content.contents.len() > budget.file_limit
     {
         return Ok(FileDiffContent::TooLarge);
     }
@@ -622,38 +408,4 @@ fn unrenderable_conflict_content(file: &MaterializedFileConflictValue) -> FileDi
         hunks: Vec::new(),
         truncated: false,
     }
-}
-
-/// The parent-relative diff skips conflicts inherited unchanged from a
-/// parent or a merge. Show the same additional files in both views, without
-/// collecting a second list of paths for the common, conflict-free case.
-fn include_conflicts<T>(
-    tree: &MergedTree,
-    files: &mut Vec<T>,
-    name: impl Fn(&T) -> &str,
-    mut build: impl FnMut(&RepoPath, &MergedTreeValue) -> Result<Option<T>, BackendError>,
-) -> Result<bool, BackendError> {
-    if !tree.has_conflict() {
-        return Ok(false);
-    }
-    let seen: HashSet<_> = files.iter().map(&name).collect();
-    let mut extra = Vec::new();
-    let mut truncated = false;
-    for (path, value) in blocking_iter(tree.conflicts()) {
-        let value = value.map_err(snapshot_err)?;
-        if seen.contains(path.as_internal_file_string()) || !file_only_conflict(&value) {
-            continue;
-        }
-        if files.len() + extra.len() >= MAX_CHANGED_FILES {
-            truncated = true;
-            break;
-        }
-        extra.extend(build(&path, &value)?);
-    }
-    if !extra.is_empty() {
-        files.extend(extra);
-        // jj orders paths by component, with '/' before all other bytes.
-        files.sort_by(|a, b| name(a).split('/').cmp(name(b).split('/')));
-    }
-    Ok(truncated)
 }

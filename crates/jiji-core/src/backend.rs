@@ -236,6 +236,19 @@ pub trait RepoBackend: Send + Sync {
         self.compare_diff(path, from, to)
     }
 
+    /// Pin a lazy reader to the snapshot on screen. Static backends can
+    /// supply their entire fixture through `diff_at_operation` instead.
+    fn diff_session(
+        &self,
+        _path: &Path,
+        _operation_id: &str,
+        _from: Option<&str>,
+        _to: &str,
+        _ignore_whitespace: bool,
+    ) -> Result<Option<std::sync::Arc<crate::jj::DiffSession>>, BackendError> {
+        Ok(None)
+    }
+
     /// Read the diff for the snapshot that requested it. Backends with
     /// static diff fixtures can use their ordinary reads. Divergent versions
     /// of the same change are compared as edits on the selected base.

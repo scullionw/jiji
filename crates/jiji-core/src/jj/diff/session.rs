@@ -1,0 +1,497 @@
+//! An immutable index of tree entries. No file contents are read to build it.
+//! A read keeps the actual before/after values, even for a synthetic
+//! interdiff base, so changing the working copy cannot retarget a later page.
+
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use jj_lib::conflicts::materialize_tree_value;
+
+use super::*;
+
+const DEFER_COPY_PAIRS: usize = 10_000;
+/// Larger inputs are only read after an explicit single-file request.
+/// The edit verifier keeps its ordinary limits.
+const EXPANDED_BYTES: usize = 16 << 20;
+const EXPANDED_LINES: usize = 100_000;
+
+/// Share the immutable view of a single operation across neighboring reads.
+/// Never consult this cache for a refresh, an unpinned read, or a write.
+#[derive(Default)]
+pub(in crate::jj) struct ReadCache(Mutex<Option<(PathBuf, Arc<ReadonlyRepo>)>>);
+
+impl ReadCache {
+    pub(in crate::jj) fn at_operation(
+        &self,
+        backend: &JjBackend,
+        path: &Path,
+        op: &str,
+    ) -> Result<Arc<ReadonlyRepo>, BackendError> {
+        if let Some((root, repo)) = &*self.0.lock().unwrap() {
+            if root == path && short_operation_id(repo.op_id()) == op {
+                return Ok(repo.clone());
+            }
+        }
+        let (_workspace, mut repo) = backend.load_repo_at_head(path)?;
+        if short_operation_id(repo.op_id()) != op {
+            let operation = resolve_operation(&repo, op)?;
+            repo = repo
+                .loader()
+                .load_at(&operation)
+                .block_on()
+                .map_err(snapshot_err)?;
+        }
+        *self.0.lock().unwrap() = Some((path.to_owned(), repo.clone()));
+        Ok(repo)
+    }
+}
+
+/// Counts refer to complete text changes. A binary contributes no lines.
+/// A conflict has no single text result to count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffStat {
+    Text { added: u32, removed: u32 },
+    Binary,
+    Unavailable,
+}
+
+struct Inputs {
+    repo: Arc<ReadonlyRepo>,
+    to: Commit,
+    before: MergedTree,
+    after: MergedTree,
+    sources: Vec<CommitId>,
+    id: String,
+    from: Option<String>,
+    mode: LineCompareMode,
+}
+
+struct Entry {
+    path: CopiesTreeDiffEntryPath,
+    values: MergeDiff<MergedTreeValue>,
+    inherited: bool,
+    stat: OnceLock<DiffStat>,
+}
+
+impl Entry {
+    fn metadata(&self) -> ChangedFile {
+        let (status, renamed_from) = entry_status(
+            &self.path,
+            self.values.before.is_absent(),
+            self.values.after.is_absent(),
+        );
+        ChangedFile {
+            path: self.path.target().as_internal_file_string().to_owned(),
+            status,
+            renamed_from,
+            has_conflict: !self.values.after.is_resolved(),
+        }
+    }
+}
+
+pub struct DiffSession {
+    inputs: Arc<Inputs>,
+    entries: Vec<Entry>,
+    provisional: bool,
+}
+
+impl DiffSession {
+    pub(in crate::jj) fn open(
+        repo: &Arc<ReadonlyRepo>,
+        from: Option<&str>,
+        id: &str,
+        mode: LineCompareMode,
+        comparison: Comparison,
+        defer: bool,
+    ) -> Result<Self, BackendError> {
+        let to = resolve_change_commit(repo, id)?;
+        let (before, sources) = if let Some(from) = from {
+            let from = resolve_change_commit(repo, from)?;
+            let edits = match comparison {
+                Comparison::Trees => false,
+                Comparison::Edits => true,
+                Comparison::Workbench => from.change_id() == to.change_id(),
+            };
+            if edits && from.parent_ids() != to.parent_ids() {
+                // The old commit's copy records don't describe this synthetic base.
+                (
+                    rebase_to_dest_parent(repo.index(), &[from], &to)
+                        .block_on()
+                        .map_err(snapshot_err)?,
+                    Vec::new(),
+                )
+            } else {
+                (from.tree(), vec![from.id().clone()])
+            }
+        } else {
+            (
+                to.parent_tree(repo.index())
+                    .block_on()
+                    .map_err(snapshot_err)?,
+                to.parent_ids().to_vec(),
+            )
+        };
+        let inputs = Arc::new(Inputs {
+            repo: repo.clone(),
+            after: to.tree(),
+            to,
+            before,
+            sources,
+            id: id.to_owned(),
+            from: from.map(str::to_owned),
+            mode,
+        });
+        if defer && !inputs.sources.is_empty() {
+            let entries = Self::index(&inputs, &CopyRecords::default())?;
+            let adds = entries
+                .iter()
+                .filter(|e| e.values.before.is_absent())
+                .count();
+            let pairs = adds.saturating_mul(entries.len().saturating_sub(adds));
+            if adds == 0 || pairs > DEFER_COPY_PAIRS {
+                return Ok(Self {
+                    inputs,
+                    entries,
+                    provisional: adds != 0,
+                });
+            }
+        }
+        Self::paired(inputs)
+    }
+
+    fn paired(inputs: Arc<Inputs>) -> Result<Self, BackendError> {
+        let mut copies = CopyRecords::default();
+        for source in &inputs.sources {
+            let records = inputs
+                .repo
+                .store()
+                .get_copy_records(None, source, inputs.to.id())
+                .map_err(snapshot_err)?;
+            for record in blocking_iter(records) {
+                copies.add_records([record.map_err(snapshot_err)?]);
+            }
+        }
+        let entries = Self::index(&inputs, &copies)?;
+        Ok(Self {
+            inputs,
+            entries,
+            provisional: false,
+        })
+    }
+
+    fn index(inputs: &Inputs, copies: &CopyRecords) -> Result<Vec<Entry>, BackendError> {
+        let stream = inputs
+            .before
+            .diff_with_copies(&inputs.after, &EverythingMatcher, copies);
+        let mut entries = Vec::new();
+        for item in blocking_iter(stream) {
+            entries.push(Entry {
+                path: item.path,
+                values: item.values.map_err(snapshot_err)?,
+                inherited: false,
+                stat: OnceLock::new(),
+            });
+        }
+        // A merge may inherit an unchanged conflict from its parents.
+        if inputs.after.has_conflict() {
+            let seen: HashSet<_> = entries.iter().map(|e| e.path.target()).collect();
+            let mut extra = Vec::new();
+            for (path, value) in blocking_iter(inputs.after.conflicts()) {
+                let value = value.map_err(snapshot_err)?;
+                if seen.contains(path.as_ref()) || !file_only_conflict(&value) {
+                    continue;
+                }
+                extra.push(Entry {
+                    path: CopiesTreeDiffEntryPath {
+                        source: None,
+                        target: path,
+                    },
+                    values: MergeDiff::new(value.clone(), value),
+                    inherited: true,
+                    stat: OnceLock::new(),
+                });
+            }
+            if !extra.is_empty() {
+                entries.extend(extra);
+                entries.sort_by(|a, b| a.path.target().cmp(b.path.target()));
+            }
+        }
+        Ok(entries)
+    }
+
+    pub fn detail(&self) -> ChangeDetail {
+        ChangeDetail {
+            id: self.inputs.id.clone(),
+            files: self.entries.iter().map(Entry::metadata).collect(),
+            truncated: false,
+        }
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn path(&self, index: usize) -> Option<&str> {
+        self.entries
+            .get(index)
+            .map(|e| e.path.target().as_internal_file_string())
+    }
+
+    /// The complete count for a previously loaded or counted file, without I/O.
+    pub fn known_stat(&self, index: usize) -> Option<DiffStat> {
+        self.entries.get(index)?.stat.get().copied()
+    }
+
+    /// Read a single entry with an independent budget, by its index in this
+    /// exact session. No lookup by revset or working-copy path is needed.
+    pub fn file(&self, index: usize, expanded: bool) -> Result<FileDiff, BackendError> {
+        let entry = self.entries.get(index).ok_or_else(|| {
+            BackendError::SnapshotFailed("File is outside this comparison".to_owned())
+        })?;
+        let meta = entry.metadata();
+        Ok(FileDiff {
+            path: meta.path,
+            renamed_from: meta.renamed_from,
+            status: meta.status,
+            has_conflict: meta.has_conflict,
+            content: self.content(entry, &mut DiffBudget::new(expanded))?,
+        })
+    }
+
+    pub fn commit_id(&self) -> String {
+        self.inputs.to.id().hex()
+    }
+
+    pub fn change_id(&self) -> String {
+        self.inputs.to.change_id().reverse_hex()
+    }
+
+    /// Until pairing finishes the paths are navigable but read-only.
+    pub fn renames_pending(&self) -> bool {
+        self.provisional
+    }
+
+    pub fn resolve_renames(self: &Arc<Self>) -> Result<Arc<Self>, BackendError> {
+        if !self.provisional {
+            return Ok(self.clone());
+        }
+        Self::paired(self.inputs.clone()).map(Arc::new)
+    }
+
+    fn options(&self) -> ConflictMaterializeOptions {
+        ConflictMaterializeOptions {
+            marker_style: ConflictMarkerStyle::Diff,
+            marker_len: None,
+            merge: self.inputs.repo.store().merge_options().clone(),
+        }
+    }
+
+    fn materialize(&self, entry: &Entry) -> Result<MergeDiff<MaterializedTreeValue>, BackendError> {
+        let store = self.inputs.repo.store();
+        let old = materialize_tree_value(
+            store,
+            entry.path.source(),
+            entry.values.before.clone(),
+            self.inputs.before.labels(),
+        );
+        let new = materialize_tree_value(
+            store,
+            entry.path.target(),
+            entry.values.after.clone(),
+            self.inputs.after.labels(),
+        );
+        let (before, after) = async { futures::try_join!(old, new) }
+            .block_on()
+            .map_err(snapshot_err)?;
+        Ok(MergeDiff::new(before, after))
+    }
+
+    fn content(
+        &self,
+        entry: &Entry,
+        budget: &mut DiffBudget,
+    ) -> Result<FileDiffContent, BackendError> {
+        let path = entry.path.target();
+        let options = self.options();
+        if entry.inherited {
+            let _ = entry.stat.set(DiffStat::Unavailable);
+            let file = try_materialize_file_conflict_value(
+                self.inputs.repo.store(),
+                path,
+                &entry.values.after,
+                self.inputs.after.labels(),
+            )
+            .block_on()
+            .map_err(snapshot_err)?
+            .ok_or_else(|| {
+                BackendError::SnapshotFailed(format!(
+                    "Could not load conflict in {}",
+                    path.as_internal_file_string()
+                ))
+            })?;
+            return Ok(conflict_diff_content(&file, &options, budget)
+                .unwrap_or_else(|| unrenderable_conflict_content(&file)));
+        }
+        let source = entry
+            .path
+            .source
+            .as_ref()
+            .map(|(source, _)| source.as_internal_file_string());
+        let content = file_diff_content(
+            path,
+            source,
+            self.materialize(entry)?,
+            &options,
+            self.inputs.mode,
+            budget,
+        )?;
+        if let Some(stat) = DiffStat::from_content(&content) {
+            let _ = entry.stat.set(stat);
+        }
+        Ok(content)
+    }
+
+    pub(in crate::jj) fn full(&self) -> Result<ChangeDiff, BackendError> {
+        self.page(0..self.file_count(), false, &AtomicBool::new(false))
+            .map(|diff| diff.expect("a synchronous read cannot be cancelled"))
+    }
+
+    /// Always return all paths in canonical order. Only entries in the requested
+    /// range consume the content budget. A cancelled read publishes nothing.
+    pub fn page(
+        &self,
+        range: Range<usize>,
+        expanded: bool,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ChangeDiff>, BackendError> {
+        let mut budget = DiffBudget::new(expanded);
+        let mut files = Vec::with_capacity(self.file_count());
+        for (i, entry) in self.entries.iter().enumerate() {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let meta = entry.metadata();
+            let content = if budget.lines == 0 || !range.contains(&i) {
+                FileDiffContent::Omitted
+            } else {
+                self.content(entry, &mut budget)?
+            };
+            files.push(FileDiff {
+                path: meta.path,
+                renamed_from: meta.renamed_from,
+                status: meta.status,
+                has_conflict: meta.has_conflict,
+                content,
+            });
+        }
+        Ok(Some(ChangeDiff {
+            id: self.inputs.id.clone(),
+            from: self.inputs.from.clone(),
+            files,
+            truncated: false,
+        }))
+    }
+
+    /// Reuse statistics from rendered files. Count untouched paths without
+    /// intraline refinement, layout, hidden context or syntax highlighting.
+    pub fn stats(&self, cancelled: &AtomicBool) -> Result<Option<Vec<DiffStat>>, BackendError> {
+        let mut stats = Vec::with_capacity(self.file_count());
+        for entry in &self.entries {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            if let Some(&stat) = entry.stat.get() {
+                stats.push(stat);
+                continue;
+            }
+            let stat = if !entry.values.after.is_resolved() {
+                DiffStat::Unavailable
+            } else {
+                let sides = self.materialize(entry)?;
+                let options = self.options();
+                let left = git_diff_part(entry.path.source(), sides.before, &options)
+                    .block_on()
+                    .map_err(snapshot_err)?;
+                let right = git_diff_part(entry.path.target(), sides.after, &options)
+                    .block_on()
+                    .map_err(snapshot_err)?;
+                if left.content.is_binary || right.content.is_binary {
+                    DiffStat::Binary
+                } else if left
+                    .content
+                    .contents
+                    .len()
+                    .max(right.content.contents.len())
+                    > EXPANDED_BYTES
+                {
+                    DiffStat::Unavailable
+                } else {
+                    let diff = jj_lib::diff_presentation::diff_by_line(
+                        [&left.content.contents[..], &right.content.contents[..]],
+                        &self.inputs.mode,
+                    );
+                    let mut count = [0u32; 2];
+                    for hunk in diff.hunks().filter(|h| h.kind == DiffHunkKind::Different) {
+                        for (n, side) in count.iter_mut().zip(hunk.contents) {
+                            *n += side.split_inclusive(|b| *b == b'\n').count() as u32;
+                        }
+                    }
+                    DiffStat::Text {
+                        added: count[1],
+                        removed: count[0],
+                    }
+                }
+            };
+            let _ = entry.stat.set(stat);
+            stats.push(stat);
+        }
+        Ok(Some(stats))
+    }
+}
+
+impl DiffStat {
+    pub fn from_content(content: &FileDiffContent) -> Option<Self> {
+        match content {
+            FileDiffContent::Text {
+                hunks,
+                truncated: false,
+                ..
+            } => {
+                let mut added = 0;
+                let mut removed = 0;
+                for line in hunks.iter().flat_map(|h| &h.lines) {
+                    match line.kind {
+                        DiffLineKind::Added => added += 1,
+                        DiffLineKind::Removed => removed += 1,
+                        DiffLineKind::Context => {}
+                    }
+                }
+                Some(Self::Text { added, removed })
+            }
+            FileDiffContent::Binary { .. } | FileDiffContent::Image { .. } => Some(Self::Binary),
+            FileDiffContent::Conflict { .. } => Some(Self::Unavailable),
+            _ => None,
+        }
+    }
+}
+
+impl DiffBudget {
+    fn new(expanded: bool) -> Self {
+        Self {
+            lines: if expanded {
+                EXPANDED_LINES
+            } else {
+                MAX_DIFF_TOTAL_LINES
+            },
+            file_limit: if expanded {
+                EXPANDED_BYTES
+            } else {
+                MAX_DIFF_FILE_BYTES
+            },
+            images: MAX_IMAGE_TOTAL_BYTES,
+            context: 4 << 20,
+        }
+    }
+}
