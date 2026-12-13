@@ -175,3 +175,24 @@ desktop and CLI. In the four-hunk regression, changing the second hunk
 preserved the other three marks, flagged the changed note and relocated
 the untouched note after a line insertion. The test splits the changed
 hunk into its own revision.
+
+[Blocking tools](terminal-tools.md) support jj diff, split and resolve,
+plus Git difftool and mergetool. `scripts/test-tools.py` exercised these
+with jj 0.43 and Git 2.54 on disposable repositories. The local MCP
+server shares the review ledger, checks commit and review versions
+and can create workspaces in an explicitly configured folder.
+
+The highlighter now loads 32 grammars on demand, including Go, C, C++,
+Swift, Java, Bash, Fish, PowerShell, Zig, Nix, Lua, Haskell, Elm, Emacs
+Lisp, Scheme, Racket, Just and Dockerfile. The unstripped headless release
+binary grew from 64.1 MB before MCP and parser additions to 81.3 MB after
+those additions and move navigation.
+
+An arrow beside a moved block jumps to the other end. Use ⌥M in the diff
+to follow it back. Both layouts reached the last file of a 185-file Go
+change from the first one in the window test. The matcher extends unique
+triples of lines with matching content after trimming, with at least 16
+alphanumeric characters across the block. It drops ambiguous matches,
+pure reindentation in place and comparisons exceeding 100,000 candidate
+lines or 12 MiB of candidate text. There are at most 2,048 pairs.
+These hints have no effect on counts or edits.

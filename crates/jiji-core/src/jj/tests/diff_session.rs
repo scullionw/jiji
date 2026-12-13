@@ -221,3 +221,48 @@ fn cache_reuses_only_matching_immutable_content_and_respects_page_limits() {
     assert_eq!(backend.diff_reads.size().0, size.0 + 2);
     assert_eq!(session.file(0, false).unwrap(), first);
 }
+
+#[test]
+fn moved_blocks_reach_other_pages_without_loading_hunks_twice() {
+    use crate::moves::Location;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_test_repo(root);
+    let body = "fn total(values: &[usize]) -> usize {\n    values.iter().sum()\n}\n";
+    std::fs::write(root.join("a.rs"), format!("// before\n{body}")).unwrap();
+    std::fs::write(root.join("z.rs"), "// destination\n\n").unwrap();
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    std::fs::write(root.join("a.rs"), "// before\n").unwrap();
+    std::fs::write(root.join("z.rs"), format!("// destination\n\n{body}")).unwrap();
+    let reader = pinned(&backend, root);
+    let stop = AtomicBool::new(false);
+    let visible = reader.page(0..1, false, &stop).unwrap().unwrap();
+    assert!(matches!(visible.files[1].content, FileDiffContent::Omitted));
+    reader
+        .index_moves(&visible, &AtomicBool::new(true))
+        .unwrap();
+    assert!(reader.moves().is_none());
+    reader.index_moves(&visible, &stop).unwrap();
+    let index = reader.moves().unwrap();
+    let from = Location {
+        file: 0,
+        added: false,
+        line: 2,
+    };
+    let to = Location {
+        file: 1,
+        added: true,
+        line: 3,
+    };
+    assert_eq!(index.at(from).unwrap().other, to);
+    assert_eq!(index.at(to).unwrap().other, from);
+    assert_eq!(
+        reader.known_stat(1),
+        Some(DiffStat::Text {
+            added: 3,
+            removed: 0
+        })
+    );
+}

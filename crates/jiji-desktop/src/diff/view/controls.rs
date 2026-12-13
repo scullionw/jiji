@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ui::{btn, checkbox, h_flex, tooltip};
-use gpui::{size, AnyElement, AvailableSpace, KeyDownEvent};
+use gpui::{div, size, AnyElement, AvailableSpace, KeyDownEvent};
 use RegionChoice::*;
 
 #[derive(Default)]
@@ -299,6 +299,7 @@ impl DiffSurface {
         let top = geo.top - self.scroll_y;
         let edge = (geo.top + HEADER_H).min(top + layout.file_bottom(pinned));
         let pin = layout.file_rows[pinned];
+        let moves = self.moves();
         let rows = std::iter::once(pin).chain(first.max(pin + 1)..layout.rows.len());
         for row in rows {
             let y = top + layout.tops[row];
@@ -400,6 +401,64 @@ impl DiffSurface {
                                 })),
                         )
                 };
+            if let Some(moves) = moves.filter(|m| !m.links().is_empty()) {
+                for cell in layout.rows[row]
+                    .cells()
+                    .filter(|c| c.no > 0 && c.kind != Kind::Context)
+                {
+                    let location = moves::location(file, cell);
+                    let Some(link) = moves.at(location).filter(|l| l.start == location) else {
+                        continue;
+                    };
+                    let Some(destination) = self.doc.files.get(link.other.file) else {
+                        continue;
+                    };
+                    let code = match layout.rows[row] {
+                        Row::Split { .. } if link.start.added => geo.right_code,
+                        Row::Split { .. } => geo.left_code,
+                        _ => geo.full_code,
+                    };
+                    let direction = if link.start.added { "from" } else { "to" };
+                    let label = format!(
+                        "{} lines moved {direction} {}:{} (⌥M)",
+                        link.lines, destination.path, link.other.line
+                    );
+                    let icon = if (link.start.file, link.start.line)
+                        < (link.other.file, link.other.line)
+                    {
+                        IconName::ArrowDown
+                    } else {
+                        IconName::ArrowUp
+                    };
+                    let t = theme(cx);
+                    let target = div()
+                        .bg(if link.start.added {
+                            t.add_gutter
+                        } else {
+                            t.del_gutter
+                        })
+                        .child(
+                            crate::ui::icon_btn(("move", cell.line as usize), icon)
+                                .size(geo.signw, geo.signw.min(13.))
+                                .color(t.accent_strong)
+                                .label(label.clone())
+                                .tooltip(label)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.focus(&this.focus, cx);
+                                    this.reveal_move(link.other, cx);
+                                })),
+                        );
+                    out.place(
+                        target,
+                        point(
+                            px(code - geo.signw),
+                            px(y + (layout.line_h - geo.signw) / 2.),
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            }
             if self.picks.is_some() && model.pickable {
                 for cell in layout.rows[row].cells().filter(|c| c.kind != Kind::Context) {
                     let id = cell.line;

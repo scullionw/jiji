@@ -230,13 +230,22 @@ impl WorkbenchView {
     }
 
     fn count_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(visible) = self.diff.current().cloned() else {
+            return;
+        };
         let load = &mut self.diff.loading;
         if load.counting.is_some() || load.counted {
             return;
         }
         let Some(page) = &load.page else { return };
         let reader = page.reader.clone();
-        if (0..reader.file_count()).all(|i| reader.known_stat(i).is_some()) {
+        if reader.moves().is_some()
+            || (0..reader.file_count()).all(|i| match reader.known_stat(i) {
+                Some(jiji_core::jj::DiffStat::Text { added, removed }) => added.max(removed) < 3,
+                Some(_) => true,
+                None => false,
+            })
+        {
             load.counted = true;
             return;
         }
@@ -253,7 +262,7 @@ impl WorkbenchView {
             }
             let flag = stop.clone();
             let result = cx
-                .background_spawn(async move { reader.stats(&flag) })
+                .background_spawn(async move { reader.index_moves(&visible, &flag) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if stop.load(Ordering::Relaxed) {

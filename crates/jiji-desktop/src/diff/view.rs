@@ -26,6 +26,7 @@ use gpui::{
 use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
+mod moves;
 mod ruler;
 mod search;
 use controls::Controls;
@@ -53,6 +54,7 @@ actions!(
         NextFile,
         PrevFile,
         NextHunk,
+        FollowMove,
         PrevHunk,
     ]
 );
@@ -76,6 +78,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("]", NextFile, diff),
         KeyBinding::new("[", PrevFile, diff),
         KeyBinding::new("alt-]", NextHunk, diff),
+        KeyBinding::new("alt-m", FollowMove, diff),
         KeyBinding::new("alt-[", PrevHunk, diff),
     ]);
 }
@@ -356,6 +359,7 @@ pub struct DiffSurface {
     picks: Option<Rc<split::Selection>>,
     review: Option<Rc<jiji_core::review::Status>>,
     requested_hunk: Option<(usize, usize)>,
+    movement: moves::Navigation,
     query: String,
     /// Non-default layout for folding, inline controls, wrapping or zoom.
     folded: Option<Layout>,
@@ -424,6 +428,7 @@ impl DiffSurface {
             picks: None,
             review: None,
             requested_hunk: None,
+            movement: moves::Navigation::default(),
             query: String::new(),
             folded: None,
             wrap: false,
@@ -474,7 +479,11 @@ impl DiffSurface {
         self.requested_hunk = None;
         self.review = None;
         self.search = search::Search::default();
+        self.movement = moves::Navigation::default();
         self.install_doc(prepared, keep_position, cx);
+        if self.page.is_none() {
+            self.index_local_moves(cx);
+        }
     }
 
     pub fn expansion(&self) -> &Expansion {
@@ -561,6 +570,9 @@ impl DiffSurface {
         self.refreshed_matches(cx);
         if let Some((file, hunk)) = self.requested_hunk.take() {
             self.scroll_to_hunk(file, hunk, cx);
+        }
+        if let Some(target) = self.movement.pending.take() {
+            self.reveal_move(target, cx);
         }
         cx.notify();
     }
@@ -819,6 +831,7 @@ impl DiffSurface {
     /// Bring a file's header to the top of the surface, unfolding it.
     pub fn scroll_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
         self.requested_hunk = None;
+        self.movement.pending = None;
         if file >= self.doc.files.len() {
             return;
         }
@@ -3323,6 +3336,7 @@ impl Render for DiffSurface {
             .on_action(cx.listener(|s, _: &PrevFile, _, cx| s.jump(false, false, cx)))
             .on_action(cx.listener(|s, _: &NextHunk, _, cx| s.jump(true, true, cx)))
             .on_action(cx.listener(|s, _: &PrevHunk, _, cx| s.jump(true, false, cx)))
+            .on_action(cx.listener(|s, _: &FollowMove, _, cx| s.follow_move(cx)))
             .child(DiffElement { view: cx.entity() })
             .when(ringed, |el| {
                 el.child(

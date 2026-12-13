@@ -12,6 +12,8 @@ use jj_lib::conflicts::materialize_tree_value;
 use super::session_cache::{FileCache, Key};
 use super::*;
 
+use crate::moves::{Builder as MoveBuilder, Location, MovedBlocks};
+
 mod review;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
@@ -107,6 +109,7 @@ pub struct DiffSession {
     inputs: Arc<Inputs>,
     entries: Vec<Entry>,
     provisional: bool,
+    moves: OnceLock<Arc<MovedBlocks>>,
 }
 
 impl DiffSession {
@@ -163,6 +166,7 @@ impl DiffSession {
                     inputs,
                     entries,
                     provisional: false,
+                    moves: OnceLock::new(),
                 });
             }
             let entries = Self::index(&inputs, &CopyRecords::default())?;
@@ -176,6 +180,7 @@ impl DiffSession {
                     inputs,
                     entries,
                     provisional: adds != 0,
+                    moves: OnceLock::new(),
                 });
             }
         }
@@ -220,6 +225,7 @@ impl DiffSession {
             inputs,
             entries,
             provisional: false,
+            moves: OnceLock::new(),
         })
     }
 
@@ -324,6 +330,7 @@ impl DiffSession {
                 inputs: self.inputs.clone(),
                 entries: Self::index(&self.inputs, &copies)?,
                 provisional: false,
+                moves: OnceLock::new(),
             }));
         }
         Self::paired(self.inputs.clone()).map(Arc::new)
@@ -484,14 +491,62 @@ impl DiffSession {
     /// Reuse statistics from rendered files. Count untouched paths without
     /// intraline refinement, layout, hidden context or syntax highlighting.
     pub fn stats(&self, cancelled: &AtomicBool) -> Result<Option<Vec<DiffStat>>, BackendError> {
+        self.scan(None, cancelled)
+    }
+
+    pub fn moves(&self) -> Option<&Arc<MovedBlocks>> {
+        self.moves.get()
+    }
+
+    /// Count the remaining edits and identify moved blocks in one pass.
+    /// Reuse rendered hunks on the current page. Unloaded files contribute
+    /// raw runs from the same line diff that produces the totals.
+    pub fn index_moves(
+        &self,
+        visible: &ChangeDiff,
+        cancelled: &AtomicBool,
+    ) -> Result<(), BackendError> {
+        if self.moves.get().is_none() && !self.provisional {
+            self.scan(Some(visible), cancelled)?;
+        }
+        Ok(())
+    }
+
+    fn scan(
+        &self,
+        visible: Option<&ChangeDiff>,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<Vec<DiffStat>>, BackendError> {
+        let mut moves = visible.map(|_| MoveBuilder::default());
         let mut stats = Vec::with_capacity(self.file_count());
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
             if let Some(&stat) = entry.stat.get() {
-                stats.push(stat);
-                continue;
+                let mut ready = true;
+                if let (Some(builder), DiffStat::Text { added, removed }) = (&mut moves, stat) {
+                    if added.max(removed) >= 3 {
+                        if let Some(file) = visible.and_then(|d| d.files.get(index)).filter(|f| {
+                            self.path(index) == Some(&f.path)
+                                && matches!(
+                                    f.content,
+                                    FileDiffContent::Text {
+                                        truncated: false,
+                                        ..
+                                    }
+                                )
+                        }) {
+                            builder.content(index, &file.content);
+                        } else {
+                            ready = false;
+                        }
+                    }
+                }
+                if ready {
+                    stats.push(stat);
+                    continue;
+                }
             }
             let stat = if !entry.values.after.is_resolved() {
                 DiffStat::Unavailable
@@ -520,9 +575,37 @@ impl DiffSession {
                         &self.inputs.mode,
                     );
                     let mut count = [0u32; 2];
-                    for hunk in diff.hunks().filter(|h| h.kind == DiffHunkKind::Different) {
-                        for (n, side) in count.iter_mut().zip(hunk.contents) {
-                            *n += side.split_inclusive(|b| *b == b'\n').count() as u32;
+                    let mut number = [1, 1];
+                    let indexable = moves.is_some()
+                        && left
+                            .content
+                            .contents
+                            .len()
+                            .max(right.content.contents.len())
+                            <= MAX_DIFF_FILE_BYTES;
+                    for hunk in diff.hunks() {
+                        let changed = hunk.kind == DiffHunkKind::Different;
+                        if !changed && !indexable {
+                            continue;
+                        }
+                        for (i, side) in hunk.contents.into_iter().enumerate() {
+                            let n = side.split_inclusive(|b| *b == b'\n').count() as u32;
+                            if changed {
+                                count[i] += n;
+                                if indexable && n >= 3 {
+                                    if let Some(builder) = &mut moves {
+                                        builder.raw(
+                                            Location {
+                                                file: index,
+                                                added: i == 1,
+                                                line: number[i],
+                                            },
+                                            side,
+                                        );
+                                    }
+                                }
+                            }
+                            number[i] += n;
                         }
                     }
                     DiffStat::Text {
@@ -533,6 +616,11 @@ impl DiffSession {
             };
             let _ = entry.stat.set(stat);
             stats.push(stat);
+        }
+        if let Some(builder) = moves {
+            if !cancelled.load(Ordering::Relaxed) {
+                let _ = self.moves.set(Arc::new(builder.finish()));
+            }
         }
         Ok(Some(stats))
     }
