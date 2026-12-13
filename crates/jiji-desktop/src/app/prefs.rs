@@ -783,6 +783,7 @@ impl AppModel {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -860,8 +861,13 @@ mod tests {
         let good = std::fs::read(&file).unwrap();
 
         // Read refused, or the bytes not JSON at all.
-        for how in ["permission", "decode"] {
+        for how in [
+            #[cfg(unix)]
+            "permission",
+            "decode",
+        ] {
             match how {
+                #[cfg(unix)]
                 "permission" => {
                     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap()
                 }
@@ -873,6 +879,7 @@ mod tests {
             // No other device id, and nothing written over the file.
             assert_eq!(store.device_id(), Err(Unreadable), "{how}");
 
+            #[cfg(unix)]
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
             if how == "decode" {
                 assert_ne!(std::fs::read(&file).unwrap(), good);

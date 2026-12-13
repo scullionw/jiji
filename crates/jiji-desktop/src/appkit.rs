@@ -108,6 +108,7 @@ impl Drop for SpellDocument {
 
 /// The byte offset of a UTF-16 offset into `text`, which is how AppKit
 /// counts.
+#[cfg(any(test, target_os = "macos"))]
 fn byte_offset(text: &str, utf16: usize) -> usize {
     let mut units = 0;
     for (index, ch) in text.char_indices() {
@@ -120,6 +121,7 @@ fn byte_offset(text: &str, utf16: usize) -> usize {
 }
 
 /// The UTF-16 offset of a byte offset into `text`.
+#[cfg(any(test, target_os = "macos"))]
 fn utf16_offset(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())]
         .chars()

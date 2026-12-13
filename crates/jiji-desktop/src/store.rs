@@ -331,6 +331,7 @@ impl Store {
 
     /// Take in what an earlier install left, in one write. A preference
     /// set here already keeps its value, and so does a repo's lens.
+    #[cfg(target_os = "macos")]
     pub fn adopt(&mut self, prefs: Map<String, Value>, lenses: Map<String, Value>) {
         let file = &mut self.prefs;
         let writable = file.writable();

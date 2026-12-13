@@ -1,0 +1,13 @@
+[package]
+name = "zed-xim"
+version = "0.3.0"
+publish = false
+license = "FSL-1.1-MIT"
+edition = "2021"
+
+[dependencies]
+published = { package = "zed-xim", version = "=0.4.0-zed" }
+
+[features]
+x11rb-xcb = ["published/x11rb-xcb"]
+x11rb-client = ["published/x11rb-client"]

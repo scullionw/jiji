@@ -20,10 +20,7 @@ jiji-cli = { path = "../jiji-cli" }
 # GPUI's own releases, from github.com/zed-industries/gpui. It is pre-1.0,
 # so a minor release can break API; Cargo.lock holds the release in use.
 gpui = "0.3.0"
-# font-kit: the macOS glyph rasterizer; without it text lays out but never
-# draws. runtime_shaders: compile the Metal shaders at startup instead of at
-# build time, so building needs no Xcode Metal Toolchain component.
-gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+gpui_platform = "0.3.0"
 
 base64.workspace = true
 chrono.workspace = true
@@ -79,10 +76,17 @@ tree-sitter-haskell = "0.24"
 tree-sitter-containerfile = "0.9"
 tree-sitter-just = { package = "codebook-tree-sitter-just", version = "0.1.3" }
 
+# GPUI leaves both Linux display protocols off unless requested.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+
 # Where each display sits in the desktop and at what scale, which GPUI does
 # not say: the Tauri app's saved window is measured in those terms. GPUI's
 # macOS platform builds this crate already.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Rasterize with font-kit and compile Metal at startup so a build
+# needs no optional Xcode Metal Toolchain component.
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 core-graphics = "0.24"
 # The data, strings and dictionaries ImageIO takes, for the image formats
 # the diff decodes through the system (AVIF, HEIC). Built for GPUI already.

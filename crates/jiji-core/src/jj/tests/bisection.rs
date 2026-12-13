@@ -23,6 +23,7 @@ fn history(n: usize) -> (tempfile::TempDir, JjBackend) {
     (dir, b)
 }
 
+#[cfg(unix)]
 fn range() -> Range {
     Range::Between {
         good: "stable".into(),

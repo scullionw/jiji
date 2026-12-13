@@ -41,3 +41,8 @@ thiserror = "2"
 tracing = "0.1"
 url = "2"
 whoami = "1"
+
+# gpui_platform_linux 0.3.0 pins its X11 input method to an unpublished
+# version. Remove the adapter when GPUI depends on the published release.
+[patch.crates-io]
+zed-xim = { path = "crates/xim-compat" }

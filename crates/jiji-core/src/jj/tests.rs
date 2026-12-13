@@ -12191,6 +12191,7 @@ fn resolve_regions_preserves_bytes_rejects_stale_choices_and_undoes_per_file() {
 /// `$4`=output). The script lives outside the workspace so running it
 /// never dirties the working copy. `tool_config` appends extra
 /// `[merge-tools.fake]` keys.
+#[cfg(unix)]
 fn install_fake_merge_tool(root: &Path, scratch: &Path, body: &str, tool_config: &str) {
     let script = scratch.join("fake-merge-tool.sh");
     std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();

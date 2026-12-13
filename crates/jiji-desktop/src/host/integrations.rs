@@ -102,6 +102,7 @@ pub fn open_in_editor(editor: &str, path: &str, line: Option<u32>) -> Result<(),
 }
 
 /// (id, app bundle, label). Bundle names are what `open -a` addresses.
+#[cfg(target_os = "macos")]
 const TERMINALS: &[(&str, &str, &str)] = &[
     ("terminal", "Terminal", "Terminal"),
     ("iterm", "iTerm", "iTerm"),

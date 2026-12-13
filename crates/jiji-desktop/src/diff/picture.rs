@@ -72,7 +72,7 @@ impl Undrawable {
                     "image/x-icon" => "ICO".to_owned(),
                     _ => mime.trim_start_matches("image/").to_uppercase(),
                 };
-                format!("No preview for {kind} on this Mac")
+                format!("No preview for {kind} on this system")
             }
             Undrawable::Corrupt => "This image could not be read".to_owned(),
         }
@@ -388,6 +388,14 @@ mod tests {
         } in FIXTURES
         {
             let picture = Picture::new(format_for(mime).expect(mime), bytes.to_vec());
+            #[cfg(not(target_os = "macos"))]
+            if matches!(mime, "image/avif" | "image/heic") {
+                assert_eq!(
+                    picture.decode(svg.clone()).err(),
+                    Some(Undrawable::Unsupported)
+                );
+                continue;
+            }
             let decoded = picture
                 .decode(svg.clone())
                 .unwrap_or_else(|why| panic!("{mime}: {why:?}"));
@@ -412,7 +420,11 @@ mod tests {
     fn what_does_not_decode_and_what_nothing_reads_say_so(cx: &mut gpui::TestAppContext) {
         let svg = cx.update(|cx| cx.svg_renderer());
         // GPUI's decoder and the system's both refuse what is not a picture.
-        for mime in ["image/png", "image/avif"] {
+        for mime in [
+            "image/png",
+            #[cfg(target_os = "macos")]
+            "image/avif",
+        ] {
             let picture = Picture::new(format_for(mime).unwrap(), b"not a picture".to_vec());
             assert_eq!(
                 picture.decode(svg.clone()).err(),
@@ -450,10 +462,10 @@ mod tests {
         .collect();
         assert_eq!(notes[0], "Too large to preview: over 8.4 MB");
         assert_eq!(notes[1], "Not previewed: this change's images pass 16.8 MB");
-        assert_eq!(notes[2], "No preview for AVIF on this Mac");
+        assert_eq!(notes[2], "No preview for AVIF on this system");
         assert_eq!(
             Undrawable::Unsupported.note("image/x-icon"),
-            "No preview for ICO on this Mac"
+            "No preview for ICO on this system"
         );
         assert_eq!(notes[3], "This image could not be read");
     }

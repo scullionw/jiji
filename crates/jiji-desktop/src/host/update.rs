@@ -670,6 +670,7 @@ mod tests {
     /// signed — what a changed staged file would hold.
     const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM4NDZCQkMzMjEzNjFGRjUKUldUMUh6WWh3N3RHeUhMSnUvUlZCVWNWV25EUjB1N0N4MHhoM2gwQ2hCTE5hdzVjSUhscUc0S1AK";
     const TEST_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUMUh6WWh3N3RHeUtTTGwzWW5helBEc2FMdHpoL0xDeXQveTlRaC9SK0Q2aURXZm9RZTJ5ZDJDb29ibXlmQ0FEeHRSbE9nMGJzUzNuMHFSVWpyQzNVZFFtY25nOFQzTlFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MDM1ODUzCWZpbGU6SmlqaS5hcHAudGFyLmd6CmliM1EwVEpGS0NIRi80VmxsRzc1ZDdZbGVNdysyMWZQNE10MzVlQ3BDc3VwWm1CbGlFSy9HY1Z5VnBVa1pyQk1xSzl4TzJKUXlhclN4VXM3aENxWEF3PT0K";
+    #[cfg(target_os = "macos")]
     const SIGNED_ARCHIVE: &str = "H4sIAAAAAAAC/+3RMQ6CMBiG4c6eoicAKi0cwElu0cQqNaQQWuL1JSYuRDdREt9n+f7tH97GX31mhyEX6ylmtTGPnS33xV1rpYQ04gummOw4vxT/qXn2P/QhuZBivoH+Su2Liv6/6X8M5z4bOh/TJ/tXWr/vX+pF/1KZUsiC/qtLrZOj65yNTqbWJnmzUUZ/Ce60EwAAAAAAAAAAAAAAANi8O+AjFs4AKAAA";
     const OTHER_ARCHIVE: &str = "H4sIAAAAAAAC/+3RTQ7CIBBAYdaeghO0gNAewJW9BYlVMYY2gvH6EhM3je6sP/F9i5nZzeJ14RAqP461mI8qWuduu5juB3drtRbSiTc4p+xP5aX4T929/2qIuY851V/QX2ujGvp/pv86bodqPIaUX9m/sfZ5f2Mn/ZfaGSEV/WcXhywve1+GTzKFXew3CwEAAAAAAAAAAAAAAICfcQXNXVTZACgAAA==";
 
@@ -705,6 +706,7 @@ mod tests {
         std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_untouched_staged_update_installs() {
         let (dir, bundle, staged) = staged_beside_installed("untouched", SIGNED_ARCHIVE);

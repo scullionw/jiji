@@ -28,6 +28,7 @@ mod testing {
 mod theme;
 mod tool;
 mod ui;
+#[cfg(target_os = "macos")]
 mod upgrade;
 mod views;
 
@@ -162,10 +163,15 @@ fn main() {
             ui::motion::hold(cx);
         }
 
-        let mut store = Store::open();
+        let store = Store::open();
         // What the Tauri app left, before anything reads the store: an
         // upstream interval of Off must hold from the first open.
-        upgrade::carry_over(&mut store, cx);
+        #[cfg(target_os = "macos")]
+        let store = {
+            let mut store = store;
+            upgrade::carry_over(&mut store, cx);
+            store
+        };
         // A headless run always starts at the default size: its
         // screenshots should not depend on where a window was last left.
         let saved = store.window().filter(|_| !headless);
