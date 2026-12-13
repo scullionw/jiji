@@ -15,6 +15,7 @@ use crate::ui::{InputEvent, TextInput};
 
 mod preview;
 mod render;
+mod rich;
 use preview::Preview;
 
 pub(super) struct FilePanel {
@@ -28,7 +29,10 @@ pub(super) struct FilePanel {
     comparison: Option<bool>,
     pub(super) comparison_view: Entity<DiffSurface>,
     preview: Option<Preview>,
-    scroll: UniformListScrollHandle,
+    scroll: gpui::ListState,
+    rich_scroll: gpui::ListState,
+    column_page: usize,
+    show_source: bool,
     history_scroll: UniformListScrollHandle,
     revision: Entity<TextInput>,
     editor: Entity<TextInput>,
@@ -123,7 +127,10 @@ impl FilePanel {
             comparison: None,
             comparison_view: cx.new(|cx| DiffSurface::new(false, cx)),
             preview: None,
-            scroll: Default::default(),
+            scroll: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(160.)),
+            rich_scroll: gpui::ListState::new(0, gpui::ListAlignment::Top, gpui::px(160.)),
+            column_page: 0,
+            show_source: false,
             history_scroll: Default::default(),
             revision,
             editor,
@@ -191,6 +198,7 @@ impl WorkbenchView {
         panel.preview = None;
         panel.editing = false;
         panel.error = None;
+        panel.show_source = false;
         panel.revision.update(cx, |i, cx| i.set_text("", cx));
         let Some((rev, path)) = target else { return };
         self.load_file_version(rev, path, cx);
@@ -240,7 +248,7 @@ impl WorkbenchView {
         panel.preview = None;
         panel.comparison = None;
         panel.error = None;
-        panel.scroll = Default::default();
+        panel.column_page = 0;
         let repo = self.snapshot.repo_path.clone();
         let pin = self.app.read(cx).ui().file_pin.clone();
         let task = self.app.read(cx).bg(cx, move |host| {
@@ -266,6 +274,10 @@ impl WorkbenchView {
                 }
                 match result {
                     Ok((version, preview, compare)) => {
+                        panel
+                            .rich_scroll
+                            .reset(preview.rich.as_ref().map_or(0, rich::Rich::len));
+                        panel.scroll.reset(preview.len());
                         panel.preview = Some(preview);
                         match compare {
                             Ok(Some(doc)) => {

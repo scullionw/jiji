@@ -1,15 +1,16 @@
-use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, FontWeight};
+use gpui::{div, list, prelude::*, px, AnyElement, Context, FontWeight};
 use jiji_core::inspect::Version;
 use std::ops::Range;
 
-use super::WorkbenchView;
+use super::{rich::Rich, WorkbenchView};
 use crate::theme::{theme, TEXT_S, TEXT_XS};
-use crate::ui::{h_flex, selectable, vertical_only};
+use crate::ui::{h_flex, selectable};
 
 // Keep the original bytes once. A large source view retains only line
 // offsets and creates elements for rows in the viewport.
 pub(super) struct Preview {
-    lines: Vec<Range<usize>>,
+    lines: Vec<(Option<usize>, Range<usize>)>,
+    pub(super) rich: Option<Rich>,
     truncated: bool,
 }
 
@@ -19,17 +20,34 @@ impl Preview {
         let mut offset = 0;
         let mut truncated = false;
         if let Some(text) = file.text() {
-            for line in text.split_inclusive('\n') {
-                if lines.len() == 100_000 {
-                    truncated = true;
-                    break;
+            'rows: for (number, line) in text.split_inclusive('\n').enumerate() {
+                let mut rest = line.trim_end_matches(['\r', '\n']);
+                let mut start = offset;
+                loop {
+                    if lines.len() == 100_000 {
+                        truncated = true;
+                        break 'rows;
+                    }
+                    let n = rest.floor_char_boundary(4096);
+                    lines.push(((start == offset).then_some(number + 1), start..start + n));
+                    if n == rest.len() {
+                        break;
+                    }
+                    start += n;
+                    rest = &rest[n..];
                 }
-                let end = offset + line.trim_end_matches(['\r', '\n']).len();
-                lines.push(offset..end);
                 offset += line.len();
             }
         }
-        Self { lines, truncated }
+        Self {
+            lines,
+            truncated,
+            rich: Rich::read(file),
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.lines.len() + usize::from(self.truncated)
     }
 }
 
@@ -60,60 +78,59 @@ impl WorkbenchView {
         if selected.bytes.is_empty() {
             return note("Empty file");
         }
+        if let Some(rich) = preview
+            .rich
+            .as_ref()
+            .filter(|_| !panel.show_source || preview.lines.is_empty())
+        {
+            return rich.view(self, cx);
+        }
         if preview.lines.is_empty() {
             return note("Binary file. Pin a revision to compare it.");
         }
-        let count = preview.lines.len() + usize::from(preview.truncated);
-        vertical_only(uniform_list(
-            "file-source",
-            count,
-            cx.processor(|this, range: Range<usize>, _, cx| {
+        list(
+            panel.scroll.clone(),
+            cx.processor(|this, n: usize, _, cx| {
                 let t = theme(cx);
                 let (Some(preview), Some(file)) =
                     (&this.file_panel.preview, &this.file_panel.selected)
                 else {
-                    return vec![];
+                    return div().into_any_element();
                 };
-                range
-                    .map(|n| {
-                        let mut row = h_flex()
-                            .h(px(19.))
-                            .w_full()
-                            .font_family(t.mono.clone())
-                            .text_size(px(TEXT_S));
-                        if let Some(bytes) = preview.lines.get(n) {
-                            let line =
-                                String::from_utf8_lossy(&file.bytes[bytes.clone()]).to_string();
-                            row = row
-                                .child(
-                                    div()
-                                        .w(px(56.))
-                                        .flex_shrink_0()
-                                        .pr(px(10.))
-                                        .text_right()
-                                        .text_color(t.text3)
-                                        .text_size(px(TEXT_XS))
-                                        .child((n + 1).to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .child(selectable(("preview-line", n), line)),
-                                );
-                        } else {
-                            row = row
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.warn)
-                                .child("Preview ends at 100,000 lines.");
-                        }
-                        row
-                    })
-                    .collect()
+                let row = h_flex()
+                    .items_start()
+                    .min_h(px(19.))
+                    .w_full()
+                    .font_family(t.mono.clone())
+                    .text_size(px(TEXT_S));
+                if let Some((number, bytes)) = preview.lines.get(n) {
+                    let line = String::from_utf8_lossy(&file.bytes[bytes.clone()]).into_owned();
+                    row.child(
+                        div()
+                            .w(px(56.))
+                            .flex_shrink_0()
+                            .pr(px(10.))
+                            .text_right()
+                            .text_color(t.text3)
+                            .text_size(px(TEXT_XS))
+                            .child(number.map(|n| n.to_string()).unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .pr(px(8.))
+                            .child(selectable(("preview-line", n), line).wrap()),
+                    )
+                    .into_any_element()
+                } else {
+                    row.font_weight(FontWeight::MEDIUM)
+                        .text_color(t.warn)
+                        .child("Preview ends at 100,000 rows.")
+                        .into_any_element()
+                }
             }),
-        ))
-        .track_scroll(&panel.scroll)
+        )
         .size_full()
         .into_any_element()
     }

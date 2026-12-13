@@ -90,3 +90,32 @@ workspaces. No editor, remote or sign-in is required.
 4. With workspace creation enabled, `workspace_create` accepts a plain
    name, revision and expected commit ID. The folder must be new. It
    creates a working copy on top of the specified revision.
+
+## Inspect a file
+
+With a file in the diff, press **⌘⇧I**. Choose a commit that touched the
+file, or type a revision or bookmark. **Pin version** keeps the exact path
+and commit while you select another version. History follows recorded
+single-parent renames. Browsing leaves the working copy in place. **⌥M**
+in the diff jumps to the other end of a detected move.
+
+The inspector reads at most 16 MiB and displays up to 100,000 source rows.
+Long lines wrap. **Source** switches from a local preview to the original
+text. Rich text and data previews are limited to 2 MiB.
+
+- Markdown and HTML show text, headings, quotes, lists and code. Links
+  and images in markup stay inert.
+- CSV and TSV show four columns at a time. Use the arrows for more.
+  The reader limits tables to 20,000 rows, 128 columns and 100,000 cells.
+- Jupyter notebooks show Markdown, code and saved plain-text output.
+  SARIF shows findings by tool with severity, rule, message and location.
+  XML and binary property lists show keys, arrays and typed values.
+- Raster previews show the first frame, up to 16 megapixels of input.
+  Simple SVGs render locally up to 1 MiB. External references, embedded
+  images, scripts and some advanced effects are excluded.
+
+**Edit** is available for mutable UTF-8 working-copy files up to 1 MiB.
+**Edit markers** works on eligible text conflicts. **⌘S** checks that the
+original commit is still current before writing. Use the operation log to
+undo a save. Unsaved text stays in memory in that tab across navigation.
+Closing the tab or quitting loses unsaved drafts.

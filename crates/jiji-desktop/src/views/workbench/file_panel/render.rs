@@ -217,6 +217,61 @@ impl WorkbenchView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_file(cx))),
                     );
             } else {
+                if let Some(rich) = panel
+                    .preview
+                    .as_ref()
+                    .and_then(|p| p.rich.as_ref())
+                    .filter(|_| panel.comparison.is_none())
+                {
+                    if !panel.show_source && rich.can_page() {
+                        let page = panel.column_page;
+                        let pages = rich.pages();
+                        header = header
+                            .child(
+                                btn("table-prev", "‹")
+                                    .small()
+                                    .disabled(page == 0)
+                                    .tooltip("Previous columns")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let panel = &mut this.file_panel;
+                                        panel.column_page = panel.column_page.saturating_sub(1);
+                                        panel.rich_scroll.remeasure();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(format!("{} / {pages}", page + 1))
+                            .child(
+                                btn("table-next", "›")
+                                    .small()
+                                    .disabled(page + 1 >= pages)
+                                    .tooltip("Next columns")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let panel = &mut this.file_panel;
+                                        panel.column_page = (panel.column_page + 1).min(pages - 1);
+                                        panel.rich_scroll.remeasure();
+                                        cx.notify();
+                                    })),
+                            );
+                    }
+                    if panel.preview.as_ref().is_some_and(|p| p.len() > 0) {
+                        header = header.child(
+                            btn(
+                                "file-source-toggle",
+                                if panel.show_source {
+                                    "Preview"
+                                } else {
+                                    "Source"
+                                },
+                            )
+                            .small()
+                            .tooltip("Switch between the original file and the offline preview")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.file_panel.show_source = !this.file_panel.show_source;
+                                cx.notify();
+                            })),
+                        );
+                    }
+                }
                 if selected.editable {
                     header = header.child(
                         btn(
