@@ -15,6 +15,8 @@ use super::*;
 use crate::moves::{Builder as MoveBuilder, Location, MovedBlocks};
 
 mod review;
+mod summary;
+pub(super) use summary::Summary;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
 /// Larger inputs are only read after an explicit single-file request.
@@ -364,6 +366,23 @@ impl DiffSession {
         Ok(MergeDiff::new(before, after))
     }
 
+    fn file_key(&self, entry: &Entry) -> Option<(&FileCache, Key)> {
+        let (repo, cache) = self.inputs.cache.as_ref()?;
+        let source = entry
+            .path
+            .source
+            .as_ref()
+            .map(|(p, _)| p.as_internal_file_string());
+        let key = Key::new(
+            repo,
+            entry.path.target().as_internal_file_string(),
+            source,
+            &entry.values,
+            self.inputs.mode,
+        )?;
+        Some((cache, key))
+    }
+
     fn content(
         &self,
         entry: &Entry,
@@ -394,24 +413,10 @@ impl DiffSession {
             .path
             .source
             .as_ref()
-            .map(|(source, _)| source.as_internal_file_string());
-        let cache = self
-            .inputs
-            .cache
-            .as_ref()
-            .filter(|_| budget.file_limit == MAX_DIFF_FILE_BYTES)
-            .and_then(|(repo, cache)| {
-                Some((
-                    cache,
-                    Key::new(
-                        repo,
-                        path.as_internal_file_string(),
-                        source,
-                        &entry.values,
-                        self.inputs.mode,
-                    )?,
-                ))
-            });
+            .map(|(p, _)| p.as_internal_file_string());
+        let cache = (budget.file_limit == MAX_DIFF_FILE_BYTES)
+            .then(|| self.file_key(entry))
+            .flatten();
         if let Some(content) = cache
             .as_ref()
             .and_then(|(cache, key)| cache.get(key, budget))
@@ -548,72 +553,11 @@ impl DiffSession {
                     continue;
                 }
             }
-            let stat = if !entry.values.after.is_resolved() {
-                DiffStat::Unavailable
-            } else {
-                let sides = self.materialize(entry)?;
-                let options = self.options();
-                let left = git_diff_part(entry.path.source(), sides.before, &options)
-                    .block_on()
-                    .map_err(snapshot_err)?;
-                let right = git_diff_part(entry.path.target(), sides.after, &options)
-                    .block_on()
-                    .map_err(snapshot_err)?;
-                if left.content.is_binary || right.content.is_binary {
-                    DiffStat::Binary
-                } else if left
-                    .content
-                    .contents
-                    .len()
-                    .max(right.content.contents.len())
-                    > EXPANDED_BYTES
-                {
-                    DiffStat::Unavailable
-                } else {
-                    let diff = jj_lib::diff_presentation::diff_by_line(
-                        [&left.content.contents[..], &right.content.contents[..]],
-                        &self.inputs.mode,
-                    );
-                    let mut count = [0u32; 2];
-                    let mut number = [1, 1];
-                    let indexable = moves.is_some()
-                        && left
-                            .content
-                            .contents
-                            .len()
-                            .max(right.content.contents.len())
-                            <= MAX_DIFF_FILE_BYTES;
-                    for hunk in diff.hunks() {
-                        let changed = hunk.kind == DiffHunkKind::Different;
-                        if !changed && !indexable {
-                            continue;
-                        }
-                        for (i, side) in hunk.contents.into_iter().enumerate() {
-                            let n = side.split_inclusive(|b| *b == b'\n').count() as u32;
-                            if changed {
-                                count[i] += n;
-                                if indexable && n >= 3 {
-                                    if let Some(builder) = &mut moves {
-                                        builder.raw(
-                                            Location {
-                                                file: index,
-                                                added: i == 1,
-                                                line: number[i],
-                                            },
-                                            side,
-                                        );
-                                    }
-                                }
-                            }
-                            number[i] += n;
-                        }
-                    }
-                    DiffStat::Text {
-                        added: count[1],
-                        removed: count[0],
-                    }
-                }
-            };
+            let summary = self.summary(entry, moves.is_some())?;
+            if let Some(builder) = &mut moves {
+                summary.collect_moves(index, builder);
+            }
+            let stat = summary.stat;
             let _ = entry.stat.set(stat);
             stats.push(stat);
         }

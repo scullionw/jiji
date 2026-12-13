@@ -4226,6 +4226,7 @@ dependencies = [
  "gix",
  "jiff 1.1.1",
  "jj-lib",
+ "memchr",
  "notify",
  "pollster 0.4.0",
  "rustix",

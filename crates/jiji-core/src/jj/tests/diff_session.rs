@@ -265,4 +265,75 @@ fn moved_blocks_reach_other_pages_without_loading_hunks_twice() {
             removed: 0
         })
     );
+
+    // Both file numbers shift on the next operation. Off-screen runs
+    // belong to content, never to the index at which it was first seen.
+    std::fs::write(root.join("00"), "unrelated\n").unwrap();
+    let next = pinned(&backend, root);
+    assert!(next.has_cached_summary(2));
+    let empty = next.page(0..0, false, &stop).unwrap().unwrap();
+    next.index_moves(&empty, &stop).unwrap();
+    let shifted = next.moves().unwrap();
+    assert_eq!(
+        shifted.at(Location { file: 1, ..from }).unwrap().other,
+        Location { file: 2, ..to }
+    );
+    assert!(shifted.at(from).is_none());
+}
+
+#[test]
+fn stats_reuse_immutable_pairs_and_separate_whitespace_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_test_repo(root);
+    for name in ["a", "b"] {
+        std::fs::write(root.join(name), "one two\nthree\n").unwrap();
+    }
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    std::fs::write(root.join("a"), "one   two\nthree\n").unwrap();
+    std::fs::write(root.join("b"), "four\n").unwrap();
+    let stop = AtomicBool::new(false);
+    let first = pinned(&backend, root);
+    assert!(!first.has_cached_summary(0));
+    let expected = [
+        DiffStat::Text {
+            added: 1,
+            removed: 1,
+        },
+        DiffStat::Text {
+            added: 1,
+            removed: 2,
+        },
+    ];
+    assert_eq!(first.stats(&stop).unwrap().unwrap(), expected);
+    std::fs::write(root.join("b"), "one two\nthree\nfour").unwrap();
+    let next = pinned(&backend, root);
+    assert!(next.has_cached_summary(0));
+    assert!(!next.has_cached_summary(1));
+    assert_eq!(
+        next.stats(&stop).unwrap().unwrap(),
+        [
+            expected[0],
+            DiffStat::Text {
+                added: 1,
+                removed: 0
+            }
+        ]
+    );
+    let snap = backend.refresh(root).unwrap();
+    let ignored = backend
+        .diff_session(root, &snap.operations[0].id, None, &snap.working_copy, true)
+        .unwrap()
+        .unwrap();
+    assert!(!ignored.has_cached_summary(0));
+    assert_eq!(
+        ignored.stats(&stop).unwrap().unwrap()[0],
+        DiffStat::Text {
+            added: 0,
+            removed: 0
+        }
+    );
+    assert_eq!(first.stats(&stop).unwrap().unwrap(), expected);
 }

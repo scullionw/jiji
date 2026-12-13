@@ -1,4 +1,5 @@
-//! Shared between operation pins, exclusively for complete text diffs.
+//! Shared between operation pins. Patches, summaries and rename pairs have
+//! independent budgets so a full scan cannot evict the visible patches.
 //! Path matters for language-specific context. The two full tree values
 //! (including file modes) keep a rewritten commit from reusing stale hunks.
 
@@ -8,6 +9,7 @@ use std::sync::Mutex;
 
 use clru::{CLruCache, WeightScale};
 
+use super::session::Summary;
 use super::*;
 
 const CACHE_BYTES: usize = 32 << 20;
@@ -64,6 +66,7 @@ impl WeightScale<Key, Arc<Cached>> for Bytes {
 pub(super) struct FileCache(
     Mutex<CLruCache<Key, Arc<Cached>, RandomState, Bytes>>,
     Mutex<Pairs>,
+    Mutex<Summaries>,
 );
 
 impl Default for FileCache {
@@ -76,6 +79,10 @@ impl Default for FileCache {
             Mutex::new(CLruCache::with_scale(
                 NonZeroUsize::new(8 << 20).unwrap(),
                 PairBytes,
+            )),
+            Mutex::new(CLruCache::with_scale(
+                NonZeroUsize::new(8 << 20).unwrap(),
+                SummaryBytes,
             )),
         )
     }
@@ -173,5 +180,25 @@ impl FileCache {
             .lock()
             .unwrap()
             .put_with_weight(pair, (bytes + 512 + 64 * sources.len(), copies));
+    }
+}
+
+struct SummaryBytes;
+impl WeightScale<Key, Arc<Summary>> for SummaryBytes {
+    fn weight(&self, key: &Key, summary: &Arc<Summary>) -> usize {
+        512 + key.path.len() + key.source.as_ref().map_or(0, String::len) + summary.bytes()
+    }
+}
+type Summaries = CLruCache<Key, Arc<Summary>, RandomState, SummaryBytes>;
+
+impl FileCache {
+    pub(super) fn summary(&self, key: &Key) -> Option<Arc<Summary>> {
+        self.2.lock().unwrap().get(key).cloned()
+    }
+
+    pub(super) fn save_summary(&self, key: Key, value: Arc<Summary>) {
+        if SummaryBytes.weight(&key, &value) <= MAX_ENTRY {
+            let _ = self.2.lock().unwrap().put_with_weight(key, value);
+        }
     }
 }
