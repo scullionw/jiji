@@ -32,7 +32,20 @@ jiji review split -m 'Reviewed changes'
 
 A split keeps reviewed edits in the original change and puts the rest on
 top. Pass `--unreviewed` to reverse the selection. Both halves need some
-content. The dry run lists the exact selection. Like jj, review commands
+content. The dry run lists the exact selection. With `--parallel` (or
+**Siblings** in the desktop split tray) the two halves start on the
+same parents. Children inherit both. Bookmarks and the working copy
+follow the unchecked part, so the checked files can disappear from disk.
+Use **Stack** for **Commit selected** on the working copy when you want
+all the files to stay checked out.
+
+To make independent changes out of an existing stack, Shift-click the
+other end or use `⇧↑` and `⇧↓` with focus in the graph. Press `P` or
+choose **Parallelize** to see the consequences before confirming with
+`⌘Enter`. Each change keeps its own edits and bookmarks. Overlaps can
+produce conflicts. Undo restores the original stack in one step.
+
+Like jj, review commands
 snapshot working-copy edits before reading the change. The dry run does
 not split history. Resolve a note with `jiji review resolve ID` and undo
 that decision with `jiji review reopen ID`.

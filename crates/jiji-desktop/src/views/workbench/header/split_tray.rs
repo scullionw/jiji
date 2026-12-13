@@ -4,7 +4,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, Window};
 use jiji_core::snapshot::{GraphNode, RepoSnapshot};
 
-use super::title_or_none;
+use super::{title_or_none, SplitDestination};
 use crate::logic::inspect::{
     bookmarks_at, descendants_of, find_node, move_direction, MoveDirection,
 };
@@ -25,7 +25,10 @@ impl WorkbenchView {
     ) -> AnyElement {
         let t = theme(cx);
         let acting = self.header.acting;
-        let into = self.header.split_into;
+        let dest = self.header.split_dest;
+        let into = dest == SplitDestination::Existing;
+        let sibling = dest == SplitDestination::Sibling;
+        let wc = node.id == snapshot.working_copy;
         let title = self.tray_title(
             &format!("Split **{}**", short_id(&node.id, 4)),
             format!("\u{201c}{}\u{201d}", title_or_none(&node.description)),
@@ -80,28 +83,32 @@ impl WorkbenchView {
         .join(", ");
 
         let this = cx.entity().downgrade();
-        let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap().child(segmented(
-            "split-mode",
-            "Where the checked selection goes",
-            vec![
-                Segment::text(false, "Into a new change"),
-                Segment::text(true, "Into an existing change"),
-            ],
-            &into,
-            cx,
-            move |into, window, cx| {
-                let into = *into;
-                let _ = this.update(cx, |this, cx| {
-                    this.header.split_into = into;
-                    this.header.error = None;
-                    this.header.dest = None;
-                    if into {
-                        this.focus_filter_or_list(window, cx);
-                    }
-                    cx.notify();
-                });
-            },
-        ));
+        let mut controls = h_flex().mt(px(8.)).gap(px(8.)).flex_wrap().child(
+            segmented(
+                "split-mode",
+                "Where the checked selection goes",
+                vec![
+                    Segment::text(SplitDestination::Stack, "Stack"),
+                    Segment::text(SplitDestination::Sibling, "Siblings"),
+                    Segment::text(SplitDestination::Existing, "Move to…"),
+                ],
+                &dest,
+                cx,
+                move |dest, window, cx| {
+                    let dest = *dest;
+                    let _ = this.update(cx, |this, cx| {
+                        this.header.split_dest = dest;
+                        this.header.error = None;
+                        this.header.dest = None;
+                        if dest == SplitDestination::Existing {
+                            this.focus_filter_or_list(window, cx);
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .debug_selector(|| "split-mode".into()),
+        );
         if into {
             controls = controls.children(self.dest_filter(window, cx));
         }
@@ -129,7 +136,7 @@ impl WorkbenchView {
         } else if !into {
             let focused = self.header.split_desc.read(cx).is_focused(window);
             details = details
-                .child(self.label("Description for the first change (checked items)", cx))
+                .child(self.label("Description for the checked items", cx))
                 .child(
                     div()
                         .relative()
@@ -152,17 +159,28 @@ impl WorkbenchView {
                             cx,
                         )),
                 );
+            let where_to = if sibling {
+                "a sibling on the same parents"
+            } else {
+                "a child on top"
+            };
             let mut effect = format!(
-                "Checked items keep **{}**. Unchecked items go on top with the original description.",
+                "Checked items keep **{}**. Unchecked items move to {where_to} with the original description.",
                 short_id(&node.id, 4)
             );
-            if node.id == snapshot.working_copy {
-                effect.push_str(" The working copy follows the top change.");
+            if wc {
+                effect.push_str(if sibling {
+                    " Only the unchecked edits stay in your working copy."
+                } else {
+                    " Working files stay unchanged."
+                });
             }
             if !names.is_empty() {
-                effect.push_str(&format!(" Bookmarks ({names}) follow the top change."));
+                effect.push_str(&format!(" Bookmarks ({names}) follow the unchecked edits."));
             }
-            if !descendants.is_empty() {
+            if sibling {
+                effect.push_str(" Any children inherit both changes.");
+            } else if !descendants.is_empty() {
                 effect.push_str(&format!(
                     " Rebase {}.",
                     counted(descendants.len(), "descendant")
@@ -218,7 +236,7 @@ impl WorkbenchView {
         } else if into {
             "Choose a destination".to_owned()
         } else {
-            "Leave something unchecked for the top change".to_owned()
+            "Leave something unchecked for the other change".to_owned()
         };
         let buttons = vec![
             self.cancel_button("Cancel", cx),
@@ -229,6 +247,8 @@ impl WorkbenchView {
                     (true, false) => "Splitting…",
                     (false, true) if summary.all_covered => "Squash here",
                     (false, true) => "Move here",
+                    (false, false) if sibling => "Split into siblings",
+                    (false, false) if wc => "Commit selected",
                     (false, false) => "Split",
                 },
             )

@@ -471,6 +471,36 @@ impl WorkbenchView {
         let mut items: Vec<(String, bool)> = Vec::new();
         let mut combined = None;
         let (title, go, danger) = match confirm {
+            Confirm::Parallelize => {
+                items.push(("Each change starts from the same base. Any children outside the selection keep their dependencies. Overlapping edits may conflict.".into(), false));
+                if !marks.is_empty() {
+                    items.push((format!("Bookmarks ({names}) follow their changes."), false));
+                }
+                if sources.contains(&snapshot.working_copy) {
+                    items.push((
+                        "Your working copy will contain only its own edits above the shared base."
+                            .into(),
+                        false,
+                    ));
+                }
+                (
+                    self.tray_title(
+                        &format!("Parallelize **{} changes**", ids.len()),
+                        format!("{} → {}", node.id, ids[0]),
+                        cx,
+                    ),
+                    btn(
+                        "confirm-go",
+                        if acting {
+                            "Parallelizing…"
+                        } else {
+                            "Parallelize"
+                        },
+                    )
+                    .primary(),
+                    false,
+                )
+            }
             Confirm::Squash => {
                 let target = if ranged {
                     node
@@ -591,6 +621,7 @@ impl WorkbenchView {
                 )
             }
         };
+        if confirm != Confirm::Parallelize {
         if snapshot.may_hide_descendants() {
             items.push((
                 "Any dependent changes rebase, including those outside this view.".into(),
@@ -618,10 +649,12 @@ impl WorkbenchView {
         } else if dependents.iter().any(|d| d.id == snapshot.working_copy) {
             items.push(("The working copy follows the rebase.".into(), false));
         }
+        }
         let mut tray = self
             .tray(
                 danger,
                 match confirm {
+                    Confirm::Parallelize => "Confirm parallelize",
                     Confirm::Squash => "Confirm squash",
                     Confirm::Abandon => "Confirm abandon",
                 },

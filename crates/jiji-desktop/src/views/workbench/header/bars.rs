@@ -70,10 +70,10 @@ impl WorkbenchView {
         // Keep the selection and its actions together. In a narrow pane
         // the file menu and view controls share their own row.
         let stacked = self.stack_controls(tree);
-        let full_span = (stacked && self.diff_width >= 510.)
-            || (tree.visible() && self.diff_width >= 660.)
-            || self.diff_width >= 850.;
-        let short_span = tree.visible() && self.diff_width >= 590.;
+        let full_span = (stacked && self.diff_width >= 604.)
+            || (tree.visible() && self.diff_width >= 750.)
+            || self.diff_width >= 940.;
+        let short_span = tree.visible() && self.diff_width >= 680.;
         let title = h_flex()
             .h(px(TOOLBAR_H))
             .gap(px(6.))
@@ -88,7 +88,7 @@ impl WorkbenchView {
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label(counted(ids.len(), "change"))
-                    .child(if self.diff_width < 370. {
+                    .child(if self.diff_width < 415. {
                         ids.len().to_string()
                     } else {
                         counted(ids.len(), "change")
@@ -118,6 +118,27 @@ impl WorkbenchView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_tray(Tray::Rebase, window, cx)
                     })),
+            )
+            .child(
+                if self.diff_width < 450. || (!stacked && self.diff_width < 650.) {
+                    icon_btn("range-parallelize", IconName::Branch)
+                        .size(24., 14.)
+                        .disabled(!linear)
+                        .tooltip("Parallelize the selected changes (P)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_tray(Tray::Confirm(Confirm::Parallelize), window, cx)
+                        }))
+                        .into_any_element()
+                } else {
+                    btn("range-parallelize", "Parallelize")
+                        .small()
+                        .disabled(!linear)
+                        .tooltip("Put the selected changes side by side (P)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_tray(Tray::Confirm(Confirm::Parallelize), window, cx)
+                        }))
+                        .into_any_element()
+                },
             )
             .child(
                 btn("range-squash", "Squash")

@@ -96,6 +96,25 @@ fn reviews_are_shared_across_processes_and_split_uses_the_reviewed_commit() {
     assert!(!root.join("with spaces/reviews").exists());
 }
 
+#[test]
+fn a_parallel_review_split_leaves_only_the_other_edits_on_disk() {
+    let dir = fixture();
+    let root = dir.path();
+    assert!(run(root, &["mark", "one file"]).status.success());
+    let plan = run(root, &["split", "--parallel", "--dry-run"]);
+    let json: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(json["parallel"], true);
+    assert!(root.join("with spaces/one file").exists());
+    let result = run(root, &["split", "--parallel", "-m", "Separate"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!root.join("with spaces/one file").exists());
+    assert!(root.join("with spaces/two").exists());
+}
+
 fn mcp(dir: &tempfile::TempDir, options: &[&str], messages: &[Value]) -> Vec<Value> {
     use std::io::Write as _;
     use std::process::Stdio;

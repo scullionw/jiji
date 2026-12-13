@@ -79,8 +79,11 @@ enum Command {
         #[arg(long)]
         after: Option<String>,
     },
-    /// Split reviewed edits into the first change, leaving the rest on top
+    /// Split reviewed edits into a separate change
     Split {
+        /// Create siblings on the original parents instead of a stack
+        #[arg(short, long)]
+        parallel: bool,
         /// Carve out the unreviewed edits instead
         #[arg(long)]
         unreviewed: bool,
@@ -247,6 +250,7 @@ pub(super) fn execute(vcs: &LocalVcs, args: Args, out: &mut Output) -> Result<i3
             resolved: false,
         }),
         Command::Split {
+            parallel,
             unreviewed,
             dry_run,
             message,
@@ -258,7 +262,8 @@ pub(super) fn execute(vcs: &LocalVcs, args: Args, out: &mut Output) -> Result<i3
                 ));
             }
             if dry_run {
-                let mut text = format!("Split plan for {}\n", status.commit_id);
+                let kind = if parallel { "siblings" } else { "stack" };
+                let mut text = format!("Split plan for {} ({kind})\n", status.commit_id);
                 for file in &selection {
                     let _ = writeln!(
                         text,
@@ -270,15 +275,25 @@ pub(super) fn execute(vcs: &LocalVcs, args: Args, out: &mut Output) -> Result<i3
                             .unwrap_or_else(|| "whole file".into())
                     );
                 }
-                out.emit(&serde_json::json!({"commit_id":status.commit_id,"version":status.version,"selection":selection}),text)?;
+                out.emit(&serde_json::json!({"commit_id":status.commit_id,"version":status.version,"selection":selection,"parallel":parallel}),text)?;
             } else {
                 let message = message
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| Error::usage("Give the first change a description."))?;
                 let _lock = jiji_forge::MutationLock::acquire(&vcs.path)?;
                 let result = store.with_version(&doc, status.version, || {
-                    vcs.backend
-                        .split_change(&vcs.path, &status.commit_id, &selection, &message)
+                    if parallel {
+                        vcs.backend.split_siblings(
+                            &vcs.path,
+                            &status.commit_id,
+                            &selection,
+                            &message,
+                            None,
+                        )
+                    } else {
+                        vcs.backend
+                            .split_change(&vcs.path, &status.commit_id, &selection, &message)
+                    }
                 })?;
                 out.emit(&result, format!("{}\n", clean(&result.summary)))?;
             }

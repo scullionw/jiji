@@ -46,6 +46,8 @@ actions!(
         InspectFile,
         SaveFile,
         NextUnreviewed,
+        ExtendNext,
+        ExtendPrevious,
         SelectNext,
         SelectPrevious,
         PageNext,
@@ -94,6 +96,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPrevious, bare),
         crate::shortcuts::binding(cx, "j", SelectNext, bare),
         crate::shortcuts::binding(cx, "k", SelectPrevious, bare),
+        KeyBinding::new("shift-down", ExtendNext, graph),
+        KeyBinding::new("shift-up", ExtendPrevious, graph),
         KeyBinding::new("pagedown", PageNext, graph),
         KeyBinding::new("pageup", PagePrevious, graph),
         KeyBinding::new("home", SelectFirst, graph),
@@ -736,6 +740,46 @@ impl WorkbenchView {
         );
     }
 
+    fn range_edge(ui: &crate::app::TabUi) -> Option<&String> {
+        let anchor = ui.selected_node.as_ref()?;
+        let Some(range) = &ui.selected_range else {
+            return Some(anchor);
+        };
+        if range.first() == Some(anchor) {
+            range.last()
+        } else {
+            range.first()
+        }
+    }
+
+    /// Extend or contract along the anchor's own stack. Crossing into
+    /// another lane would silently turn a range action into a single edit.
+    fn extend_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ui = self.app.read(cx).ui();
+        let Some(edge) = Self::range_edge(ui) else {
+            self.step(delta, cx);
+            return;
+        };
+        let Some(at) = crate::logic::inspect::stack_position(&self.snapshot, edge) else {
+            return;
+        };
+        let Some(target) = at
+            .index
+            .checked_add_signed(delta)
+            .and_then(|i| at.workstream.node_ids.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(anchor) = ui.selected_node.as_ref() else {
+            return;
+        };
+        if crate::logic::inspect::extend_range(&self.snapshot, anchor, &target).is_some() {
+            self.app
+                .update(cx, |model, cx| model.extend_selection(target, cx));
+        }
+    }
+
     fn page_rows(&self) -> isize {
         let viewport: f32 = self.scroll.bounds().size.height.into();
         ((viewport / node_row_height(self.density)).floor() as isize - 1).max(1)
@@ -952,6 +996,8 @@ impl Render for WorkbenchView {
                 .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save_file(cx)))
                 .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
                 .on_action(cx.listener(|this, _: &NextUnreviewed, _, cx| this.next_pending(cx)))
+                .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.extend_step(1, cx)))
+                .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.extend_step(-1, cx)))
                 .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                 .on_action(cx.listener(|this, _: &PageNext, _, cx| {
@@ -1027,13 +1073,13 @@ impl Render for WorkbenchView {
             // row once at its actual viewport height, leaving subsequent
             // manual scrolling alone.
             let viewport = self.workbench_height - TOOLBAR_H - files.as_ref().map_or(0., |f| f.0);
-            let selected = &self.app.read(cx).ui().selected_node;
-            if self.graph_viewport != viewport || self.revealed != *selected {
+            let selected = Self::range_edge(self.app.read(cx).ui());
+            if self.graph_viewport != viewport || self.revealed.as_ref() != selected {
                 self.graph_viewport = viewport;
                 if let Some(id) = selected {
                     self.reveal(id);
                 }
-                self.revealed.clone_from(selected);
+                self.revealed = selected.cloned();
             }
             let navigation = v_flex()
                 .track_focus(&self.navigation_focus)
@@ -2954,6 +3000,86 @@ mod tests {
         let hunks = crate::logic::split::file_hunks(&carved.files[0]);
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].old_start, 23);
+    }
+
+    #[gpui::test]
+    fn sibling_plans_run_only_after_confirmation_and_undo_in_one_step(cx: &mut TestAppContext) {
+        use super::header::{Confirm, Tray};
+        let dir = crate::testing::scratch("sibling-plans");
+        let model = crate::testing::install(&dir, cx);
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.try_demo(cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut visual;
+        let snapshot = model.read_with(cx, |m, _| m.snapshot().cloned().unwrap());
+        let id = &snapshot.working_copy;
+        let node = crate::logic::inspect::find_node(&snapshot, id).unwrap();
+        let parent = &node.parents[0];
+        let path = Path::new(&snapshot.repo_path).join("README.md");
+        let old_text = std::fs::read(&path).unwrap();
+        model.update(cx, |m, cx| {
+            m.send_intent(
+                crate::app::UiIntent::Split {
+                    into: false,
+                    pick: Some(crate::logic::split::Preselect {
+                        commit_id: node.commit_id.clone(),
+                        path: "README.md".into(),
+                        part: crate::logic::split::Part::File,
+                    }),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let switch = cx.debug_bounds("split-mode").unwrap().center();
+        cx.simulate_click(switch, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), old_text);
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        assert_ne!(std::fs::read(&path).unwrap(), old_text);
+        model.read_with(cx, |m, _| {
+            let s = m.snapshot().unwrap();
+            assert_ne!(&s.working_copy, id);
+            assert_eq!(
+                crate::logic::inspect::find_node(s, &s.working_copy)
+                    .unwrap()
+                    .parents,
+                node.parents
+            );
+        });
+        model.update(cx, |m, cx| m.undo_last_mutation(cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), old_text);
+        model.update(cx, |m, cx| {
+            m.select_node(Some(id.clone()), cx);
+        });
+        cx.run_until_parked();
+        let graph = view.read_with(cx, |v, _| v.graph_focus.clone());
+        window
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
+            .unwrap();
+        cx.simulate_keystrokes("shift-down shift-down shift-up");
+        cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.ui().selected_range.clone()),
+            Some(vec![id.clone(), parent.clone()])
+        );
+        cx.simulate_keystrokes("p");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.header.tray.clone()),
+            Tray::Confirm(Confirm::Parallelize)
+        );
+        assert!(path.with_file_name("schedule.test.js").exists());
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        assert!(!path.with_file_name("schedule.test.js").exists());
+        model.update(cx, |m, cx| m.undo_last_mutation(cx));
+        cx.run_until_parked();
+        assert!(path.with_file_name("schedule.test.js").exists());
     }
 
     #[gpui::test]

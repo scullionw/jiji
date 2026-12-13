@@ -42,8 +42,16 @@ use crate::ui::{selectable, v_flex, InputEvent, NodeExt as _, PopoverState, Text
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Confirm {
+    Parallelize,
     Squash,
     Abandon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitDestination {
+    Stack,
+    Sibling,
+    Existing,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -106,7 +114,7 @@ pub(super) struct HeaderState {
         Rc<jiji_core::review::Status>,
         std::sync::Arc<jiji_core::review::Document>,
     )>,
-    pub(super) split_into: bool,
+    split_dest: SplitDestination,
     select_all_files: bool,
     pub(super) merge: merge_tray::MergeState,
     diverge_confirm: Option<(CopyAction, String)>,
@@ -194,7 +202,7 @@ impl HeaderState {
                     .placeholder("Summary line for the carved-out change")
                     .label("Description of the new change")
             }),
-            split_into: false,
+            split_dest: SplitDestination::Stack,
             select_all_files: false,
             merge: merge_tray::MergeState::new(window, cx),
             diverge_confirm: None,
@@ -273,7 +281,7 @@ impl WorkbenchView {
         header.split = Rc::default();
         header.review_plan = None;
         header.select_all_files = false;
-        header.split_into = false;
+        header.split_dest = SplitDestination::Stack;
         header.diverge_confirm = None;
         header.diverge_error = None;
         header.more.close(window, cx);
@@ -305,7 +313,7 @@ impl WorkbenchView {
         if self.header.tray != Tray::Split {
             self.toggle_tray(Tray::Split, window, cx);
         }
-        self.header.split_into = true;
+        self.header.split_dest = SplitDestination::Existing;
         self.header.select_all_files = true;
         self.header.dest = Some(target.clone());
         self.header
@@ -443,6 +451,7 @@ impl WorkbenchView {
         self.hold_return(window, cx);
         let header = &mut self.header;
         header.tray = tray.clone();
+        header.split_dest = SplitDestination::Stack;
         header.error = None;
         header.more.close(window, cx);
         header.files.close(window, cx);
@@ -673,7 +682,7 @@ impl WorkbenchView {
     pub(super) fn picking(&self) -> bool {
         match self.header.tray {
             Tray::Rebase | Tray::Compare | Tray::Merge => true,
-            Tray::Split => self.header.split_into,
+            Tray::Split => self.header.split_dest == SplitDestination::Existing,
             _ => false,
         }
     }
@@ -799,7 +808,9 @@ impl WorkbenchView {
                     self.close_tray(window, cx);
                 }
             }
-            Tray::Split if command || self.header.split_into => self.submit_split(window, cx),
+            Tray::Split if command || self.header.split_dest == SplitDestination::Existing => {
+                self.submit_split(window, cx)
+            }
             _ => {}
         }
     }
@@ -856,6 +867,7 @@ impl WorkbenchView {
         }
         let tray = match key {
             "change.abandon" => Tray::Confirm(Confirm::Abandon),
+            "change.parallelize" if self.linear_range() => Tray::Confirm(Confirm::Parallelize),
             "change.squash" if self.linear_range() => Tray::Confirm(Confirm::Squash),
             "change.rebase" if self.linear_range() => Tray::Rebase,
             _ => return,
@@ -868,6 +880,7 @@ impl WorkbenchView {
         let op = self.op_id();
         let ids = self.header.sources(confirm).to_vec();
         self.mutate_node(window, cx, move |backend, path, _| match confirm {
+            Confirm::Parallelize => backend.parallelize(path, &ids, Some(&op)),
             Confirm::Squash => backend.squash_changes(path, &ids, Some(&op)),
             Confirm::Abandon => backend.abandon_at_operation(path, &ids, Some(&op)),
         });
@@ -905,7 +918,10 @@ impl WorkbenchView {
 
     fn split_ready(&self, summary: &split::SplitSummary, cx: &App) -> bool {
         let dest = self.current_dest(cx);
-        selection_ready(summary, self.header.split_into.then_some(dest.as_deref()))
+        selection_ready(
+            summary,
+            (self.header.split_dest == SplitDestination::Existing).then_some(dest.as_deref()),
+        )
     }
 
     pub(super) fn open_review_split(
@@ -920,7 +936,7 @@ impl WorkbenchView {
             return;
         }
         self.toggle_tray(Tray::Split, window, cx);
-        self.header.split_into = false;
+        self.header.split_dest = SplitDestination::Stack;
         self.header.split = Rc::new(picks);
         self.header.review_plan = Some((status, document));
         cx.notify();
@@ -968,9 +984,11 @@ impl WorkbenchView {
         let dest = self
             .current_dest(cx)
             .and_then(|id| find_node(&self.snapshot, &id))
-            .filter(|_| self.header.split_into)
+            .filter(|_| self.header.split_dest == SplitDestination::Existing)
             .map(|n| n.commit_id.clone());
         let description = self.header.split_desc.read(cx).text().to_owned();
+        let sibling = self.header.split_dest == SplitDestination::Sibling;
+        let op = self.op_id();
         let plan = self.header.review_plan.as_ref().map(|(status, doc)| {
             (
                 jiji_core::review::ReviewStore::new(self.app.read(cx).review_dir()),
@@ -982,6 +1000,9 @@ impl WorkbenchView {
         self.mutate_node(window, cx, move |backend, path, _| {
             let apply = |id: &str| match &dest {
                 Some(dest) => backend.squash_into(path, id, &selection, dest),
+                None if sibling => {
+                    backend.split_siblings(path, id, &selection, &description, Some(&op))
+                }
                 None => backend.split_change(path, id, &selection, &description),
             };
             if let Some((store, version, doc, id)) = &plan {
@@ -1075,7 +1096,11 @@ impl WorkbenchView {
                 if self.header.tray != Tray::Split {
                     self.toggle_tray(Tray::Split, window, cx);
                 }
-                self.header.split_into = into;
+                self.header.split_dest = if into {
+                    SplitDestination::Existing
+                } else {
+                    SplitDestination::Stack
+                };
                 if let Some(pick) = pick {
                     if pick.part.checked(self.header.split.get(&pick.path)) != Some(true) {
                         if pick.part == split::Part::File {
@@ -1185,7 +1210,9 @@ impl WorkbenchView {
             }
             Tray::Split => {
                 let mut ids = with_descendants(&node.id);
-                let dest = header.split_into.then(picked).flatten();
+                let dest = (header.split_dest == SplitDestination::Existing)
+                    .then(picked)
+                    .flatten();
                 if let Some(dest) = &dest {
                     ids.extend(with_descendants(dest));
                 }
