@@ -67,22 +67,28 @@ fn mono_font(cx: &App) -> SharedString {
 #[cfg(target_os = "macos")]
 fn mono_font(cx: &App) -> SharedString {
     let text = cx.text_system();
-    pick_mono(&text.all_font_names(), |family| {
-        // A family that fails to load resolves to a fallback, which is
-        // known by another name.
-        let id = text.resolve_font(&gpui::font(family));
-        text.get_font_for_id(id)
-            .is_some_and(|font| font.family.as_ref() == family)
-    })
+    // all_font_names walks every installed font descriptor on every
+    // launch. Core Text can match a family directly, including fonts
+    // installed by the developer, without enumerating unrelated faces.
+    pick_mono(
+        |name| core_text::font_collection::create_for_family(name).is_some(),
+        |family| {
+            // A family that fails to load resolves to a fallback, which is
+            // known by another name.
+            let id = text.resolve_font(&gpui::font(family));
+            text.get_font_for_id(id)
+                .is_some_and(|font| font.family.as_ref() == family)
+        },
+    )
 }
 
 /// SF Mono by name when it is installed (Xcode and Terminal bring it),
 /// else the system's own, else Menlo, which every Mac has.
 #[cfg(any(test, target_os = "macos"))]
-fn pick_mono(installed: &[String], loads: impl Fn(&str) -> bool) -> SharedString {
+fn pick_mono(installed: impl Fn(&str) -> bool, loads: impl Fn(&str) -> bool) -> SharedString {
     if let Some(name) = ["SF Mono", "SFMono-Regular"]
         .into_iter()
-        .find(|name| installed.iter().any(|installed| installed == name))
+        .find(|name| installed(name) && loads(name))
     {
         return name.into();
     }
@@ -182,6 +188,7 @@ fn main() {
         ui::tooltip::init(cx);
         shortcuts::bind_all(cx);
         shell::register_app_actions(cx);
+        headless::timing("menus", "-", 0);
         cx.set_menus(shell::menus(false));
 
         // Screenshots of a scripted run are the same every time: motion
@@ -301,22 +308,14 @@ mod tests {
 
     #[test]
     fn code_is_sf_mono_on_a_mac_without_it_installed() {
-        let named = |names: &[&str]| {
-            names
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>()
-        };
-        // Installed by name: that face.
+        assert_eq!(pick_mono(|name| name == "SF Mono", |_| true), "SF Mono");
         assert_eq!(
-            pick_mono(&named(&["Menlo", "SF Mono"]), |_| true),
-            "SF Mono"
+            pick_mono(|name| name == "SFMono-Regular", |_| true),
+            "SFMono-Regular"
         );
-        // Not installed (this Mac): the system's monospaced face, which is
-        // SF Mono too.
-        assert_eq!(pick_mono(&named(&["Menlo"]), |_| true), SYSTEM_MONO);
-        // Only if that will not load, Menlo.
-        assert_eq!(pick_mono(&named(&["Menlo"]), |_| false), "Menlo");
+        assert_eq!(pick_mono(|_| true, |name| name == SYSTEM_MONO), SYSTEM_MONO);
+        assert_eq!(pick_mono(|_| false, |_| true), SYSTEM_MONO);
+        assert_eq!(pick_mono(|_| false, |_| false), "Menlo");
     }
 
     #[test]

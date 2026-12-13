@@ -89,6 +89,8 @@ gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 # needs no optional Xcode Metal Toolchain component.
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 core-graphics = "0.24"
+# Ask Core Text for just the two preferred editor font families.
+core-text = "21"
 # The data, strings and dictionaries ImageIO takes, for the image formats
 # the diff decodes through the system (AVIF, HEIC). Built for GPUI already.
 core-foundation = "0.10"
