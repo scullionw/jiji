@@ -1,0 +1,36 @@
+name: Review correctness and latency
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      JIJI_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Measure review and check exact counts on disposable repositories
+        run: |
+          python3 scripts/bench-review.py --runs 12 --desktop 2 \
+            --first-budget 50 --output "$RUNNER_TEMP/review.json" \
+            tiny wide dense beyond single rename large stack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-samples
+          path: ${{ runner.temp }}/review.json

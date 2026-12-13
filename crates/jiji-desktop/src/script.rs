@@ -422,9 +422,26 @@ pub fn run(steps: Vec<Step>, window: AnyWindowHandle, quit_after: bool, cx: &mut
         // the user's own pointer rests.
         send(moved((-1., -1.), None, Modifiers::default()), window, cx);
         let mut pointer = None;
+        let delay = if cfg!(feature = "headless") && quit_after {
+            std::env::var("JIJI_SCRIPT_STEP_MS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(120)
+        } else {
+            120
+        };
         for step in steps {
             let resized = matches!(step, Step::Resize(..));
             pointer = step.pointer_after().or(pointer);
+            let kind = match &step {
+                Step::Key(k) if k == "up" => "up",
+                Step::Key(k) if k == "down" => "down",
+                Step::Scroll { .. } => "scroll",
+                Step::Type(_) => "type",
+                Step::Resize(..) => "resize",
+                _ => "step",
+            };
+            crate::headless::timing(kind, "-", 0);
             run_step(step, window, cx).await;
             // It reads it again whenever the window's bounds change. Put
             // the scripted pointer back.
@@ -435,7 +452,7 @@ pub fn run(steps: Vec<Step>, window: AnyWindowHandle, quit_after: bool, cx: &mut
                 run_step(Step::Move(x, y), window, cx).await;
             }
             cx.background_executor()
-                .timer(Duration::from_millis(120))
+                .timer(Duration::from_millis(delay))
                 .await;
         }
         if quit_after {

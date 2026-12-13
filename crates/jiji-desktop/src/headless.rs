@@ -126,7 +126,9 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
                 demand.dirty
             };
             if dirty {
+                let time = std::time::Instant::now();
                 let drawn = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+                timing("draw", "-", time.elapsed().as_micros() as usize);
                 if drawn.is_err() {
                     break;
                 }
@@ -183,3 +185,24 @@ impl FrameDemand {
         })
     }
 }
+
+/// Opt-in trace for the scripted benchmark. Never records paths, queries,
+/// content, key values or author data. No instrumentation in shipping builds.
+#[cfg(feature = "headless")]
+pub fn timing(event: &'static str, revision: &str, value: usize) {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Option<Instant>> = OnceLock::new();
+    if let Some(start) = START.get_or_init(|| {
+        (std::env::var("JIJI_HEADLESS").as_deref() == Ok("1")
+            && std::env::var("JIJI_TIMINGS").as_deref() == Ok("1"))
+        .then(Instant::now)
+    }) {
+        let us = start.elapsed().as_micros();
+        eprintln!("JIJI_BENCH,{us},{event},{revision},{value}");
+    }
+}
+
+#[cfg(not(feature = "headless"))]
+#[inline(always)]
+pub fn timing(_: &'static str, _: &str, _: usize) {}

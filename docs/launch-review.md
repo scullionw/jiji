@@ -95,3 +95,31 @@ direction. This was a scoping experiment with a synthetic frame pump.
   change split into a stack, a failed check, recovery, bottom-up landing,
   trunk verification, rebasing and resuming with `jiji watch`. Preserve
   previews, stale-operation checks and recovery while improving latency.
+
+## Running the review benchmark
+
+Run `python3 scripts/bench-review.py --runs 32 --output /tmp/jiji-review.json`
+for the backend. On a Mac with an active display session, add `--desktop 8`
+to exercise the actual window in headless mode. Pass case names such as
+`wide beyond stack` for a subset. The script builds the locked release
+binaries, creates disposable repositories and app data, isolates user
+configuration and runs offline. The benchmark example refuses an existing
+destination. Use `--no-build` only when both binaries are current.
+
+Timings are in milliseconds. Cold means the first read by a fresh backend
+on a freshly prepared repository. OS filesystem caches are warm. The
+`list` measurement includes the preview, which can be provisional during
+rename detection. `first` includes pairing and an explicit large preview
+when required. `last` is a direct file lookup on that reader. Counts for
+the whole change are verified on every iteration. `remaining_stats` times
+counting after the first and last reads. Neither read includes GPUI layout.
+
+The window trace is compiled into headless builds and requires both
+`JIJI_HEADLESS=1` and `JIJI_TIMINGS=1`. A cached draw measures the time
+inside GPUI's draw of the matching comparison. Cached input also includes
+the wait until the synthetic frame pump draws it. `burst_last` measures
+the final selection in a run of 25 ms navigation events. `first_draw`
+starts at process entry. `peak_MiB` is the macOS process high-water mark.
+Scripted timings exclude physical input, composition and scanout.
+CI checks correctness and the ordinary 50 ms warm backend budget. It
+uploads the measurements so frame-time variation can be inspected.

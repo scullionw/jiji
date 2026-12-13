@@ -76,6 +76,7 @@ fn open_url(cx: &gpui::App, url: &str) {
 }
 
 fn main() {
+    headless::timing("start", "-", 0);
     if std::env::args_os().nth(1).is_some() {
         std::process::exit(jiji_cli::run(std::env::args_os()));
     }

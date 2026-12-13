@@ -438,6 +438,7 @@ impl WorkbenchView {
     }
 
     fn request_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
+        crate::headless::timing("request", &key.id, self.diff.seq as usize + 1);
         self.diff.want = Some(key.clone());
         self.diff.loading = loading::Loading::default();
         self.diff.seq += 1;
@@ -450,6 +451,7 @@ impl WorkbenchView {
         let pending = match read {
             // Read and laid out before: on screen in this same frame.
             DiffRead::Ready(prepared) => {
+                crate::headless::timing("cached", &key.id, prepared.doc().lines.len());
                 self.show_diff(key, prepared, cx);
                 return;
             }
@@ -496,6 +498,7 @@ impl WorkbenchView {
 
     /// Put a diff the selection asked for on the surface.
     fn show_diff(&mut self, key: DiffKey, prepared: Prepared, cx: &mut Context<Self>) {
+        crate::headless::timing("show", &key.id, prepared.doc().lines.len());
         // A refetch of the same comparison (a new operation landed) keeps
         // the reader's place.
         let keep = self

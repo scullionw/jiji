@@ -804,11 +804,13 @@ impl DiffSurface {
     /// file's path first — the header is a match surface too — then its
     /// lines top to bottom. Returns how many matches there are.
     pub fn set_find(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
+        crate::headless::timing("find-start", "-", query.len());
         self.query = query.to_owned();
         self.find = find_in_doc(&self.doc, query);
         self.find_current = 0;
         self.ruler = None;
         self.search_other_pages(cx);
+        crate::headless::timing("find-end", "-", self.find.len());
         cx.notify();
         self.find.len()
     }
@@ -1573,6 +1575,9 @@ impl DiffSurface {
         window.paint_quad(fill(bounds, theme.bg1));
         if self.layout().rows.is_empty() {
             return;
+        }
+        if let Some(source) = &self.source {
+            crate::headless::timing("paint", &source.id, self.doc.lines.len());
         }
         // Snap to device pixels so glyphs land on the same grid every frame.
         let scale = window.scale_factor();
