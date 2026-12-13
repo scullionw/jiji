@@ -143,8 +143,10 @@ impl WorkbenchView {
         let keep = self.keep_picked_files(&old);
         let expansion = self.surface.read(cx).expansion().clone();
         let work = cx.background_spawn(async move {
-            page.around(index, expand, &keep, &old, &expansion, &stop)
-                .map(|result| result.map(|doc| (doc, expansion)))
+            crate::headless::timing("page-start", &old.id, index);
+            let result = page.around(index, expand, &keep, &old, &expansion, &stop);
+            crate::headless::timing("page-ready", &old.id, index);
+            result.map(|result| result.map(|doc| (doc, expansion)))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -207,6 +209,7 @@ impl WorkbenchView {
                     }
                 });
                 this.diff.loaded = Some((key.clone(), diff));
+                crate::headless::timing("page-shown", &key.id, index);
                 if index == 0 && !expand && expansion.is_empty() {
                     this.app
                         .update(cx, |model, _| model.diffs.insert(key, prepared));

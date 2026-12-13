@@ -289,6 +289,7 @@ async fn run_step(step: Step, window: AnyWindowHandle, cx: &mut AsyncApp) {
             for n in 1..=count {
                 send(down(button, position, n, modifiers), window, cx);
                 frame(cx).await;
+                crate::headless::timing("release", "-", 0);
                 send(up(button, position, n, modifiers), window, cx);
                 frame(cx).await;
             }

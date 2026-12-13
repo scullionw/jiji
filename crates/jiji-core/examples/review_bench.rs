@@ -1,5 +1,8 @@
 //! Generate a disposable repository and time the same reader used in the
 //! workbench. Run with scripts/bench-review.py, which isolates all user config.
+#[path = "review_bench/fixtures.rs"]
+mod fixtures;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -44,8 +47,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fresh = args.get(4).map_or(Ok(1), |s| s.parse::<usize>())?;
     assert!(runs > 0 && fresh > 0);
     let case = args[2].as_str();
+    let jump = args.get(5).is_some_and(|s| s == "--jump");
     let (files, lines, edits) = match case {
-        "tiny" => (1, 120, 4),
+        "tiny" | "history" => (1, 120, 4),
+        "real" => (37, 0, 0),
+        "minified" => (1, 1, 1),
         "wide" => (500, 500, 1),
         "dense" => (500, 150, 7),
         "beyond" => (1200, 30, 1),
@@ -70,8 +76,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     git(&["init", "-q", "-b", "main"]);
     let text_files = if case == "media" { 1 } else { files };
-    for i in 0..text_files {
-        edit(root, i, lines, 0, false);
+    if case == "history" {
+        fixtures::history(root)?;
+    }
+    match case {
+        "real" => fixtures::historical(root, false)?,
+        "minified" => fixtures::minified(root, false)?,
+        _ => {
+            for i in 0..text_files {
+                edit(root, i, lines, 0, false);
+            }
+        }
     }
     git(&["add", "-A"]);
     git(&[
@@ -126,10 +141,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if case == "rename" {
         fs::rename(root.join("src"), root.join("new"))?;
     }
-    if edits > 0 {
-        for i in 0..text_files {
-            edit(root, i, lines, edits, case == "rename");
+    match case {
+        "real" => fixtures::historical(root, true)?,
+        "minified" => fixtures::minified(root, true)?,
+        _ if edits > 0 => {
+            for i in 0..text_files {
+                edit(root, i, lines, edits, case == "rename");
+            }
         }
+        _ => {}
     }
     let snap = setup.refresh(root)?;
     drop(setup);
@@ -148,6 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let id = &snap.working_copy;
     let stop = AtomicBool::new(false);
     let mut samples = Vec::new();
+    let mut totals = None;
     for iteration in 0..runs + fresh {
         if iteration > 0 && iteration < fresh {
             backend = JjBackend::default();
@@ -229,7 +250,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let stats = reader.stats(&stop)?.unwrap();
         let counts = micros(start);
         assert_eq!(stats.len(), files);
+        let mut observed = (0, 0);
         for (i, stat) in stats.into_iter().enumerate() {
+            if let DiffStat::Text { added, removed } = &stat {
+                observed.0 += added;
+                observed.1 += removed;
+                if case == "real" {
+                    assert!(added + removed > 0);
+                    continue;
+                }
+            }
             let want = match case {
                 "media" if i < 2 => DiffStat::Binary,
                 "conflict" => DiffStat::Unavailable,
@@ -240,21 +270,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             assert_eq!(stat, want, "{case} totals mismatch in file {i}");
         }
+        if case == "real" {
+            // jj diff --stat and the complete pre-paging implementation.
+            // Git chooses different matches between repeated lines.
+            assert_eq!(observed, (3334, 1377));
+        }
+        if case != "conflict" {
+            totals = Some(observed);
+        }
         let start = Instant::now();
         reader.index_moves(&preview, &stop)?;
         let moves = micros(start);
         assert!(reader.moves().is_some());
-        samples.push(json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts,"moves_after_stats":moves}));
+        let mut row = json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts,"moves_after_stats":moves});
+        if case == "history" {
+            let start = Instant::now();
+            let page = backend.graph_snapshot(root, None, 0, false)?;
+            row["graph"] = json!(micros(start));
+            assert!(page.truncated && page.nodes.len() >= 1000);
+            let start = Instant::now();
+            let full = backend.graph_snapshot(root, None, 1000, false)?;
+            row["more_history"] = json!(micros(start));
+            assert!(!full.truncated && full.nodes.len() >= 1501);
+        }
+        samples.push(row);
     }
     let warm = samples.split_off(fresh);
-    let total = if case == "conflict" {
-        None
-    } else {
-        Some(text_files * edits)
-    };
+    if jump {
+        // Put the measured change two steps from @, beyond the neighbor
+        // prefetch. Both descendants have real content to paint.
+        let mut tip = id.clone();
+        for i in 1..=2 {
+            backend.new_change(root, &tip)?;
+            fs::write(root.join("next.txt"), format!("Step {i}\n"))?;
+            tip = backend.refresh(root)?.working_copy;
+        }
+        expected.push(tip);
+    }
     println!(
         "{}",
-        json!({"files":files,"added":total,"removed":total,"targets":expected,
+        json!({"files":files,"added":totals.map(|t| t.0),"removed":totals.map(|t| t.1),"targets":expected,
             "cold":samples[0],"fresh":samples,"warm":warm})
     );
     Ok(())

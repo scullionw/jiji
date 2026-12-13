@@ -87,6 +87,35 @@ class Trace(unittest.TestCase):
         _, frames = BENCH["read_trace"]("\n".join(self.rows), {})
         self.assertEqual([f.rev for f in frames], ["c2"])
 
+    def jump(self, cached=False, prefetch=False, miss=False):
+        self.draw("c2")
+        if prefetch:
+            self.event("read", "c0")
+        self.event("release")
+        if not prefetch:
+            self.event("read", "c0")
+        if cached:
+            self.event("cached", "c0")
+        self.event("shown", "c0")
+        self.draw("c0", 0)  # Waiting for rename matching.
+        self.draw("c2" if miss else "c0")
+        result = {}
+        BENCH["check_jump"]("\n".join(self.rows), "rename", ["c0", "c2"], result)
+        return result
+
+    def test_uncached_jump_waits_for_paired_content(self):
+        self.assertEqual(self.jump(), {"jump_install": [200], "jump_draw": [260], "jump_input": [1000]})
+        self.rows.clear()
+        with self.assertRaisesRegex(RuntimeError, "never drew"):
+            self.jump(miss=True)
+
+    def test_uncached_jump_rejects_cache_hits_and_reads_started_before_input(self):
+        with self.assertRaisesRegex(RuntimeError, "fresh read"):
+            self.jump(cached=True)
+        self.rows.clear()
+        with self.assertRaisesRegex(RuntimeError, "fresh read"):
+            self.jump(prefetch=True)
+
 
 if __name__ == "__main__":
     unittest.main()

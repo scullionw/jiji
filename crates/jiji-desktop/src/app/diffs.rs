@@ -126,6 +126,7 @@ impl AppModel {
         if let Some(pending) = self.diffs.inflight.get(&key) {
             return pending.clone();
         }
+        crate::headless::timing("read", &key.id, 0);
         let host = self.host.clone();
         let read = key.clone();
         let pending = cx

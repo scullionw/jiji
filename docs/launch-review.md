@@ -107,6 +107,8 @@ python3 scripts/test-review-trace.py
 python3 scripts/bench-review.py --fresh 8 --runs 32 --desktop 8 --hz 120 \
   --first-budget 50 --input-budget 50 --frame-budget 8.3 \
   --output /tmp/jiji-review.json --traces /tmp/jiji-review-events
+python3 scripts/bench-review.py --no-build --jump --desktop 8 --hz 120 \
+  --input-budget 50 --output /tmp/jiji-jumps.json --traces /tmp/jiji-jump-events
 ```
 
 The trace directory must be new. Pass case names like `wide beyond stack`
@@ -130,6 +132,20 @@ application data. Use `--no-build` only when both binaries are current.
   two `burst_last` samples starts at the final arrow of a sequence paced
   at 25 ms. The explicit large preview has a separate `expand_input`
   measurement. Its ordinary cached view contains a size warning.
+- **First visits.** The second command puts two newer changes on top of
+  the measured diff, then clicks its graph row. The trace must show the
+  starting revision, a new read after mouse release, installation and a
+  draw with text for the requested revision. A prefetch, cache hit or a
+  provisional path list alone cannot satisfy this check. `jump_input`
+  spans that entire interval. `jump_install` ends at installation, which
+  can still be provisional.
+- **Other fixtures.** `minified` changes one token on a 256 KiB JavaScript
+  line. `history` adds 1,500 Git commits and uses `revsets.log = "all()"`
+  to check the first 1,000 rows and loading the rest. Add `real` to the
+  case names to replay the original 37-file Jiji edit from a full clone.
+  It needs both Git revisions in the baseline table. We check jj's
+  +3,334/−1,377 on every pass. Git aligns repeated lines differently
+  on these files and reports +3,320/−1,363.
 - **Interactions.** Scrolling must advance the viewport. Resize ends
   when the diff paints at the requested window width. Typing waits for
   a draw after searching the loaded text for the entire word `VALUE`.
