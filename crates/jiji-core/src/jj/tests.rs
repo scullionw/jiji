@@ -18,6 +18,7 @@ mod convergence;
 mod diff_session;
 mod inspection;
 mod siblings;
+mod tags;
 mod review;
 
 /// A backend that ignores this machine's `~/.config/jj`, so tests only

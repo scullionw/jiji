@@ -660,6 +660,25 @@ pub trait RepoBackend: Send + Sync {
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// All tags, including those on revisions hidden by the current view.
+    fn tags(&self, _path: &Path) -> Result<crate::tags::Index, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Tags require a jj repository.".into(),
+        ))
+    }
+
+    fn update_tag(
+        &self,
+        _path: &Path,
+        _name: &str,
+        _action: &crate::tags::Action,
+        _expected: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Tags require a jj repository.".into(),
+        ))
+    }
+
     /// Create a local bookmark pointing at a change (`jj bookmark create
     /// <name> -r <rev>`). The target may be immutable — a bookmark is a
     /// ref, nothing is rewritten. Refuses names that already exist.

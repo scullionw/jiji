@@ -25,6 +25,7 @@ pub mod request;
 pub mod review;
 pub mod settings;
 pub mod snapshot;
+pub mod tags;
 pub mod watch;
 
 pub use backend::{BackendError, MockBackend, RepoBackend};

@@ -90,6 +90,7 @@ mod operations;
 mod parallel;
 mod rebase;
 mod taken;
+mod tags;
 
 use diff::{build_change_detail, build_change_diff, build_compare_diff, Comparison};
 use graph::build_snapshot;
@@ -2094,6 +2095,22 @@ impl RepoBackend for JjBackend {
             summary,
             target_change: Some(target_change),
         })
+    }
+
+    fn tags(&self, path: &Path) -> Result<crate::tags::Index, BackendError> {
+        let (_, repo) = self.load_repo_at_head(path)?;
+        Ok(tags::index(&repo))
+    }
+
+    fn update_tag(
+        &self,
+        path: &Path,
+        name: &str,
+        action: &crate::tags::Action,
+        expected: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.begin_mutation(path, Some(expected))?;
+        tags::apply(&mut workspace, repo, name, action)
     }
 
     fn create_bookmark(
