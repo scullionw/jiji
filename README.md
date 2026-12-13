@@ -91,6 +91,18 @@ background and waits for you to click "Restart to update".
 - The `jj` CLI is optional. Jiji embeds jj-lib 0.48, so repositories and
   config stay compatible with `jj` 0.48.
 
+### Homebrew on Apple Silicon
+
+Once this branch is on the default branch, this repository doubles as a
+[Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
+It installs the signed stable DMG. Features under Unreleased require a
+development build.
+
+```bash
+brew tap scullionw/jiji https://github.com/scullionw/jiji
+brew install --cask scullionw/jiji/jiji
+```
+
 ### Command line
 
 Install the `jiji` command from the app (command palette: **Install jiji

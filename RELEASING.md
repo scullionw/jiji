@@ -41,6 +41,16 @@ gh release edit app-v0.5.0 --draft=false --latest
 
 Publishing is the moment every install is offered the update. A draft that turns out wrong costs nothing: delete it (`gh release delete app-v0.5.0 --cleanup-tag`), fix, and tag again.
 
+5. After publishing, bump the [cask](https://docs.brew.sh/Cask-Cookbook)
+in a separate commit on the default branch. Reuse the DMG you just opened.
+The script checks its bytes against the stable GitHub release and refuses
+drafts, alphas and mismatched versions.
+
+```bash
+gh api repos/scullionw/jiji/releases/tags/app-v0.5.0 | python3 scripts/update-cask.py /tmp/jiji-0.5.0/Jiji_darwin_aarch64.dmg
+ruby -c Casks/jiji.rb
+```
+
 ## Preflight
 
 `scripts/release-preflight [tag]` checks a release before its tag is pushed, so a mistake the workflow would only find after the push (or not at all) shows up here first. With no tag it checks `app-v<workspace version>`. It reports each check as ok, a warning or a blocker, and exits non-zero on any blocker:
