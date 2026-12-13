@@ -26,6 +26,10 @@ use super::{CommandError, Host, HostResult};
 
 /// Where the host's forge calls go, and the token they go with.
 pub trait Forge: Send + Sync {
+    /// In-memory fixtures can populate example badges without credentials.
+    fn fixture(&self) -> bool {
+        false
+    }
     /// The token to act with on `repo`'s host, and where it came from;
     /// `None` when there is none anywhere.
     fn token(&self, repo: Option<&ForgeRepo>) -> Result<Option<ResolvedToken>, ForgeError>;

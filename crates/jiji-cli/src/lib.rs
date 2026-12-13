@@ -169,6 +169,32 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         path,
     };
     match command {
+        Command::CheckRemote { remote } => {
+            let checked = vcs
+                .backend
+                .check_remotes(&vcs.path, (!remote.is_empty()).then_some(remote.as_slice()))?;
+            let mut text = String::new();
+            for check in &checked {
+                text.push_str(&format!(
+                    "{}  {} new, {} moved, {} deleted\n",
+                    output::clean(&check.remote),
+                    check.added.len(),
+                    check.moved.len(),
+                    check.removed.len()
+                ));
+                for (symbol, branches) in [
+                    ("+", &check.added),
+                    ("~", &check.moved),
+                    ("-", &check.removed),
+                ] {
+                    for branch in branches {
+                        text.push_str(&format!("  {symbol} {}\n", output::clean(branch)));
+                    }
+                }
+            }
+            out.emit(&checked, text)?;
+            Ok(0)
+        }
         Command::File(args) => file::execute(&vcs, args, out),
         Command::Mcp(args) => mcp::serve(&vcs, args),
         Command::Review(args) => review::execute(&vcs, args, out),

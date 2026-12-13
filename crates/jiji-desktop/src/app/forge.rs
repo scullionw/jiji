@@ -77,7 +77,7 @@ fn cache_key(remotes: &[GitRemote]) -> Vec<(String, String)> {
 /// chip's manual Fetch now stays).
 pub const UPSTREAM_INTERVALS: [(u32, &str); 4] = [(5, "5m"), (15, "15m"), (30, "30m"), (0, "Off")];
 
-const DEFAULT_INTERVAL_MINUTES: u32 = 15;
+const DEFAULT_INTERVAL_MINUTES: u32 = 0;
 /// The heartbeat that drives due-checks and ages the chip label.
 const HEARTBEAT: Duration = Duration::from_secs(60);
 
@@ -90,9 +90,50 @@ struct UpstreamRecord {
     last_checked: Option<u64>,
     error: Option<String>,
     last_attempt: Option<Instant>,
+    seq: u64,
+    report: Option<BranchReport>,
+}
+
+#[derive(Clone, Default)]
+pub struct BranchReport {
+    pub count: usize,
+    pub detail: String,
+}
+
+impl BranchReport {
+    fn from_checks(checks: Vec<jiji_core::snapshot::RemoteCheck>) -> Self {
+        let mut count = 0;
+        let mut lines = Vec::new();
+        for check in checks {
+            count += check.changes();
+            lines.push(format!(
+                "{} · {} new, {} moved, {} deleted",
+                check.remote,
+                check.added.len(),
+                check.moved.len(),
+                check.removed.len()
+            ));
+            for (sign, branches) in [("+", check.added), ("~", check.moved), ("−", check.removed)]
+            {
+                for branch in branches.iter().take(4) {
+                    lines.push(format!("  {sign} {branch}"));
+                }
+                if branches.len() > 4 {
+                    lines.push(format!("  … and {} more", branches.len() - 4));
+                }
+            }
+        }
+        Self {
+            count,
+            detail: lines.join("\n"),
+        }
+    }
 }
 
 pub struct UpstreamUi {
+    pub check_only: bool,
+    pub report: Option<BranchReport>,
+    offline: bool,
     pub checking: bool,
     /// When the last *successful* check completed (unix ms).
     pub last_checked: Option<u64>,
@@ -120,6 +161,12 @@ impl UpstreamUi {
                 .unwrap_or(DEFAULT_INTERVAL_MINUTES)
         };
         Self {
+            // A previously saved cadence keeps its original fetch behavior.
+            check_only: store
+                .pref::<bool>("upstream.check-only")
+                .unwrap_or(interval == 0),
+            report: None,
+            offline,
             checking: false,
             last_checked: None,
             error: None,
@@ -152,9 +199,41 @@ impl AppModel {
     /// Re-derive the connection when the on-screen repo's remotes change
     /// (open, tab switch, remote edits). Keyed on the remotes, so snapshot
     /// refreshes that leave them alone cost nothing.
+    pub fn auto_prs(&self) -> bool {
+        self.store
+            .pref::<bool>("forge.auto")
+            .unwrap_or_else(|| self.host.forge.api.fixture())
+    }
+
+    pub fn set_auto_prs(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.store.set_pref("forge.auto", &enabled);
+        self.forge.cache.clear();
+        if let Some(remotes) = self.forge.remotes_key.take() {
+            self.sync_forge_connection(remotes, cx);
+        }
+        cx.notify();
+    }
+
+    /// A direct request from Publish or the palette. Permission to use
+    /// the saved login here does not change other repositories' settings.
+    pub fn connect_forge(&mut self, cx: &mut Context<Self>) {
+        if let Some(remotes) = self.forge.remotes_key.take() {
+            self.sync_connection(remotes, true, cx);
+        }
+    }
+
     pub(super) fn sync_forge_connection(
         &mut self,
         remotes: Option<Vec<GitRemote>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_connection(remotes, self.auto_prs(), cx);
+    }
+
+    fn sync_connection(
+        &mut self,
+        remotes: Option<Vec<GitRemote>>,
+        connect: bool,
         cx: &mut Context<Self>,
     ) {
         if self.forge.remotes_key.as_ref() == Some(&remotes) {
@@ -190,6 +269,22 @@ impl AppModel {
             self.forge.phase = ForgePhase::Idle;
             return;
         };
+        if !connect {
+            // Detection uses the sanitized remote names and URLs already
+            // in the snapshot. No keychain, gh process or API call.
+            let repo = jiji_forge::detect_github_repo(
+                remotes.iter().map(|r| (r.name.as_str(), r.url.as_str())),
+            );
+            self.forge.status = Some(ForgeStatus {
+                repo,
+                auth: jiji_forge::ForgeAuth {
+                    source: None,
+                    login: None,
+                },
+            });
+            self.forge.phase = ForgePhase::Ready;
+            return;
+        }
         // A repo seen this session comes back as it left, then re-fetches
         // PRs quietly so badges stay honest.
         if let Some((status, prs)) = self.forge.cache.remove(&cache_key(&remotes)) {
@@ -319,6 +414,8 @@ impl AppModel {
         let Some(path) = self.repo_path() else {
             return Task::ready(Err(super::no_repo_open()));
         };
+        let sign_in = token.is_some();
+        let target = path.clone();
         let changed = self.bg(cx, move |host| match token {
             Some(token) => host.forge_login(&path, &token),
             None => host.forge_logout(&path),
@@ -328,7 +425,9 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| {
                 this.forge.cache.clear();
                 if let Some(remotes) = this.forge.remotes_key.take() {
-                    this.sync_forge_connection(remotes, cx);
+                    let connect = this.auto_prs()
+                        || (sign_in && this.repo_path().as_deref() == Some(&target));
+                    this.sync_connection(remotes, connect, cx);
                 }
             });
             Ok(())
@@ -352,8 +451,19 @@ impl AppModel {
     // ── Upstream checks ──
 
     pub fn set_upstream_interval(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.upstream.offline {
+            return;
+        }
         self.upstream.interval_minutes = minutes;
         self.store.set_pref("upstream.interval", &minutes);
+        self.store
+            .set_pref("upstream.check-only", &self.upstream.check_only);
+        cx.notify();
+    }
+
+    pub fn set_check_only(&mut self, check_only: bool, cx: &mut Context<Self>) {
+        self.upstream.check_only = check_only;
+        self.store.set_pref("upstream.check-only", &check_only);
         cx.notify();
     }
 
@@ -381,6 +491,7 @@ impl AppModel {
         self.upstream.checking = false;
         self.upstream.last_checked = record.as_ref().and_then(|r| r.last_checked);
         self.upstream.error = record.as_ref().and_then(|r| r.error.clone());
+        self.upstream.report = record.as_ref().and_then(|r| r.report.clone());
         // Off means no unrequested fetches at all — not even the
         // open-check.
         let never_tried = record.is_some_and(|record| record.last_attempt.is_none());
@@ -396,6 +507,14 @@ impl AppModel {
     /// always land on the repo's own record; the shell chip only follows
     /// while that repo still owns the screen.
     pub fn check_upstream(&mut self, breadcrumb: bool, cx: &mut Context<Self>) {
+        self.read_remote(breadcrumb, !breadcrumb && self.upstream.check_only, cx);
+    }
+
+    pub fn check_branches(&mut self, cx: &mut Context<Self>) {
+        self.read_remote(false, true, cx);
+    }
+
+    fn read_remote(&mut self, breadcrumb: bool, check_only: bool, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot() else {
             return;
         };
@@ -406,34 +525,52 @@ impl AppModel {
         self.upstream.seq += 1;
         let seq = self.upstream.seq;
         self.upstream.checking = true;
-        self.upstream
-            .records
-            .entry(path.clone())
-            .or_default()
-            .last_attempt = Some(Instant::now());
+        let record = self.upstream.records.entry(path.clone()).or_default();
+        record.last_attempt = Some(Instant::now());
+        record.seq = seq;
         cx.notify();
         let fetched = self.bg(cx, {
             let path = path.clone();
-            move |host| host.mutate(&path, |backend, path| backend.git_fetch(path, None))
+            move |host| {
+                if check_only {
+                    host.require_open(&path)?;
+                    host.backend()
+                        .check_remotes(std::path::Path::new(&path), None)
+                        .map(|checks| (None, Some(BranchReport::from_checks(checks))))
+                        .map_err(crate::host::CommandError::from)
+                } else {
+                    host.mutate(&path, |backend, path| backend.git_fetch(path, None))
+                        .map(|op| (Some(op), None))
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = fetched.await;
             let _ = this.update(cx, |this, cx| {
                 let on_screen = this.upstream.seq == seq;
                 let record = this.upstream.records.entry(path.clone()).or_default();
+                if record.seq != seq {
+                    return;
+                }
                 match result {
-                    Ok(outcome) => {
+                    Ok((outcome, report)) => {
+                        record.report = report.clone();
                         let at = now_ms();
                         record.error = None;
                         record.last_checked = Some(at);
-                        if let Some(snapshot) = this.host.snapshot_for(&path) {
-                            this.apply_snapshot(snapshot, cx);
+                        if !check_only {
+                            if let Some(snapshot) = this.host.snapshot_for(&path) {
+                                this.apply_snapshot(snapshot, cx);
+                            }
                         }
                         if on_screen {
                             this.upstream.error = None;
                             this.upstream.last_checked = Some(at);
                             this.upstream.now = at;
-                            if breadcrumb && outcome.operation_id.is_some() {
+                            this.upstream.report = report;
+                            if let Some(outcome) =
+                                outcome.filter(|o| breadcrumb && o.operation_id.is_some())
+                            {
                                 this.tab_mut().ui.last_mutation = Some(Breadcrumb {
                                     outcome,
                                     at: Instant::now(),
@@ -450,8 +587,10 @@ impl AppModel {
                 }
                 if on_screen {
                     this.upstream.checking = false;
+                    if !check_only && (breadcrumb || this.auto_prs()) {
+                        this.refresh_forge_prs(cx);
+                    }
                 }
-                this.refresh_forge_prs(cx);
                 cx.notify();
             });
         })
@@ -569,6 +708,51 @@ mod tests {
     use super::*;
     use crate::host::forge::Offline;
     use crate::host::Host;
+
+    #[test]
+    fn fresh_installs_are_manual_and_existing_cadences_keep_their_mode() {
+        let dir = crate::testing::scratch("network-defaults");
+        let mut store = Store::at(dir.join("data"));
+        let first = UpstreamUi::new(&store, false);
+        assert_eq!(first.interval_minutes, 0);
+        assert!(first.check_only);
+        store.set_pref("upstream.interval", &15u32);
+        let existing = UpstreamUi::new(&store, false);
+        assert_eq!(existing.interval_minutes, 15);
+        assert!(!existing.check_only);
+        store.set_pref("upstream.check-only", &true);
+        assert!(UpstreamUi::new(&store, false).check_only);
+    }
+
+    #[gpui::test]
+    fn disabled_pr_sync_detects_the_project_locally_and_prompts_for_a_login(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::testing::scratch("no-auto-prs");
+        let fixture = crate::testing::forge::Fixture::mock_stack();
+        let (model, repo) = crate::testing::install_mock_over(&dir, fixture.boxed(), cx);
+        model.update(cx, |m, cx| {
+            m.set_auto_prs(false, cx);
+            m.open_repo_at(repo, cx);
+        });
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            let status = m.forge.status.as_ref().unwrap();
+            assert!(status.repo.is_some());
+            assert!(status.auth.source.is_none());
+            assert!(m.forge.prs.is_none());
+            m.connect_forge(cx);
+        });
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            assert!(m.forge.connection_ready());
+            assert!(m.forge.prs.is_some());
+            assert!(!m.auto_prs());
+            m.set_auto_prs(false, cx);
+            assert!(!m.forge.connection_ready());
+            assert!(m.forge.prs.is_none());
+        });
+    }
 
     #[gpui::test]
     fn an_offline_run_asks_github_nothing_and_fetches_nothing_on_its_own(cx: &mut TestAppContext) {

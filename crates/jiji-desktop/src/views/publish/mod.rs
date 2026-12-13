@@ -1022,8 +1022,19 @@ impl PublishView {
             panel
                 .child(strong("Connect to GitHub"))
                 .child(body(
-                    "Use your gh CLI login or a personal access token.".to_owned(),
+                    "Use a saved login for this repository or enter a personal access token."
+                        .to_owned(),
                 ))
+                .child(
+                    h_flex().pb(px(10.)).child(
+                        btn("forge-use-saved", "Use saved login or gh CLI")
+                            .small()
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app.update(cx, |m, cx| m.connect_forge(cx))
+                            })),
+                    ),
+                )
                 .child(
                     h_flex()
                         .gap(px(8.))

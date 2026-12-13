@@ -7201,10 +7201,24 @@ fn fetch_imports_remote_moves_and_prunes() {
     std::fs::write(dir.path().join("dirty.txt"), "dirty\n").unwrap();
     let old_main = bare_branch(bare.path(), "main").unwrap();
     let new_main = bare_commit(bare.path(), "main", &old_main, "upstream: lands work");
+    let before = backend.open(dir.path()).unwrap();
+    let checks = backend.check_remotes(dir.path(), None).unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].moved, ["main"]);
+    assert_eq!(checks[0].changes(), 1);
+    assert_eq!(
+        backend.open(dir.path()).unwrap(),
+        before,
+        "checking must not snapshot dirty edits or update remote bookmarks"
+    );
     let outcome = backend.git_fetch(dir.path(), None).unwrap();
     assert!(outcome.operation_id.is_some());
     assert_eq!(outcome.summary, "Fetched 1 bookmark update from origin");
     assert!(outcome.target_change.is_none());
+    assert_eq!(
+        backend.check_remotes(dir.path(), None).unwrap()[0].changes(),
+        0
+    );
     let snapshot = backend.open(dir.path()).unwrap();
     assert_eq!(
         snapshot.operations[0].description,
@@ -7227,6 +7241,16 @@ fn fetch_imports_remote_moves_and_prunes() {
     // is abandoned (`git.abandon-unreachable-commits`), and its
     // descendant working copy rebases onto the surviving parent.
     git(bare.path(), &["update-ref", "-d", "refs/heads/feature"]);
+    git(
+        bare.path(),
+        &["update-ref", "refs/heads/new-branch", &new_main],
+    );
+    let checks = backend
+        .check_remotes(dir.path(), Some(&["origin".to_owned()]))
+        .unwrap();
+    assert_eq!(checks[0].added, ["new-branch"]);
+    assert_eq!(checks[0].removed, ["feature"]);
+    git(bare.path(), &["update-ref", "-d", "refs/heads/new-branch"]);
     let outcome = backend.git_fetch(dir.path(), None).unwrap();
     assert!(outcome.operation_id.is_some());
     assert_eq!(outcome.summary, "Fetched 1 bookmark update from origin");

@@ -445,6 +445,22 @@ pub struct GitRemote {
     pub push_url: Option<String>,
 }
 
+/// Changes in a remote branch advertisement since jj last imported it.
+/// No Git objects, working-copy paths or local refs are touched.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCheck {
+    pub remote: String,
+    pub added: Vec<String>,
+    pub moved: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+impl RemoteCheck {
+    pub fn changes(&self) -> usize {
+        self.added.len() + self.moved.len() + self.removed.len()
+    }
+}
+
 impl GitRemote {
     pub fn new(name: &str, url: &str) -> Self {
         Self {

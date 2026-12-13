@@ -111,13 +111,19 @@ commands, hidden work, dry runs, and exit codes.
 
 ## Network and privacy
 
-Jiji has no telemetry or analytics. It talks to the network for:
+Jiji has no telemetry or analytics. New installs open repositories
+locally. In Settings you can opt in to the following background activity.
 
-- **Your Git remotes.** A `git fetch` when you open a repository, then in
-  the background every 15 minutes (adjustable in Settings, or off), and
-  pushes when you ask for them.
-- **GitHub's API.** Only for publishing and PR features, using a token you
-  provide or `gh auth token`. Tokens live in the macOS Keychain.
+- **Git remotes.** Check branch tips without fetching, or fetch on open
+  and every 5, 15 or 30 minutes. Existing saved fetch intervals still
+  apply. With automatic checks off you can check or fetch manually.
+- **GitHub.** Load PRs on open with saved credentials. To use a login
+  just for the current repository, choose **Use saved login or gh CLI**
+  in Publish. Tokens entered in Jiji are kept in the macOS Keychain.
+
+Clone, fetch, push, PR actions, active watches and external tools can
+contact remotes when you request them. The app also supports the following.
+
 - **Updates.** A check against this repository's GitHub Releases.
 - **Licensing.** Only if you enter a license key: validation with
   [Polar](https://polar.sh), at most once a day.

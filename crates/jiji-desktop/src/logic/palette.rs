@@ -33,6 +33,8 @@ pub enum PaletteAction {
     SwitchTab(u64),
     Refresh,
     FetchUpstream,
+    CheckBranches,
+    ConnectForge,
     Undo,
     NewChild(String),
     Edit(String),
@@ -934,6 +936,28 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             .shortcut("⌘R"),
         );
         if !snapshot.git_remotes.is_empty() {
+            items.push(
+                item(
+                    "repo.connect",
+                    "Repository",
+                    "Load GitHub PRs with saved login",
+                    IconName::Refresh,
+                    PaletteAction::ConnectForge,
+                )
+                .keywords("connect gh check GitHub pull requests account login")
+                .secondary(true),
+            );
+            items.push(
+                item(
+                    "repo.check",
+                    "Repository",
+                    "Check remote branches without fetching",
+                    IconName::Refresh,
+                    PaletteAction::CheckBranches,
+                )
+                .keywords("git ls-remote upstream remote ahead check only")
+                .secondary(true),
+            );
             items.push(
                 item(
                     "repo.fetch",

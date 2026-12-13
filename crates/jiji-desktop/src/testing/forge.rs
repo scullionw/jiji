@@ -282,6 +282,9 @@ impl Fixture {
 }
 
 impl Forge for Fixture {
+    fn fixture(&self) -> bool {
+        true
+    }
     fn token(&self, _: Option<&ForgeRepo>) -> Result<Option<ResolvedToken>, ForgeError> {
         Ok(self.github().token.map(|source| ResolvedToken {
             token: "fixture".into(),

@@ -24,6 +24,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Compare remote branches with the last import without fetching or snapshotting
+    CheckRemote {
+        /// Restrict to one or more configured remotes
+        #[arg(long)]
+        remote: Vec<String>,
+    },
     /// Follow file history or compare a path across revisions
     #[command(subcommand)]
     File(crate::file::File),

@@ -201,6 +201,8 @@ impl Palette {
                 PaletteAction::ReopenTab => model.reopen_closed_tab(cx),
                 PaletteAction::SwitchTab(id) => model.activate_tab(id, cx),
                 PaletteAction::Refresh => model.refresh_snapshot(cx),
+                PaletteAction::ConnectForge => model.connect_forge(cx),
+                PaletteAction::CheckBranches => model.check_branches(cx),
                 PaletteAction::FetchUpstream => model.check_upstream(true, cx),
                 PaletteAction::Undo => model.undo_last_mutation(cx),
                 PaletteAction::NewChild(id) => model.run_action(MenuAction::NewChild(id), cx),

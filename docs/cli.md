@@ -1179,3 +1179,17 @@ single-parent copies and renames when the backend finds an unambiguous
 source. Use the full commit IDs from JSON to pin the two sides even
 after a change is rewritten. Each side can contain up to 16 MiB.
 MCP clients can call `file_history` to page through recorded revisions.
+
+## Remote branch checks
+
+`jiji check-remote [--remote NAME] [--json]` compares advertised branch
+tips with the remote bookmarks jj last imported. It uses Git's
+`ls-remote`, respects the configured fetch remotes and branch filters,
+and does not fetch objects, import refs or snapshot a dirty working copy.
+Repeat `--remote` to select more than one. Each result has `remote`,
+`added`, `moved` and `removed`. A moved tip can be a force-push or a new
+commit. Fetch to inspect the difference.
+
+In the desktop palette choose **Check remote branches without fetching**.
+Hover over the result in the title bar for details. Clicking that button
+performs a fetch. Automatic checks are optional in Settings.

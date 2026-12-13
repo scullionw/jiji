@@ -637,12 +637,13 @@ fn plans_name_each_pull_request_they_touch() {
 #[test]
 fn take_over_and_give_back_are_commands_found_by_their_names() {
     let help = Cli::command().render_help().to_string();
+    let aligned = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        help.contains("take-over  Take over someone else's pull request"),
+        aligned.contains("take-over Take over someone else's pull request"),
         "{help}"
     );
     assert!(
-        help.contains("give-back  Give back a pull request you took over"),
+        aligned.contains("give-back Give back a pull request you took over"),
         "{help}"
     );
     for (args, giving_back, target, dry_run) in [

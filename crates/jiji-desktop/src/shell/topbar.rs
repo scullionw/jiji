@@ -594,7 +594,28 @@ impl Shell {
                     }),
             );
         }
-        if let Some((label, tone, title)) = chip {
+        if let Some((mut label, tone, mut title)) = chip {
+            if tone == UpstreamTone::Quiet {
+                if let Some(report) = &model.upstream.report {
+                    if report.count > 0 {
+                        label = format!("{} changed", report.count);
+                    }
+                    title = format!(
+                        "{}\n{}\nOnly branch tips were checked. Click to fetch.",
+                        label, report.detail
+                    );
+                }
+            } else if tone == UpstreamTone::Error {
+                label = "Remote error".into();
+                title = format!(
+                    "{}\nClick to fetch.",
+                    model
+                        .upstream
+                        .error
+                        .as_deref()
+                        .unwrap_or("Remote check failed")
+                );
+            }
             let busy = tone == UpstreamTone::Busy;
             let app = self.app.clone();
             let color = if tone == UpstreamTone::Error {
@@ -896,6 +917,8 @@ impl Shell {
         let editors = model.editors.clone();
         let terminals = model.terminals.clone();
         let interval = model.upstream.interval_minutes;
+        let check_only = model.upstream.check_only;
+        let auto_prs = model.auto_prs();
         let link_new_stacks = model.link_new_stacks();
         let cli = model.cli.status.clone();
         let installing = model.cli.installing;
@@ -1029,7 +1052,7 @@ impl Shell {
 
         let app = self.app.clone();
         let mut machine = section()
-            .child(setting_label(IconName::Refresh, "Check upstream", cx))
+            .child(setting_label(IconName::Refresh, "Automatic Git checks", cx))
             .child(
                 div().px(px(8.)).pb(px(6.)).child(segmented(
                     "upstream-interval",
@@ -1046,6 +1069,46 @@ impl Shell {
                     },
                 )),
             );
+        let app = self.app.clone();
+        machine = machine
+            .child(
+                checkbox(
+                    "upstream-check-only",
+                    "Check branch tips without fetching",
+                    Some(check_only),
+                    cx,
+                    move |_, _, cx| app.update(cx, |m, cx| m.set_check_only(!check_only, cx)),
+                )
+                .mx(px(8.))
+                .h(px(26.))
+                .text_size(px(TEXT_S))
+                .child("Check branch tips without fetching"),
+            )
+            .child(note(if interval == 0 {
+                "Automatic Git checks are off. Fetch is manual.".into()
+            } else if check_only {
+                "Read branch tips on open and at this interval. Leave local refs unchanged.".into()
+            } else {
+                "Fetch on open and at this interval. Tracked bookmarks can move.".into()
+            }));
+        let app = self.app.clone();
+        machine = machine
+            .child(
+                checkbox(
+                    "pr-auto",
+                    "Load GitHub PRs on open",
+                    Some(auto_prs),
+                    cx,
+                    move |_, _, cx| app.update(cx, |m, cx| m.set_auto_prs(!auto_prs, cx)),
+                )
+                .mx(px(8.))
+                .h(px(26.))
+                .text_size(px(TEXT_S))
+                .child("Load GitHub PRs on open"),
+            )
+            .child(note(
+                "Use saved credentials to check PRs when opening or switching repositories.".into(),
+            ));
         // What a publish does about GitHub's own stacks when it is not
         // told. The `jiji` command reads the same preference.
         let app = self.app.clone();

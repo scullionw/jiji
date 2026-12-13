@@ -803,6 +803,17 @@ pub trait RepoBackend: Send + Sync {
         remotes: Option<&[String]>,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Compare advertised branch tips to the last import without fetching.
+    fn check_remotes(
+        &self,
+        _path: &Path,
+        _remotes: Option<&[String]>,
+    ) -> Result<Vec<crate::snapshot::RemoteCheck>, BackendError> {
+        Err(BackendError::MutationFailed(
+            "This repository has no Git remotes to check.".into(),
+        ))
+    }
+
     /// `git_fetch` from one remote, and the branch `branch` with it
     /// whatever the repository is set to fetch from there
     /// (`remotes.<name>.fetch-bookmarks`, the remote's refspecs). For a

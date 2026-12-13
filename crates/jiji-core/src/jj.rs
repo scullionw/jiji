@@ -73,6 +73,7 @@ use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset
 use crate::snapshot::*;
 
 mod conflicts;
+mod remotes;
 mod diff;
 pub use diff::{tool, DiffSession, DiffStat};
 mod graph;
@@ -511,62 +512,8 @@ impl JjBackend {
         let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
         let settings = workspace.settings().clone();
 
-        let all_remotes = git::get_all_remote_names(repo.store()).map_err(|err| {
-            BackendError::MutationFailed(format!("could not list git remotes: {err}"))
-        })?;
-
-        // Which remotes to fetch, kept in remote-listing order — the CLI's
-        // op description follows `get_all_remote_names`, not the order the
-        // names were asked for in (pinned empirically: `git.fetch =
-        // ["upstream", "mirror"]` records `…remote(s) mirror, upstream`).
-        let matching: Vec<&RemoteName> = match remotes {
-            Some(names) => {
-                let mut wanted: Vec<&str> = Vec::new();
-                for raw in names {
-                    let name = raw.trim();
-                    if name.is_empty() || wanted.contains(&name) {
-                        continue;
-                    }
-                    // Curated deviation: an explicitly-named remote that
-                    // does not exist refuses (the CLI warns "No matching
-                    // remotes" and continues) — from an explicit action
-                    // that is a stale plan.
-                    if !all_remotes.iter().any(|r| r.as_str() == name) {
-                        return Err(BackendError::MutationFailed(format!(
-                            "there is no git remote named \u{201c}{name}\u{201d}"
-                        )));
-                    }
-                    wanted.push(name);
-                }
-                all_remotes
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .filter(|r: &&RemoteName| wanted.contains(&r.as_str()))
-                    .collect()
-            }
-            None => {
-                let expr = default_remotes(&settings, "git.fetch", &all_remotes)?;
-                let matcher = expr.to_matcher();
-                // CLI parity: a configured name with no matching remote
-                // only warns — a `git.fetch` entry pointing at a removed
-                // remote must not break the background cadence.
-                for name in expr.exact_strings() {
-                    if all_remotes.iter().all(|r| r.as_str() != name) {
-                        tracing::warn!(remote = name, "git.fetch names a remote that does not exist");
-                    }
-                }
-                all_remotes
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .filter(|r: &&RemoteName| matcher.is_match(r.as_str()))
-                    .collect()
-            }
-        };
-        if matching.is_empty() {
-            return Err(BackendError::MutationFailed(
-                "there are no git remotes to fetch from".to_owned(),
-            ));
-        }
+        let chosen = remotes::choose(&settings, repo.store(), remotes)?;
+        let matching: Vec<&RemoteName> = chosen.iter().map(AsRef::as_ref).collect();
 
         // Per-remote branch/tag selection, like the CLI: the
         // `remotes.<name>.fetch-bookmarks`/`fetch-tags` settings when set,
@@ -2647,6 +2594,15 @@ impl RepoBackend for JjBackend {
             summary,
             target_change: None,
         })
+    }
+
+    fn check_remotes(
+        &self,
+        path: &Path,
+        remotes: Option<&[String]>,
+    ) -> Result<Vec<RemoteCheck>, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        remotes::check(workspace.settings(), repo.as_ref(), remotes)
     }
 
     fn git_fetch(
