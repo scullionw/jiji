@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use jj_lib::conflicts::materialize_tree_value;
 
+use super::session_cache::{FileCache, Key};
 use super::*;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
@@ -20,16 +21,24 @@ const EXPANDED_LINES: usize = 100_000;
 /// Share the immutable view of a single operation across neighboring reads.
 /// Never consult this cache for a refresh, an unpinned read, or a write.
 #[derive(Default)]
-pub(in crate::jj) struct ReadCache(Mutex<Option<(PathBuf, Arc<ReadonlyRepo>)>>);
+pub(in crate::jj) struct ReadCache {
+    repository: Mutex<Option<(PathBuf, Arc<ReadonlyRepo>)>>,
+    files: Arc<FileCache>,
+}
 
 impl ReadCache {
+    #[cfg(test)]
+    pub(in crate::jj) fn size(&self) -> (usize, usize) {
+        self.files.size()
+    }
+
     pub(in crate::jj) fn at_operation(
         &self,
         backend: &JjBackend,
         path: &Path,
         op: &str,
     ) -> Result<Arc<ReadonlyRepo>, BackendError> {
-        if let Some((root, repo)) = &*self.0.lock().unwrap() {
+        if let Some((root, repo)) = &*self.repository.lock().unwrap() {
             if root == path && short_operation_id(repo.op_id()) == op {
                 return Ok(repo.clone());
             }
@@ -43,7 +52,7 @@ impl ReadCache {
                 .block_on()
                 .map_err(snapshot_err)?;
         }
-        *self.0.lock().unwrap() = Some((path.to_owned(), repo.clone()));
+        *self.repository.lock().unwrap() = Some((path.to_owned(), repo.clone()));
         Ok(repo)
     }
 }
@@ -58,6 +67,7 @@ pub enum DiffStat {
 }
 
 struct Inputs {
+    cache: Option<(Arc<Path>, Arc<FileCache>)>,
     repo: Arc<ReadonlyRepo>,
     to: Commit,
     before: MergedTree,
@@ -104,7 +114,7 @@ impl DiffSession {
         id: &str,
         mode: LineCompareMode,
         comparison: Comparison,
-        defer: bool,
+        shared: Option<(&Path, &ReadCache)>,
     ) -> Result<Self, BackendError> {
         let to = resolve_change_commit(repo, id)?;
         let (before, sources) = if let Some(from) = from {
@@ -134,6 +144,7 @@ impl DiffSession {
             )
         };
         let inputs = Arc::new(Inputs {
+            cache: shared.map(|(path, cache)| (path.into(), cache.files.clone())),
             repo: repo.clone(),
             after: to.tree(),
             to,
@@ -143,7 +154,7 @@ impl DiffSession {
             from: from.map(str::to_owned),
             mode,
         });
-        if defer && !inputs.sources.is_empty() {
+        if shared.is_some() && !inputs.sources.is_empty() {
             let entries = Self::index(&inputs, &CopyRecords::default())?;
             let adds = entries
                 .iter()
@@ -339,6 +350,34 @@ impl DiffSession {
             .source
             .as_ref()
             .map(|(source, _)| source.as_internal_file_string());
+        let cache = self
+            .inputs
+            .cache
+            .as_ref()
+            .filter(|_| budget.file_limit == MAX_DIFF_FILE_BYTES)
+            .and_then(|(repo, cache)| {
+                Some((
+                    cache,
+                    Key::new(
+                        repo,
+                        path.as_internal_file_string(),
+                        source,
+                        &entry.values,
+                        self.inputs.mode,
+                    )?,
+                ))
+            });
+        if let Some(content) = cache
+            .as_ref()
+            .and_then(|(cache, key)| cache.get(key, budget))
+        {
+            if let Some(stat) = DiffStat::from_content(&content) {
+                let _ = entry.stat.set(stat);
+            }
+            return Ok(content);
+        }
+        let (lines, context) = (budget.lines, budget.context);
+        budget.skipped_context = false;
         let content = file_diff_content(
             path,
             source,
@@ -349,6 +388,16 @@ impl DiffSession {
         )?;
         if let Some(stat) = DiffStat::from_content(&content) {
             let _ = entry.stat.set(stat);
+        }
+        if context > 0 && !budget.skipped_context {
+            if let Some((cache, key)) = cache {
+                cache.remember(
+                    key,
+                    &content,
+                    lines - budget.lines,
+                    context - budget.context,
+                );
+            }
         }
         Ok(content)
     }
@@ -492,6 +541,7 @@ impl DiffBudget {
             },
             images: MAX_IMAGE_TOTAL_BYTES,
             context: 4 << 20,
+            skipped_context: false,
         }
     }
 }

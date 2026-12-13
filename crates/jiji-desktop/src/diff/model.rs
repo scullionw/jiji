@@ -907,11 +907,12 @@ impl<'a> Gap<'a> {
 pub struct Prepared(Arc<PreparedInner>);
 
 struct PreparedInner {
+    bytes: usize,
     page: Option<Page>,
     diff: Arc<ChangeDiff>,
     doc: Arc<DiffDoc>,
-    /// One task per file with a grammar, started the first time the diff
-    /// is shown; each is done once its file's marks are in the document.
+    /// Highlight once, in a bounded number of batches. Even when a change
+    /// contains hundreds of tiny files it needs only a few repaints.
     highlighting: OnceLock<Vec<Shared<Task<()>>>>,
 }
 
@@ -938,12 +939,50 @@ impl Prepared {
                 }
             }
         }
+        // Include both layouts, source payloads, display lines, the index
+        // and headroom for syntax marks and shared allocations. This bounds
+        // cache admission independently of OS and GPU asset caches.
+        let bytes = 1024
+            + diff.id.len()
+            + diff.from.as_ref().map_or(0, String::len)
+            + diff
+                .files
+                .iter()
+                .map(|f| {
+                    let copies = if matches!(f.content, FileDiffContent::Image { .. }) {
+                        2
+                    } else {
+                        1
+                    };
+                    copies * f.content.estimated_bytes()
+                        + 960
+                        + 6 * (f.path.len() + f.renamed_from.as_ref().map_or(0, String::len))
+                })
+                .sum::<usize>()
+            + [&doc.unified, &doc.split]
+                .iter()
+                .map(|layout| layout.rows.capacity() * (std::mem::size_of::<Row>() + 24))
+                .sum::<usize>()
+            + doc
+                .lines
+                .iter()
+                .map(|line| {
+                    288 + line.text.len() * 2
+                        + line.source.as_ref().map_or(0, |s| s.len())
+                        + line.changed.capacity() * 8
+                })
+                .sum::<usize>();
         Self(Arc::new(PreparedInner {
+            bytes,
             page,
             diff,
             doc: Arc::new(doc),
             highlighting: OnceLock::new(),
         }))
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        self.0.bytes
     }
 
     pub fn page(&self) -> Option<&Page> {
@@ -958,18 +997,23 @@ impl Prepared {
         &self.0.doc
     }
 
-    /// Highlight the diff, once. The first call starts a task per file, in
-    /// file order so the top of the diff colours first; every call answers
-    /// the same tasks, finished or not.
+    /// Start with the first file, then at most eight batches covering
+    /// the remainder. A cache hit can share any outstanding jobs.
     pub fn highlighting(&self, executor: &BackgroundExecutor) -> &[Shared<Task<()>>] {
         self.0.highlighting.get_or_init(|| {
-            (0..self.0.doc.jobs.len())
+            let n = self.0.doc.jobs.len();
+            let batch = n.div_ceil(8).max(1);
+            (0..n.min(1))
+                .chain((1..n).step_by(batch))
                 .map(|job| {
+                    let end = if job == 0 { 1 } else { (job + batch).min(n) };
                     let doc = self.0.doc.clone();
                     executor
                         .spawn(async move {
-                            for (line, marks) in doc.jobs[job].run() {
-                                let _ = doc.marks[line as usize].set(marks);
+                            for file in &doc.jobs[job..end] {
+                                for (line, marks) in file.run() {
+                                    let _ = doc.marks[line as usize].set(marks);
+                                }
                             }
                         })
                         .shared()

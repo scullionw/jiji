@@ -62,6 +62,7 @@ pub struct DiffCache {
 }
 
 const MAX_CACHED_DIFFS: usize = 16;
+const MAX_CACHED_BYTES: usize = 64 << 20;
 
 impl DiffCache {
     pub fn get(&mut self, key: &DiffKey) -> Option<Prepared> {
@@ -78,11 +79,26 @@ impl DiffCache {
     }
 
     pub(crate) fn insert(&mut self, key: DiffKey, prepared: Prepared) {
-        self.entries.retain(|(cached, _)| *cached != key);
-        self.entries.push((key, prepared));
-        if self.entries.len() > MAX_CACHED_DIFFS {
-            self.entries.remove(0);
+        self.insert_with_budget(key, prepared, MAX_CACHED_BYTES);
+    }
+
+    fn insert_with_budget(&mut self, key: DiffKey, prepared: Prepared, limit: usize) {
+        let bytes = prepared.estimated_bytes();
+        // A giant expanded diff must not flush all the user's warm entries.
+        if bytes > limit {
+            return;
         }
+        self.entries.retain(|(cached, _)| *cached != key);
+        let mut total = bytes
+            + self
+                .entries
+                .iter()
+                .map(|(_, p)| p.estimated_bytes())
+                .sum::<usize>();
+        while self.entries.len() >= MAX_CACHED_DIFFS || total > limit {
+            total -= self.entries.remove(0).1.estimated_bytes();
+        }
+        self.entries.push((key, prepared));
     }
 }
 
@@ -290,6 +306,22 @@ mod tests {
         cache.insert(at("one-more"), prepared("one-more"));
         assert!(cache.get(&at("keep")).is_some());
         assert!(cache.get(&at("fill0")).is_none());
+    }
+
+    #[test]
+    fn byte_cap_accounts_for_replacement_and_bypasses_giant_reads() {
+        let mut cache = DiffCache::default();
+        let at = |id: &str| key("/repo", "op", None, id);
+        let doc = prepared("a");
+        let limit = doc.estimated_bytes() * 2;
+        for id in ["a", "b", "a", "c"] {
+            cache.insert_with_budget(at(id), doc.clone(), limit);
+        }
+        cache.insert_with_budget(at("giant"), prepared(&"a".repeat(limit)), limit);
+        assert!(cache.get(&at("a")).is_some());
+        assert!(cache.get(&at("b")).is_none());
+        assert!(cache.get(&at("c")).is_some());
+        assert!(cache.get(&at("giant")).is_none());
     }
 
     fn mock_key(repo: &str, from: Option<&str>, id: &str) -> DiffKey {

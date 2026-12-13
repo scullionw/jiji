@@ -168,3 +168,48 @@ fn deferred_rename_pairing_reuses_the_original_endpoints() {
         .all(|f| f.status == FileStatus::Renamed));
     assert_eq!(paired.commit_id(), initial.commit_id());
 }
+
+#[test]
+fn cache_reuses_only_matching_immutable_content_and_respects_page_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_test_repo(root);
+    for i in 0..24 {
+        std::fs::write(root.join(format!("f{i:02}")), "a b\n".repeat(900)).unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    let session = pinned(&backend, root);
+    assert_eq!(backend.diff_reads.size(), (0, 0));
+    let first = session.file(0, false).unwrap();
+    let last = session.file(23, false).unwrap();
+    assert_eq!(backend.diff_reads.size().0, 2);
+    // Even a warm file must yield to a previous file's budget.
+    let page = session.page(0..24, false, &stop).unwrap().unwrap();
+    assert!(matches!(
+        page.files[22].content,
+        FileDiffContent::Text {
+            truncated: true,
+            ..
+        }
+    ));
+    assert!(matches!(page.files[23].content, FileDiffContent::Omitted));
+    assert_eq!(session.file(23, false).unwrap(), last);
+    let size = backend.diff_reads.size();
+    assert_eq!(size.0, 23);
+    assert!(size.1 > 900 * size.0);
+    std::fs::write(root.join("f00"), "a   b\n".repeat(900)).unwrap();
+    let next = pinned(&backend, root);
+    assert_eq!(next.file(23, false).unwrap(), last);
+    assert_eq!(backend.diff_reads.size(), size);
+    assert_ne!(next.file(0, false).unwrap(), first);
+    assert_eq!(backend.diff_reads.size().0, size.0 + 1);
+    let snap = backend.refresh(root).unwrap();
+    let ignored = backend
+        .diff_session(root, &snap.operations[0].id, None, &snap.working_copy, true)
+        .unwrap()
+        .unwrap();
+    ignored.file(0, false).unwrap();
+    assert_eq!(backend.diff_reads.size().0, size.0 + 2);
+    assert_eq!(session.file(0, false).unwrap(), first);
+}

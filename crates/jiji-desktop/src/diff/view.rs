@@ -473,9 +473,8 @@ impl DiffSurface {
 
     fn install_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
         let doc = prepared.doc().clone();
-        // Highlighting runs off the main thread, a file at a time; a diff
-        // shown before brings its colours with it. Each file that colours
-        // while this one is on screen repaints it.
+        // Highlighting runs in batches off the main thread. A diff
+        // shown before brings its colours with it.
         for file in prepared.highlighting(cx.background_executor()) {
             if file.peek().is_some() {
                 continue;

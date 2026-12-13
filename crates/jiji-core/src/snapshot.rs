@@ -661,6 +661,70 @@ pub enum FileDiffContent {
     Omitted,
 }
 
+impl FileDiffContent {
+    /// Estimate resident bytes owned by this payload, including vector
+    /// capacities and an allowance for allocation headers. Used for LRU
+    /// admission, never serialized or used as a decoded image size.
+    pub fn estimated_bytes(&self) -> usize {
+        fn heap<T>(items: &Vec<T>) -> usize {
+            items.capacity() * std::mem::size_of::<T>() + 16
+        }
+        fn text(s: &String) -> usize {
+            s.capacity() + 16
+        }
+        fn rows(lines: &Vec<DiffLine>) -> usize {
+            heap(lines)
+                + lines
+                    .iter()
+                    .map(|line| {
+                        heap(&line.segments)
+                            + line.segments.iter().map(|s| text(&s.text)).sum::<usize>()
+                    })
+                    .sum::<usize>()
+        }
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Text { hunks, gaps, .. } => {
+                    heap(hunks)
+                        + hunks
+                            .iter()
+                            .map(|h| rows(&h.lines) + h.context.as_ref().map_or(0, text))
+                            .sum::<usize>()
+                        + heap(gaps)
+                        + gaps.iter().map(text).sum::<usize>()
+                }
+                Self::Conflict {
+                    sections, revision, ..
+                } => {
+                    heap(sections)
+                        + revision.as_ref().map_or(0, text)
+                        + sections
+                            .iter()
+                            .map(|s| match s {
+                                ConflictSection::Resolved { lines } => rows(lines),
+                                ConflictSection::Region { sides } => {
+                                    heap(sides)
+                                        + sides
+                                            .iter()
+                                            .map(|s| {
+                                                s.label.as_ref().map_or(0, text) + rows(&s.lines)
+                                            })
+                                            .sum::<usize>()
+                                }
+                                ConflictSection::Elided { text: hidden, .. } => text(hidden),
+                            })
+                            .sum::<usize>()
+                }
+                Self::Image { old, new } => old
+                    .iter()
+                    .chain(new.iter())
+                    .map(|side| text(&side.mime) + side.data.as_ref().map_or(0, text))
+                    .sum::<usize>(),
+                _ => 0,
+            }
+    }
+}
+
 /// One side of an image diff, ready for an `<img>` element.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

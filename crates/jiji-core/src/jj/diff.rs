@@ -31,6 +31,7 @@ fn entry_status(
 }
 
 mod session;
+mod session_cache;
 pub use session::{DiffSession, DiffStat};
 pub(super) use session::ReadCache;
 
@@ -39,8 +40,14 @@ pub(super) fn build_change_detail(
     change_id: &str,
 ) -> Result<ChangeDetail, BackendError> {
     Ok(DiffSession::open(
-        repo, None, change_id, LineCompareMode::Exact, Comparison::Trees, false,
-    )?.detail())
+        repo,
+        None,
+        change_id,
+        LineCompareMode::Exact,
+        Comparison::Trees,
+        None,
+    )?
+    .detail())
 }
 
 pub(super) fn build_change_diff(
@@ -48,7 +55,7 @@ pub(super) fn build_change_diff(
     change_id: &str,
     mode: LineCompareMode,
 ) -> Result<ChangeDiff, BackendError> {
-    DiffSession::open(repo, None, change_id, mode, Comparison::Trees, false)?.full()
+    DiffSession::open(repo, None, change_id, mode, Comparison::Trees, None)?.full()
 }
 
 pub(super) enum Comparison {
@@ -64,7 +71,15 @@ pub(super) fn build_compare_diff(
     mode: LineCompareMode,
     comparison: Comparison,
 ) -> Result<ChangeDiff, BackendError> {
-    DiffSession::open(repo, Some(from_change_id), to_change_id, mode, comparison, false)?.full()
+    DiffSession::open(
+        repo,
+        Some(from_change_id),
+        to_change_id,
+        mode,
+        comparison,
+        None,
+    )?
+    .full()
 }
 
 /// MIME type for paths whose extension marks an image the diff shows
@@ -109,11 +124,13 @@ struct DiffBudget {
     lines: usize,
     images: usize,
     context: usize,
+    skipped_context: bool,
 }
 
 impl DiffBudget {
     fn keep(&mut self, text: String) -> String {
         if text.len() > self.context {
+            self.skipped_context = true;
             return String::new();
         }
         self.context -= text.len();

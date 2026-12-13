@@ -860,8 +860,15 @@ impl RepoBackend for JjBackend {
         } else {
             LineCompareMode::Exact
         };
-        DiffSession::open(&repo, from, to, mode, Comparison::Workbench, true)
-            .map(|session| Some(Arc::new(session)))
+        DiffSession::open(
+            &repo,
+            from,
+            to,
+            mode,
+            Comparison::Workbench,
+            Some((path, &self.diff_reads)),
+        )
+        .map(|session| Some(Arc::new(session)))
     }
 
     fn diff_at_operation(
@@ -878,7 +885,7 @@ impl RepoBackend for JjBackend {
         } else {
             LineCompareMode::Exact
         };
-        DiffSession::open(&repo, from, to, mode, Comparison::Workbench, false)?.full()
+        DiffSession::open(&repo, from, to, mode, Comparison::Workbench, None)?.full()
     }
 
     fn search_history(&self, path: &Path, query: &str) -> Result<HistorySearch, BackendError> {
