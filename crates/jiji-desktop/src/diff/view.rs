@@ -29,6 +29,8 @@ mod controls;
 mod moves;
 mod ruler;
 mod search;
+mod shaping;
+use shaping::Shapes;
 use controls::Controls;
 use ruler::Ruler;
 
@@ -391,8 +393,8 @@ pub struct DiffSurface {
     geo: Option<Geo>,
     /// Shaped code lines near the viewport, kept across frames so a steady
     /// frame shapes nothing.
-    shaped: HashMap<(LineId, usize), ShapedLine>,
-    numbers: HashMap<(u32, u8), ShapedLine>,
+    shaped: Shapes,
+    numbers: HashMap<(u32, u8), Box<ShapedLine>>,
     search: search::Search,
     find: Vec<FindMatch>,
     find_current: usize,
@@ -453,7 +455,7 @@ impl DiffSurface {
             pulled_at: None,
             metrics: None,
             geo: None,
-            shaped: HashMap::new(),
+            shaped: Shapes::default(),
             numbers: HashMap::new(),
             search: search::Search::default(),
             find: Vec::new(),
@@ -523,7 +525,6 @@ impl DiffSurface {
                 file.await;
                 let _ = this.update(cx, |this, cx| {
                     if Arc::ptr_eq(&this.doc, &colored) {
-                        this.shaped.clear();
                         cx.notify();
                     }
                 });
@@ -563,11 +564,11 @@ impl DiffSurface {
                     a.revision == b.revision && b.regions as usize == picks.len()
                 })
         });
+        self.shaped.switch(&self.doc, &doc);
         self.relayout(cx, |s| s.doc = doc);
         self.selection = None;
         self.drag = Drag::None;
         self.tip = None;
-        self.shaped.clear();
         self.refreshed_matches(cx);
         if let Some((file, hunk)) = self.requested_hunk.take() {
             self.scroll_to_hunk(file, hunk, cx);
@@ -792,7 +793,6 @@ impl DiffSurface {
                 .map(|b| b.ix)
                 .collect()
         });
-        self.shaped.clear();
         self.wrap_widths = Some(widths);
         Some(layout)
     }
@@ -1560,15 +1560,9 @@ impl DiffSurface {
                 }
                 let pan = self.pan_of(self.layout().file_of(row));
                 let start = range.start;
-                let line = shape_code(
-                    &mut self.shaped,
-                    &self.doc,
-                    id,
-                    range,
-                    metrics,
-                    &theme,
-                    window,
-                );
+                let line = self
+                    .shaped
+                    .code(&self.doc, id, range, metrics, &theme, window);
                 start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L - pan)))
             }
             _ => 0,
@@ -2182,7 +2176,6 @@ impl DiffSurface {
         } else {
             &[(Column::Full, geo.full_code, geo.right)]
         };
-        let (mut min_id, mut max_id) = (LineId::MAX, 0);
         for &(column, code_x, end) in columns {
             let mask = ContentMask {
                 bounds: rect(code_x, geo.top, end, geo.bottom).intersect(&bounds),
@@ -2209,17 +2202,14 @@ impl DiffSurface {
                     let origin_x = code_x + CODE_PAD_L - pans[layout.file_of(row) - first_file];
                     let line = &lines[id as usize];
                     let matches = matches_at(find, layout.file_of(row), Some(id));
-                    min_id = min_id.min(id);
-                    max_id = max_id.max(id);
                     let first_part = ((geo.top - top) / layout.line_h) as usize;
                     let parts = layout.breaks(id).len() + 1;
                     let last_part = parts.min(((geo.bottom - top) / layout.line_h).ceil() as usize);
                     for part in first_part..last_part {
                         let y = top + part as f32 * layout.line_h;
                         let span = layout.fragment(id, part, line.text.len());
-                        let text = (!span.is_empty()).then(|| {
-                            shape_code(shaped, doc, id, span.clone(), metrics, theme, window)
-                        });
+                        let text = (!span.is_empty())
+                            .then(|| shaped.code(doc, id, span.clone(), metrics, theme, window));
                         let x_at = |index: usize| {
                             origin_x
                                 + text.as_ref().map_or(0., |t| {
@@ -2378,12 +2368,8 @@ impl DiffSurface {
             }
         }
 
-        // Keep shaped lines for the rows around the viewport only.
-        if shaped.len() > 1024 && min_id <= max_id {
-            let keep = min_id.saturating_sub(256)..=max_id.saturating_add(256);
-            shaped.retain(|(id, _), _| keep.contains(id));
-        }
-        if numbers.len() > 4096 {
+        shaped.finish_frame();
+        if numbers.len() > 1024 {
             numbers.clear();
         }
 
@@ -2532,77 +2518,6 @@ fn paint_checker(area: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
     }
 }
 
-/// A code line shaped with its syntax colors, from the cache when the line
-/// was on screen recently.
-fn shape_code(
-    shaped: &mut HashMap<(LineId, usize), ShapedLine>,
-    doc: &DiffDoc,
-    id: LineId,
-    range: Range<usize>,
-    metrics: &Metrics,
-    theme: &Theme,
-    window: &Window,
-) -> ShapedLine {
-    let key = (id, range.start);
-    if let Some(line) = shaped.get(&key) {
-        return line.clone();
-    }
-    let line = &doc.lines[id as usize];
-    let marks = doc.marks(id);
-    let len = range.len();
-    let run = |len: usize, class: Option<Syn>| {
-        let mut font = metrics.code.clone();
-        match class {
-            Some(Syn::Comment | Syn::Em) => font.style = FontStyle::Italic,
-            Some(Syn::Heading | Syn::Strong) => font.weight = FontWeight::SEMIBOLD,
-            _ => {}
-        }
-        TextRun {
-            len,
-            font,
-            color: class
-                .and_then(|class| theme.syn(class))
-                .unwrap_or(theme.text1),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        }
-    };
-    let mut runs = Vec::with_capacity(marks.len() * 2 + 1);
-    let mut at = 0;
-    let first = marks.partition_point(|m| m.range.end as usize <= range.start);
-    for mark in &marks[first..] {
-        if mark.range.start as usize >= range.end {
-            break;
-        }
-        let (start, end) = (
-            (mark.range.start as usize).saturating_sub(range.start),
-            (mark.range.end as usize).min(range.end) - range.start,
-        );
-        if start < at || end <= start {
-            continue;
-        }
-        if start > at {
-            runs.push(run(start - at, None));
-        }
-        runs.push(run(end - start, Some(mark.class)));
-        at = end;
-    }
-    if at < len {
-        runs.push(run(len - at, None));
-    }
-    let text = if range.len() == line.text.len() {
-        line.text.clone()
-    } else {
-        line.text[range].to_owned().into()
-    };
-    let line = window
-        .text_system()
-        .shape_line(text, px(metrics.size), &runs, None);
-    shaped.insert(key, line.clone());
-    line
-}
-
 /// The change's edge stroke down a gutter's outer side, and the room the
 /// numbers leave it.
 const EDGE_STROKE: f32 = 3.;
@@ -2653,7 +2568,7 @@ impl Rail {
 /// A line number, with a little more breathing room on its right.
 #[allow(clippy::too_many_arguments)]
 fn paint_number(
-    numbers: &mut HashMap<(u32, u8), ShapedLine>,
+    numbers: &mut HashMap<(u32, u8), Box<ShapedLine>>,
     no: u32,
     kind: Kind,
     right_edge: f32,
@@ -2668,9 +2583,15 @@ fn paint_number(
         Kind::Added => (1, theme.add_fg),
         Kind::Removed => (2, theme.del_fg),
     };
-    let line = numbers
-        .entry((no, tone))
-        .or_insert_with(|| label(no.to_string(), &metrics.code, metrics.size - 1., color, window));
+    let line = numbers.entry((no, tone)).or_insert_with(|| {
+        Box::new(label(
+            no.to_string(),
+            &metrics.code,
+            metrics.size - 1.,
+            color,
+            window,
+        ))
+    });
     let x = right_edge - (metrics.ch_xs * 0.65).ceil() - f32::from(line.width);
     line.paint(
         point(px(x), px(y)),
