@@ -214,9 +214,9 @@ case only. Keep release claims tied to the build and environment tested.
 | Gerrit | [Upload and update](forges.md#gerrit) from a change or the CLI. | Ran the installed jj against a test receive hook. An advanced parent blocked the tip upload. Updated it through the desktop, checked the rebased child, and tested undo and stale history. |
 | Descriptions | [Suggest a description](navigation.md#suggesting-a-description) locally or with an explicitly selected provider. | Exercised the bundled Apple helper on the test Mac. Hosted CLI dispatch used fixture commands. |
 | Browser | [Embed the review component or export a standalone file](../web/README.md). | Tested Chromium and WebKit, offline edits and returning a reply to the local ledger. GitHub calls used fixture data. No public deployment. |
+| SSH | [Open remote workspaces](ssh.md), review locally, reconnect and refresh. | Real OpenSSH and SFTP in a networkless ARM64 Linux guest. Exercised a lost write reply and automatic refresh with a local desktop relay. Windows host and signed release downloads still need live verification. |
 | Distribution | [Linux and Windows builds](platforms.md), [macOS cask](../Casks/jiji.rb) and release scripts. | Ran a Linux ARM64 guest under X11 and nested Wayland. Windows cross-check only. Verified an ad hoc Mac bundle. The cask tracks the published build and needs an update after release. |
 
-The remaining platform integration is opening a workspace over SSH.
 Before publishing, repeat the benchmark on the release candidate and
 record the tails as well as the medians. Verify the full recovery and
 landing demo on a repository where publishing is authorized.

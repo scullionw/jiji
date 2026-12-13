@@ -6,11 +6,19 @@ Jiji ships outside the Mac App Store through GitHub Releases. Pushing an `app-v*
 |---|---|
 | `Jiji_darwin_aarch64.dmg` | The download. `https://github.com/scullionw/jiji/releases/latest/download/Jiji_darwin_aarch64.dmg` always serves the newest; the README and the website link to it. |
 | `Jiji_darwin_aarch64.app.tar.gz` and `.sig` | What an installed copy downloads to update itself, and its signature. |
+| `jiji-ssh-*` | [SSH helpers](docs/ssh.md) for stable releases. Verify all four assets in the draft. Their SHA-256 values are compiled into the signed client. |
 | `latest.json` | The updater's manifest: the version, the notes, and where the archive is. It has one entry, `darwin-aarch64`. |
 
 Jiji ships for Apple Silicon only, which keeps the download small. If another architecture is ever added, it is a separate build with its own DMG, archive and manifest entry (`JIJI_TARGET` in `scripts/bundle.sh`), never a second half of a universal binary. An Intel install finds no entry for itself in the manifest and stays on 0.5.0, the last universal release.
 
 The app binary is `jiji-desktop`, and it embeds the `jiji` command line from `crates/jiji-cli`: the `jiji` entry point the app installs forwards to it, so the DMG carries the CLI without a second executable.
+
+Helper builds use native [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Linux x86-64, Linux ARM64 and Windows x64 jobs have read-only permissions.
+The Mac job signs and notarizes the Apple Silicon helper. Keep the exact
+uploaded bytes for the lifetime of that release. A replacement helper needs
+a new build of the signed client. Alphas and development builds support
+helpers installed from a trusted file or the host's PATH.
 
 ## Release flow
 

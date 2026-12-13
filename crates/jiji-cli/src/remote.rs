@@ -38,7 +38,7 @@ pub(crate) fn execute(action: Remote, out: &mut Output) -> Result<i32> {
             remote::deploy::use_path(&host, &jiji_forge::prefs::data_dir())?;
             out.emit(
                 &serde_json::json!({"use_path": true}),
-                "Using jiji on the host's PATH.",
+                "Using jiji on the host's PATH.\n",
             )?;
         }
         Remote::Install {
@@ -58,7 +58,7 @@ pub(crate) fn execute(action: Remote, out: &mut Output) -> Result<i32> {
             )?;
             out.emit(
                 &serde_json::json!({"host": host, "platform": client.platform(), "sha256": sha256}),
-                format!("Verified helper for {} on {host}.", client.platform()),
+                format!("Verified helper for {} on {host}.\n", client.platform()),
             )?;
         }
         Remote::Browse { host, folder } => {

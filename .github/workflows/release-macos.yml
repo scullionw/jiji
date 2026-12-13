@@ -15,7 +15,51 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  ssh-helpers:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            suffix: ""
+          - os: ubuntu-22.04-arm
+            target: linux-aarch64
+            suffix: ""
+          - os: windows-2025
+            target: windows-x86_64
+            suffix: ".exe"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and check the native helper
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          SUFFIX: ${{ matrix.suffix }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo build --locked --release -p jiji-core --bin jiji-ssh
+          SOURCE="target/release/jiji-ssh$SUFFIX"
+          test "$("$SOURCE" --version)" = "jiji-ssh ${GITHUB_REF_NAME#app-v}"
+          cp "$SOURCE" "jiji-ssh-$TARGET$SUFFIX"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-${{ matrix.target }}
+          path: jiji-ssh-${{ matrix.target }}${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: 3
+
   release-macos:
+    needs: ssh-helpers
+    if: "!cancelled() && (needs.ssh-helpers.result == 'success' || github.event_name == 'workflow_dispatch')"
     permissions:
       contents: write
 
@@ -144,6 +188,38 @@ jobs:
           test -n "$IDENTITY"
           echo "JIJI_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          pattern: helper-*
+          path: dist
+          merge-multiple: true
+
+      - name: Sign the Mac SSH helper and pin all helper hashes before signing the client
+        if: github.event_name == 'push'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          cargo build --locked --release -p jiji-core --bin jiji-ssh --target aarch64-apple-darwin
+          HELPER=dist/jiji-ssh-macos-aarch64
+          cp target/aarch64-apple-darwin/release/jiji-ssh "$HELPER"
+          test "$("$HELPER" --version)" = "jiji-ssh $VERSION"
+          codesign --force --options runtime --timestamp --sign "$JIJI_SIGN_IDENTITY" "$HELPER"
+          codesign --verify --strict "$HELPER"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          hashes = {}
+          for platform in ("macos-aarch64", "linux-x86_64", "linux-aarch64", "windows-x86_64"):
+              ext = ".exe" if platform.startswith("windows") else ""
+              data = pathlib.Path(f"dist/jiji-ssh-{platform}{ext}").read_bytes()
+              assert 0 < len(data) <= 96 << 20
+              hashes[platform] = hashlib.sha256(data).hexdigest()
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("JIJI_SSH_HELPERS=" + json.dumps(hashes), file=env)
+          PY
+
       - name: build and sign Jiji.app
         run: JIJI_TARGET=aarch64-apple-darwin scripts/bundle.sh
 
@@ -184,6 +260,12 @@ jobs:
               --key "$KEY" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
           }
 
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            ditto -c -k --keepParent dist/jiji-ssh-macos-aarch64 "$RUNNER_TEMP/helper.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/helper.zip" --wait --output-format json \
+              --key "$KEY" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" |
+              jq -e '.status == "Accepted"'
+          fi
           ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/Jiji.zip"
           notarize "$RUNNER_TEMP/Jiji.zip"
           xcrun stapler staple "$APP"
@@ -244,7 +326,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
             --title "Jiji v$VERSION" --notes-file "$NOTES" \
-            "$DMG" "$ARCHIVE" "$ARCHIVE.sig" "$MANIFEST"
+            "$DMG" "$ARCHIVE" "$ARCHIVE.sig" "$MANIFEST" dist/jiji-ssh-*
 
       # An alpha goes out at once, into the one Alpha release: a
       # pre-release, made once on its first run, whose tag never moves.

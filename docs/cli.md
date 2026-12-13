@@ -9,6 +9,12 @@ The standalone `jiji` executable and the desktop app share `jiji-core` and
 classification, `trunk()` configuration, publishing, and landing use the same
 Rust implementation. Stack commands run without a desktop window.
 
+## Remote workspaces
+
+[Set up an SSH host](ssh.md) with `jiji remote browse`, `jiji remote install`
+or `jiji remote use-path`. The desktop starts `jiji remote serve` on the
+host through OpenSSH. This is separate from the optional local socket below.
+
 ## Navigate a running desktop
 
 Turn on **Allow desktop navigation** in Settings under Local control.

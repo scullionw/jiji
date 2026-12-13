@@ -20,6 +20,7 @@ pub mod describe;
 pub mod forge;
 pub mod integrations;
 pub mod license;
+pub mod remote;
 pub mod update;
 
 use std::collections::HashMap;

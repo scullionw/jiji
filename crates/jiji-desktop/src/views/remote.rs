@@ -1,6 +1,11 @@
 //! One SSH transport per browser. A connection does not enter the host's
 //! session map until the user chooses a folder and activates Connect.
 use super::dialog;
+use crate::host::remote as deploy;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use crate::app::app;
 use crate::theme::{theme, TEXT_S, TEXT_XS};
 use crate::ui::{
@@ -22,6 +27,8 @@ struct Remote {
     pending: Option<&'static str>,
     error: Option<String>,
     confirm: bool,
+    plan: Option<deploy::Plan>,
+    cancel: Arc<AtomicBool>,
     trap: Trap,
     scroll: ScrollHandle,
     folders: UniformListScrollHandle,
@@ -58,6 +65,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                             this.session = None;
                         }
                         this.error = None;
+                        this.plan = None;
                         this.confirm = false;
                         this.listing = None;
                         cx.notify();
@@ -90,6 +98,8 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             pending: None,
             error: None,
             confirm: false,
+            plan: None,
+            cancel: Arc::new(AtomicBool::new(false)),
             trap: Trap::new(cx),
             scroll: ScrollHandle::new(),
             folders: UniformListScrollHandle::new(),
@@ -98,9 +108,66 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
 impl Remote {
+    fn prepare(&mut self, cx: &mut Context<Self>) {
+        let host = self.host.read(cx).text().trim().to_owned();
+        if self.pending.is_some() || app(cx).read(cx).host.forge.api.offline() {
+            return;
+        }
+        self.busy(Some("Checking host platform…"), cx);
+        let cancel = self.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { deploy::prepare(host, &cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy(None, cx);
+                match result {
+                    Ok(plan) => this.plan = Some(plan),
+                    Err(error) => this.error = Some(error),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn install(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || app(cx).read(cx).host.forge.api.offline() {
+            return;
+        }
+        let Some(plan) = self.plan.take() else { return };
+        if self.host.read(cx).text().trim() != plan.host {
+            return;
+        }
+        self.busy(Some("Downloading and verifying helper…"), cx);
+        let cancel = self.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { deploy::install(plan, &cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy(None, cx);
+                match result {
+                    Ok(session) => {
+                        this.session = Some(session);
+                        this.browse(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn busy(&mut self, pending: Option<&'static str>, cx: &mut Context<Self>) {
         self.pending = pending;
+        self.plan = None;
         self.confirm = false;
         self.error = None;
         for field in [&self.host, &self.folder] {
@@ -229,7 +296,31 @@ impl Render for Remote {
                     .child(wrapped(error.clone())),
             );
         }
-        if let Some(message) = self.pending {
+        if self.error.is_some()
+            && deploy::supported()
+            && !app(cx).read(cx).host.forge.api.offline()
+            && remote::validate_host(&host).is_ok()
+        {
+            body = body.child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(
+                        btn("ssh-check", "Find matching helper…")
+                            .on_click(cx.listener(|this, _, _, cx| this.prepare(cx))),
+                    )
+                    .child(div().flex_1().text_color(t.text2).child(wrapped(
+                        "If jiji is missing, check the host platform over SSH before installing.",
+                    ))),
+            );
+        }
+        if let Some(plan) = &self.plan {
+            body = body.child(wrapped(format!(
+                "Download the {} helper for Jiji {} from GitHub and install it under .local/share/jiji/helpers on {} using SFTP?",
+                plan.platform, env!("CARGO_PKG_VERSION"), plan.host)))
+                .child(div().text_color(t.text2).text_size(px(TEXT_XS)).child(wrapped(format!("SHA-256  {}", plan.sha256))))
+                .child(h_flex().child(btn("ssh-install", "Install and browse").primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.install(cx)))));
+        } else if let Some(message) = self.pending {
             body = body.child(div().text_color(t.text2).child(message));
         } else if let (Some(session), Some(folder)) = (&self.session, &self.listing) {
             let mut status = h_flex()

@@ -69,6 +69,9 @@ discarded when you quit. No GitHub account or network is needed.
   Publish leaves their branch alone. Land and Ship wait for it to land.
   If jj records a new operation after you preview Publish, Land or Ship,
   review the plan again before confirming. Even saving a file can do this.
+- **Work over [SSH](docs/ssh.md).** Browse folders on a trusted host and
+  open a remote tab. Your repository and checkout stay on the host. Your
+  review notes stay on this machine.
 - **Use the terminal too.** The `jiji` CLI runs the same stack engine:
   `jiji status`, `jiji publish`, `jiji land`, `jiji watch`. See
   [the CLI guide](docs/cli.md).
