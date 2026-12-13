@@ -698,6 +698,7 @@ impl WorkbenchView {
             }
             let resolving = self.app.read(cx).ui().resolving_conflict.clone();
             Some(ResolveOffer {
+                external: false,
                 tool: self
                     .snapshot
                     .resolve_tool

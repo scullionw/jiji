@@ -531,7 +531,7 @@ impl DiffSurface {
                         .child(feedback(cx, None, (!mixed).then_some(done), "File".into()));
                     (y, HEADER_H)
                 }
-                (Row::FileHeader { .. }, Some(offer)) => {
+                (Row::FileHeader { .. }, Some(offer)) if !offer.external => {
                     let n = picks.into_iter().flatten().flatten().count();
                     let (label, hint) = if n > 0 {
                         (

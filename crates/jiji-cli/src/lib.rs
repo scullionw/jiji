@@ -14,6 +14,7 @@ use jiji_core::{JjBackend, RepoBackend, RepoSnapshot};
 use jiji_forge::*;
 use serde_json::json;
 
+pub use args::Tool;
 use args::{AuthCommand, Cli, Command, PrCommand, PublishArgs, TakeOverArgs, WriteArgs};
 use output::Output;
 use vcs::LocalVcs;
@@ -65,6 +66,45 @@ impl From<serde_json::Error> for Error {
 
 /// The desktop binary and standalone executable enter the same parser and host.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
+    run_with_tool(args, |_, argv| {
+        // An ordinary Launch Services open would return before the edit.
+        let desktop = std::env::var_os("JIJI_DESKTOP")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|exe| {
+                        exe.with_file_name(format!("jiji-desktop{}", std::env::consts::EXE_SUFFIX))
+                    })
+                    .filter(|p| p.is_file())
+            })
+            .unwrap_or_else(|| PathBuf::from("/Applications/Jiji.app/Contents/MacOS/jiji-desktop"));
+        if desktop
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| Some(p) == std::env::current_exe().ok())
+        {
+            eprintln!("jiji: JIJI_DESKTOP must point at the desktop executable");
+            return 2;
+        }
+        match std::process::Command::new(&desktop).args(argv).status() {
+            Ok(status) => status.code().unwrap_or(2),
+            Err(err) => {
+                eprintln!(
+                    "jiji: could not start {} ({err}). Set JIJI_DESKTOP to the desktop executable.",
+                    desktop.display()
+                );
+                2
+            }
+        }
+    })
+}
+
+/// Bundled builds host a blocking tool window in this process.
+pub fn run_with_tool(
+    args: impl IntoIterator<Item = OsString>,
+    tool: impl FnOnce(Tool, &[OsString]) -> i32,
+) -> i32 {
     let mut args: Vec<_> = args.into_iter().collect();
     // Preserve the installed launcher's `jiji .` / `jiji /path` interface.
     if args.len() == 2
@@ -75,7 +115,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
         args.insert(1, "open".into());
     }
     let json_errors = args.iter().any(|arg| arg == "--json");
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => {
             let code = error.exit_code();
@@ -91,6 +131,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             return code;
         }
     };
+    if let Some(Command::Tool(request)) = cli.command {
+        return tool(request, &args[1..]);
+    }
     let mut output = Output { json: cli.json };
     match execute(cli, &mut output) {
         Ok(exit) => exit,
@@ -290,7 +333,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
             Ok(0)
         }
         Command::Pr { command } => pr(&vcs, command, out),
-        Command::Open { .. } | Command::Auth { .. } => unreachable!(),
+        Command::Open { .. } | Command::Auth { .. } | Command::Tool(_) => unreachable!(),
     }
 }
 

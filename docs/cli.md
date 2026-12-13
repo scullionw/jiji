@@ -1,9 +1,13 @@
 # Jiji CLI
 
+Use [local review](local-review.md) to track human and agent feedback.
+The [terminal tools](terminal-tools.md) open a blocking window for
+`jj split`, `jj diff`, `jj resolve`, Git difftool and Git mergetool.
+
 The standalone `jiji` executable and the desktop app share `jiji-core` and
 `jiji-forge`. Stack discovery, jjpr branch matching, PR segmentation, status
 classification, `trunk()` configuration, publishing, and landing use the same
-Rust implementation. The CLI runs without a desktop window.
+Rust implementation. Stack commands run without a desktop window.
 
 ## Install and run
 

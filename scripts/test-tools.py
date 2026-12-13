@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Exercise blocking tool windows on disposable trees after a headless build."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+def check(root, exe):
+    # Do not inherit a caller's git index, config overrides or desktop session.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("JJ_", "JIJI_", "GIT_"))}
+    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / ".config"),
+               JJ_CONFIG=str(root / "config.toml"), JIJI_DATA_DIR=str(root / "data"),
+               JIJI_HEADLESS="1", JIJI_OFFLINE="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
+               GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
+               GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
+    script = "wait=270;key=escape"
+
+    def run(*args, cwd=root, expected=0):
+        process = subprocess.run(args, cwd=cwd, env=dict(env, JIJI_SCRIPT=script),
+                                 capture_output=True, timeout=30)
+        assert process.returncode == expected, (args, process.returncode, process.stderr[-2000:])
+        return process.stdout
+
+    left, right = root / "left", root / "right"
+    left.mkdir()
+    right.mkdir()
+    for name in ("a", "space b"):
+        (left / name).write_bytes(b"old\n")
+        (right / name).write_bytes(b"new\n")
+    split = [exe, "tool", "split", left, right]
+    run(*split, expected=1)
+    assert (right / "a").read_bytes() == (right / "space b").read_bytes() == b"new\n"
+    script = "wait=250;click=1256,62;key=cmd-enter"
+    run(*split)
+    assert (right / "a").read_bytes() == b"new\n"
+    assert (right / "space b").read_bytes() == (left / "a").read_bytes() == b"old\n"
+
+    base, out = root / "base", root / "out"
+    base.write_bytes(b"base\n")
+    out.write_bytes(b"preserve\n")
+    merge = [exe, "tool", "merge", base, left / "a", right / "a", out]
+    script = "wait=250;key=1;key=escape"
+    run(*merge, expected=1)
+    assert out.read_bytes() == b"preserve\n"
+    script = "wait=250;key=2;key=cmd-enter"
+    run(*merge)
+    assert out.read_bytes() == b"new\n"
+    script = "wait=250;click=365,24;key=cmd-a;type=manual result;key=cmd-enter"
+    run(*merge)
+    assert out.read_bytes() == b"manual result"
+
+    ready = root / "ready.json"
+    script = f"wait=250;key=1;a11y={ready};wait=850;key=cmd-enter"
+    with subprocess.Popen(merge, cwd=root, env=dict(env, JIJI_SCRIPT=script),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        deadline = time.monotonic() + 15
+        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        out.write_bytes(b"concurrent edit")
+        _, err = proc.communicate(timeout=10)
+        assert ready.exists() and proc.returncode == 2 and b"changed" in err, err
+    assert out.read_bytes() == b"concurrent edit"
+    print("Verified Accept, Cancel, marker editing and stale output rejection", flush=True)
+
+    git = root / "git"
+    git.mkdir()
+    run("git", "init", "-q", cwd=git)
+    (git / "test").write_text("base\n")
+    run("git", "add", "test", cwd=git)
+    run("git", "commit", "-qm", "base", cwd=git)
+    (git / "test").write_text("changed\n")
+    evidence = root / "git.json"
+    script = f"wait=250;a11y={evidence};key=cmd-w"
+    run("git", "-c", f'difftool.jiji.cmd={shlex.quote(str(exe))} tool diff "$LOCAL" "$REMOTE"',
+        "difftool", "--tool=jiji", "--dir-diff", "--no-symlinks", cwd=git)
+    assert "Compare files" in evidence.read_text() and (git / "test").read_bytes() == b"changed\n"
+    run("git", "switch", "-c", "left", cwd=git)
+    run("git", "commit", "-qam", "left", cwd=git)
+    run("git", "switch", "-c", "right", "HEAD~", cwd=git)
+    (git / "test").write_text("other\n")
+    run("git", "commit", "-qam", "right", cwd=git)
+    run("git", "merge", "left", cwd=git, expected=1)
+    script = "wait=250;key=2;key=cmd-enter"
+    cmd = f'{shlex.quote(str(exe))} tool merge "$BASE" "$LOCAL" "$REMOTE" "$MERGED"'
+    run("git", "-c", f"mergetool.jiji.cmd={cmd}", "-c", "mergetool.jiji.trustExitCode=true",
+        "mergetool", "--tool=jiji", "--no-prompt", "test", cwd=git)
+    assert (git / "test").read_bytes() == b"changed\n"
+    assert not run("git", "ls-files", "-u", cwd=git)
+    print("Verified Git directory diff and mergetool", flush=True)
+
+    if not shutil.which("jj"):
+        print("jj not on PATH, skipped the jj command checks")
+        return
+    repo = root / "jj"
+    repo.mkdir()
+    (root / "config.toml").write_text(f'''[user]
+name = "Jiji test"
+email = "test@example.invalid"
+[ui]
+editor = "true"
+[merge-tools.jiji]
+program = {json.dumps(str(exe))}
+diff-args = ["tool", "diff", "$left", "$right"]
+edit-args = ["tool", "split", "$left", "$right"]
+merge-args = ["tool", "merge", "$base", "$left", "$right", "$output", "--path=$path"]
+''')
+
+    def jj(*args):
+        return run("jj", *args, cwd=repo)
+
+    jj("git", "init", "--colocate")
+    for name in ("a", "b"):
+        (repo / name).write_text("old\n")
+    jj("new", "-m", "remainder")
+    for name in ("a", "b"):
+        (repo / name).write_text("new\n")
+    evidence = root / "jj.json"
+    script = f"wait=250;a11y={evidence};key=cmd-w"
+    jj("diff", "--tool", "jiji")
+    assert "Compare files" in evidence.read_text()
+    script = "wait=250;click=1256,62;key=cmd-enter"
+    jj("split", "--tool", "jiji", "-m", "first")
+    assert jj("file", "show", "-r", "@-", "a") == b"new\n"
+    assert jj("file", "show", "-r", "@-", "b") == b"old\n"
+    assert (repo / "b").read_text() == "new\n"
+    jj("new", "-m", "left")
+    (repo / "a").write_text("one\n")
+    first = jj("log", "-r", "@", "--no-graph", "-T", "change_id").decode().strip()
+    jj("new", "@-", "-m", "right")
+    (repo / "a").write_text("two\n")
+    jj("new", first, "@")
+    assert (repo / "a").read_bytes() not in (b"one\n", b"two\n")
+    script = "wait=250;key=2;key=cmd-enter"
+    jj("resolve", "--tool", "jiji")
+    assert (repo / "a").read_bytes() == b"two\n"
+    print("Verified jj diff, split and resolve", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path, nargs="?", default=Path("target/release/jiji-desktop"))
+    with tempfile.TemporaryDirectory(prefix="jiji-tools-") as directory:
+        check(Path(directory), parser.parse_args().exe.resolve(strict=True))

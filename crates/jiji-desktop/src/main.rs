@@ -25,6 +25,7 @@ mod testing {
     pub mod forge;
 }
 mod theme;
+mod tool;
 mod ui;
 mod upgrade;
 mod views;
@@ -78,7 +79,9 @@ fn open_url(cx: &gpui::App, url: &str) {
 fn main() {
     headless::timing("start", "-", 0);
     if std::env::args_os().nth(1).is_some() {
-        std::process::exit(jiji_cli::run(std::env::args_os()));
+        std::process::exit(jiji_cli::run_with_tool(std::env::args_os(), |tool, _| {
+            tool::run(tool)
+        }));
     }
     // Change the GUI process environment before starting any threads.
     host::integrations::extend_gui_path();

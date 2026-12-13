@@ -30,6 +30,8 @@ jobs:
           python3 scripts/bench-review.py --runs 12 --desktop 2 \
             --first-budget 50 --output "$RUNNER_TEMP/review.json" \
             tiny wide dense beyond single rename large stack
+      - name: Exercise blocking tools on disposable inputs
+        run: python3 scripts/test-tools.py
       - uses: actions/upload-artifact@v4
         with:
           name: review-samples

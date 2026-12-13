@@ -305,8 +305,11 @@ impl TextInput {
     /// back to the text.
     pub fn set_rows(&mut self, rows: Option<usize>, cx: &mut Context<Self>) {
         let (least, most) = self.row_limits();
-        self.rows = rows.map(|rows| rows.clamp(least, most));
-        cx.notify();
+        let rows = rows.map(|rows| rows.clamp(least, most));
+        if self.rows != rows {
+            self.rows = rows;
+            cx.notify();
+        }
     }
 
     /// The rows a height set by hand runs between.
@@ -813,7 +816,10 @@ impl TextInput {
         // A masked field never gives its text away.
         let has_selection = !self.selection.is_empty() && !self.masked;
         let position = event.position;
-        crate::app::app(cx).update(cx, |model, cx| {
+        let Some(app) = crate::app::try_app(cx) else {
+            return;
+        };
+        app.update(cx, |model, cx| {
             model.open_editable_menu(has_selection, false, guesses, position, cx)
         });
     }

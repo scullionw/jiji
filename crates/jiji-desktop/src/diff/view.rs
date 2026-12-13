@@ -147,6 +147,8 @@ pub enum DiffEvent {
 /// The Resolve affordance on conflicted file headers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolveOffer {
+    /// The blocking three-way editor writes a complete result on Accept.
+    pub external: bool,
     /// The merge tool's display name.
     pub tool: Option<SharedString>,
     /// The file currently handed to the tool, by path.
@@ -576,6 +578,15 @@ impl DiffSurface {
             }
             cx.notify();
         }
+    }
+
+    pub fn region_choices(&self, file: usize) -> &[Option<RegionChoice>] {
+        self.doc
+            .files
+            .get(file)
+            .and_then(|model| self.choices.get(&model.path))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     pub fn set_resolve(&mut self, offer: Option<ResolveOffer>, cx: &mut Context<Self>) {
@@ -3542,6 +3553,7 @@ mod tests {
             assert!(!surface.collapsed[0]);
             surface.set_resolve(
                 Some(ResolveOffer {
+                    external: false,
                     tool: None,
                     waiting: None,
                     disabled: false,

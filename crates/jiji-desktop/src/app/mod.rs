@@ -336,6 +336,11 @@ struct AppGlobal(Entity<AppModel>);
 
 impl Global for AppGlobal {}
 
+/// Standalone tool windows have no app model or repository session.
+pub fn try_app(cx: &App) -> Option<Entity<AppModel>> {
+    cx.try_global::<AppGlobal>().map(|value| value.0.clone())
+}
+
 /// The app model.
 pub fn app(cx: &App) -> Entity<AppModel> {
     cx.global::<AppGlobal>().0.clone()

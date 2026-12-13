@@ -24,6 +24,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open a blocking comparison or editor from jj or Git
+    #[command(subcommand)]
+    Tool(Tool),
     /// Review local files and hunks across rewrites, offline
     Review(crate::review::Args),
     /// Put a change aside, out of ordinary jj and Git history
@@ -248,4 +251,22 @@ pub enum AuthCommand {
     },
     /// Remove Jiji's keychain token (environment and gh tokens are managed externally)
     Logout,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Tool {
+    /// Compare two directories or files read-only
+    Diff { left: PathBuf, right: PathBuf },
+    /// Select the changes for the first revision of a jj split
+    Split { left: PathBuf, right: PathBuf },
+    /// Resolve one three-way conflict into a separate output file
+    Merge {
+        base: PathBuf,
+        left: PathBuf,
+        right: PathBuf,
+        output: PathBuf,
+        /// Display path used for syntax highlighting
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
