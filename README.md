@@ -1,6 +1,8 @@
 # Jiji
 
-A desktop workbench for [Jujutsu](https://github.com/jj-vcs/jj) (`jj`) repositories.
+A desktop workbench for [Jujutsu](https://github.com/jj-vcs/jj) (`jj`).
+Split a working copy into a stack, review the edits and land the stack
+one change at a time.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/workbench-dark.png">
@@ -9,12 +11,15 @@ A desktop workbench for [Jujutsu](https://github.com/jj-vcs/jj) (`jj`) repositor
 
 **[Download for macOS](https://github.com/scullionw/jiji/releases/latest/download/Jiji_darwin_aarch64.dmg)** (Apple Silicon, signed and notarized) · [jijiworkbench.com](https://jijiworkbench.com) · [Changelog](CHANGELOG.md)
 
-Jiji puts jj's model on screen: the change graph, the diff of whatever you
-select, and the operation log that makes every rewrite undoable. It is built
-on jj-lib, so it reads your repo and your `jj` config (revset aliases,
-`immutable_heads()`, merge tools) exactly the way the CLI does, and it keeps
-up with whatever you do in a terminal alongside it. It is a native app: one
-Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
+Jiji draws the change graph and the selected diff side by side with
+[GPUI](https://www.gpui.rs). It uses jj-lib to read your repository,
+revset aliases, immutable heads and merge tools. Keep a terminal open
+alongside it. The graph follows the changes you make there.
+
+**This page describes the development branch.** To try the
+[unreleased features](CHANGELOG.md#unreleased), including the disposable
+demo, [build from source](#building-from-source). The download and
+Homebrew cask track the stable release.
 
 ## Try it locally
 
@@ -24,6 +29,10 @@ a time formatting fix. Press `X`, select just the formatting hunk in
 `schedule.js`, describe it and split. Undo from the status bar or look
 through Operations. Changes in the demo survive closing its tab and are
 discarded when you quit. No GitHub account or network is needed.
+
+For a second pass, press ⌘⇧R and mark part of a change as reviewed.
+Edit another hunk and see which decisions survive. Use ⌘K for commands
+and ⌘/ to look up shortcuts. On Linux and Windows use Ctrl in place of ⌘.
 
 ## What it does
 
@@ -40,6 +49,12 @@ discarded when you quit. No GitHub account or network is needed.
   filename. With the diff focused, `[` and `]` jump between files.
   Hold Option to jump between hunks.
   Use ⌘+ and ⌘− to resize the diff text, and ⌘0 to reset it.
+- **[Review offline](docs/local-review.md).** Mark individual files and
+  hunks, leave notes, filter to unreviewed work and split it into its own
+  change. Follow moved lines with ⌥M, or press ⌘⇧I for file history,
+  pinned comparisons, rich previews and working-copy edits. Share the
+  same review with the CLI or an [MCP client](docs/local-review.md#mcp-over-stdio).
+  [Export a standalone review](web/README.md) to open in a browser.
 - **Rewrite directly.** Describe, new, edit, squash, split down to single
   lines, abandon, and revert. Preview which ancestors will absorb edits
   and what stays behind. Drag a change onto a new parent to rebase it.
@@ -56,6 +71,9 @@ discarded when you quit. No GitHub account or network is needed.
   or click its name in the graph (`review@`, for example). Operations lists
   the workspace for each rewrite. If you need to undo in another workspace,
   the status bar offers to open it.
+- **[Find a regression](docs/navigation.md#finding-a-regression).** Run a
+  bisect by hand or with a test command in disposable checkouts. Review
+  the first failing change without switching your working copy.
 - **Resolve conflicts.** Pick a side for each text conflict, keep both in
   order, or restore the base. Apply one file at a time and leave other
   regions open. Whole-file choices and external merge tools are available too.
@@ -69,12 +87,15 @@ discarded when you quit. No GitHub account or network is needed.
   Publish leaves their branch alone. Land and Ship wait for it to land.
   If jj records a new operation after you preview Publish, Land or Ship,
   review the plan again before confirming. Even saving a file can do this.
+  [Forge support](docs/forges.md) also covers dependent requests on
+  GitLab, Codeberg and Cursor Origin, plus a separate Gerrit workflow.
 - **Work over [SSH](docs/ssh.md).** Browse folders on a trusted host and
   open a remote tab. Your repository and checkout stay on the host. Your
   review notes stay on this machine.
-- **Use the terminal too.** The `jiji` CLI runs the same stack engine:
-  `jiji status`, `jiji publish`, `jiji land`, `jiji watch`. See
-  [the CLI guide](docs/cli.md).
+- **Use the terminal too.** The [CLI](docs/cli.md) runs the same stack
+  engine through `jiji status`, `jiji publish`, `jiji land` and
+  `jiji watch`. [Call Jiji from jj and Git](docs/terminal-tools.md)
+  to diff, split and resolve conflicts.
 
 Open a plain Git repository and Jiji offers to set jj up in it, the way
 `jj git init --colocate` does. Git keeps working alongside it.
@@ -92,8 +113,8 @@ background and waits for you to click "Restart to update".
 - Supported on the current macOS release and the one before it. Older
   systems back to macOS 12 can open it, untested.
 - `git` must be on your `PATH` for fetch and push, as with `jj` itself.
-- The `jj` CLI is optional. Jiji embeds jj-lib 0.48, so repositories and
-  config stay compatible with `jj` 0.48.
+- Most operations use the embedded jj-lib 0.48. Install the `jj` CLI for
+  raw commands and Gerrit operations.
 
 ### Homebrew on Apple Silicon
 
@@ -142,23 +163,28 @@ locally. In Settings you can opt in to the following background activity.
 - **Git remotes.** Check branch tips without fetching, or fetch on open
   and every 5, 15 or 30 minutes. Existing saved fetch intervals still
   apply. With automatic checks off you can check or fetch manually.
-- **GitHub.** Load PRs on open with saved credentials. To use a login
-  just for the current repository, choose **Use saved login or gh CLI**
-  in Publish. Tokens entered in Jiji are kept in the macOS Keychain.
+- **Pull requests.** Load requests on open with saved credentials.
+  For a single repository, choose **Use saved login or CLI** in
+  Publish. See [forge credentials](docs/forges.md) for the keychain,
+  environment variables and CLI lookup order.
 
-Clone, fetch, push, PR actions, active watches and external tools can
-contact remotes when you request them. The app also supports the following.
+Clone, fetch, push, request actions, SSH sessions, active watches and
+external tools can contact other machines. The Mac app checks GitHub
+Releases for updates. If you enter a license key it checks that key with
+[Polar](https://polar.sh) at most once a day.
 
-- **Updates.** A check against this repository's GitHub Releases.
-- **Licensing.** Only if you enter a license key: validation with
-  [Polar](https://polar.sh), at most once a day.
+Local review and the default description suggestion work offline.
+[Optional description providers](docs/navigation.md#suggesting-a-description)
+can send the displayed sample to a service when you ask. Review the input
+before sending it. Keep exported review files private if they contain
+private code.
 
 ## Status
 
-Jiji is alpha software. It is meant for people who already know `jj` well
-enough to sanity-check what a GUI does before trusting it with important
-work. Every mutation goes through jj's operation log, so `jj op log` and
-`jj undo` work on anything Jiji did.
+Jiji is alpha software. Start with a disposable project. Inspect local
+history rewrites in Operations or `jj op log`, and use Undo to recover
+a previous state. Undo cannot retract a push, undo a remote merge, restore
+an arbitrary external command's effects or recall data sent to a service.
 
 ## Related projects
 
@@ -172,11 +198,13 @@ in.
 
 ## Building from source
 
-Jiji is one Cargo workspace, all Rust: you need a current stable toolchain
-and Xcode's command line tools.
+On macOS, install a current stable Rust toolchain and Xcode's command
+line tools. The app bundle can also include an optional Swift helper for
+Apple Intelligence. See the [beta build instructions](docs/platforms.md)
+for Linux and Windows.
 
 ```bash
-cargo run -p jiji-desktop         # the app
+cargo run --release --locked -p jiji-desktop  # the app
 cargo run -p jiji-cli -- --help   # the CLI
 cargo test --workspace
 scripts/bundle.sh                 # target/release/bundle/Jiji.app
@@ -185,9 +213,13 @@ scripts/bundle.sh                 # target/release/bundle/Jiji.app
 | Crate | |
 |---|---|
 | `jiji-core` | Repository state and every mutation, on jj-lib. |
-| `jiji-forge` | Publishing, landing and auto-land against GitHub. |
+| `jiji-forge` | Forge clients, publishing, landing and auto-land. |
 | `jiji-cli` | The `jiji` command. |
 | `jiji-desktop` | The app, drawn with [GPUI](https://www.gpui.rs). Its [README](crates/jiji-desktop/README.md) covers the layout, the design rules and how to test it. |
+
+The [review benchmark and comparison](docs/launch-review.md) document
+the workloads, limits and timings. Run `python3 scripts/bench-review.py`
+to reproduce the backend checks.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions (small, focused PRs
 are strongly preferred) and [RELEASING.md](RELEASING.md) for the release flow.

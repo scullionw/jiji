@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- Open a disposable stack with **Try Demo**. Clone a project or open a
+  pull request in a separate workspace. Pin repositories and press ⌘⇧O
+  for an overview of work across them.
+- The workbench lists changes beyond 1,000 paths and loads file contents
+  on demand. Whole-change counts are independent of the rendered context.
+  Open large text previews explicitly and follow moved code with ⌥M.
+  [Benchmarks and limits](docs/launch-review.md) cover both small changes
+  and large repositories.
+- [Local review](docs/local-review.md) remembers marks and notes across
+  rewrites. Filter to pending files, split by review state or share a
+  review with the CLI and coding agents. Inspect file history, pin
+  comparisons, preview more formats and edit working-copy text.
+- The graph honors `revsets.log`, offers completions and can load more
+  history. Drag bookmarks and the working copy, split into siblings,
+  parallelize a stack or combine divergent versions. [Navigation and
+  tools](docs/navigation.md) covers shortcut editing, jj commands, tags,
+  formatters, bisect and optional description suggestions.
+- Open Jiji as a [diff, split or merge tool](docs/terminal-tools.md).
+  Review a [remote workspace over SSH](docs/ssh.md) or [export a
+  browser review](web/README.md).
+- Preview one request per change with editable branch names. Try
+  [GitLab, Codeberg, Cursor Origin and Gerrit](docs/forges.md).
+  New profiles leave automatic fetching and PR refresh off. Choose
+  check-only to compare remote branch tips without importing them.
+- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon), plus
+  [Linux and Windows beta build instructions](docs/platforms.md).
+
 ## 0.8.1 - 2026-12-12
 
 The diff gets more room in the workbench. You can now pick individual
