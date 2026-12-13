@@ -1480,6 +1480,36 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
+        let ids = if row.is_working_copy {
+            let from = node.id.clone();
+            h_flex()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .child(
+                    label_box(t.working_copy, Theme::fade(t.working_copy, 0.4))
+                        .id(("drag-wc", key))
+                        .debug_selector(|| "drag-working-copy".into())
+                        .font_family(t.mono.clone())
+                        .child("@")
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .tooltip(tooltip("Drag to edit another change"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.press_drag(
+                                    &from,
+                                    event.position,
+                                    crate::logic::dnd::Payload::WorkingCopy,
+                                );
+                            }),
+                        ),
+                )
+                .child(ids)
+                .into_any_element()
+        } else {
+            ids
+        };
         let title = summary_of(&node.description);
         let mut desc = div()
             .id(("subject", key))
@@ -1524,7 +1554,11 @@ impl WorkbenchView {
             .filter(|w| !w.is_current && w.working_copy_node.as_deref() == Some(&node.id))
             .collect();
         let mut labels = RowLabels::new(
-            style.label_room(node, title, gutter_w),
+            style.label_room(
+                node,
+                title,
+                gutter_w + if row.is_working_copy { 26. } else { 0. },
+            ),
             bookmarks.len() + node.tags.len() + workspaces.len(),
         );
         if is_compare_base && labels.fits(62.) {
@@ -1607,7 +1641,30 @@ impl WorkbenchView {
                 .id(("bm", key * 64 + bx))
                 .gap(px(3.))
                 .font_family(t.mono.clone())
-                .tooltip(tooltip(format!("{full_name} — {sync_label}")))
+                .tooltip(tooltip(if bookmark.is_local {
+                    format!("{full_name} — {sync_label}. Drag to move the local bookmark.")
+                } else {
+                    format!("{full_name} — {sync_label}")
+                }))
+                .when(bookmark.is_local, |label| {
+                    let from = node.id.clone();
+                    let name = bookmark.name.clone();
+                    let selector = format!("drag-bookmark-{name}");
+                    label
+                        .debug_selector(move || selector)
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.press_drag(
+                                    &from,
+                                    event.position,
+                                    crate::logic::dnd::Payload::Bookmark(name.clone()),
+                                );
+                            }),
+                        )
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     menu::bookmark_menu(bookmark.name.clone(), bookmark.remote.clone()),
@@ -1783,8 +1840,8 @@ impl WorkbenchView {
                 MouseButton::Left,
                 cx.listener({
                     let id = node.id.clone();
-                    move |this, event: &gpui::MouseDownEvent, _, _| {
-                        this.press_row(&id, event.position)
+                    move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.press_row(&id, event.position, cx)
                     }
                 }),
             )

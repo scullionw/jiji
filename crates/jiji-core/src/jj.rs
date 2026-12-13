@@ -1108,8 +1108,13 @@ impl RepoBackend for JjBackend {
         })
     }
 
-    fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        let (_write, mut workspace, repo) = self.begin_mutation(path, None)?;
+    fn edit_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_write, mut workspace, repo) = self.begin_mutation(path, operation_id)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
         let ws_name = workspace.workspace_name().to_owned();
         if repo.view().get_wc_commit_id(&ws_name) == Some(commit.id()) {

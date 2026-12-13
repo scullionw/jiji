@@ -308,6 +308,80 @@ impl WorkbenchView {
             .then_some(diff)
     }
 
+    pub(super) fn open_drop_rebase(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.header.range.is_empty() || !self.range_enabled() || !self.linear_range() {
+            return;
+        }
+        if self.header.tray != Tray::Rebase {
+            self.toggle_tray(Tray::Rebase, window, cx);
+        }
+        self.header.rebase_mode = RebaseMode::Only;
+        self.header.parents = vec![target];
+        self.header.rebase_check = None;
+        self.header.error = None;
+        window.focus(&self.header.tray_focus, cx);
+        cx.notify();
+    }
+
+    /// Dragging a checked file carries the exact checked parts. An
+    /// unrelated file starts a fresh one-file plan.
+    pub(super) fn press_edits(&mut self, file: Option<usize>, at: gpui::Point<gpui::Pixels>) {
+        use crate::logic::dnd::Payload;
+        let Some(node) = self.header_node().filter(|n| n.kind != NodeKind::Immutable) else {
+            return;
+        };
+        let Some(diff) = self.split_diff() else {
+            return;
+        };
+        let path = file
+            .and_then(|i| diff.files.get(i))
+            .map(|f| f.path.as_str());
+        let payload = if self.header.tray == Tray::Split
+            && !self.header.split.is_empty()
+            && path.is_none_or(|p| self.header.split.contains_key(p))
+        {
+            Payload::Checked
+        } else if let Some(p) = path {
+            Payload::File(p.to_owned())
+        } else {
+            return;
+        };
+        let id = node.id.clone();
+        self.press_drag(&id, at, payload);
+    }
+
+    pub(super) fn open_drop_edits(
+        &mut self,
+        source: &str,
+        payload: crate::logic::dnd::Payload,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::logic::dnd::Payload;
+        if self.header.node.as_deref() != Some(source) || self.split_diff().is_none() {
+            return;
+        }
+        match payload {
+            Payload::Checked
+                if self.header.tray == Tray::Split && !self.header.split.is_empty() => {}
+            Payload::File(path) => {
+                if self.header.tray != Tray::Split {
+                    self.toggle_tray(Tray::Split, window, cx);
+                }
+                self.header.split = Rc::new(Selection::from([(path, split::SplitPick::All)]));
+                self.header.review_plan = None;
+            }
+            _ => return,
+        }
+        self.open_move_tray(target, false, window, cx);
+    }
+
     /// A Shift-drop opens the same Move panel as a line or hunk action.
     pub(super) fn open_squash_into(
         &mut self,
@@ -315,11 +389,21 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_move_tray(target, true, window, cx);
+    }
+
+    fn open_move_tray(
+        &mut self,
+        target: String,
+        all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.header.tray != Tray::Split {
             self.toggle_tray(Tray::Split, window, cx);
         }
         self.header.split_dest = SplitDestination::Existing;
-        self.header.select_all_files = true;
+        self.header.select_all_files = all;
         self.header.dest = Some(target.clone());
         self.header
             .filter

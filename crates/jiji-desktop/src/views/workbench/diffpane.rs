@@ -1597,6 +1597,12 @@ impl WorkbenchView {
                             .aria_label(file.name.clone())
                             .aria_description(file.title())
                             .tooltip(tooltip(file.title()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                                    this.press_edits(Some(index), e.position)
+                                }),
+                            )
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.jump_to_file(index, cx)),
                             )

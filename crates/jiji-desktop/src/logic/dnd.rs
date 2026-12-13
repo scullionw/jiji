@@ -17,6 +17,9 @@ pub enum DropOp {
     Rebase,
     Move,
     Squash,
+    Bookmark,
+    Edit,
+    Range,
 }
 
 /// What releasing the pointer here would do.
@@ -59,6 +62,132 @@ pub fn drag_affected_ids(snapshot: &RepoSnapshot, source: &str, moves_alone: boo
         );
     }
     ids
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub enum Payload {
+    #[default]
+    Change,
+    Bookmark(String),
+    WorkingCopy,
+    Range(Vec<String>),
+    File(String),
+    Checked,
+}
+
+impl Payload {
+    pub fn plan(
+        &self,
+        snapshot: &RepoSnapshot,
+        source: &str,
+        target: &str,
+        gesture: DropOp,
+    ) -> DropPlan {
+        let Some(dest) = find_node(snapshot, target) else {
+            return DropPlan::Refused("That change left the graph".into());
+        };
+        let short = short_id(target, 6);
+        let (op, summary, note) = match self {
+            Self::Change => return plan_drop(snapshot, source, target, gesture),
+            Self::Bookmark(name) => {
+                let Some(bookmark) = snapshot
+                    .bookmarks
+                    .iter()
+                    .find(|b| b.is_local && &b.name == name)
+                else {
+                    return DropPlan::Refused("That local bookmark is gone".into());
+                };
+                let conflict = snapshot
+                    .conflicts
+                    .iter()
+                    .find(|c| c.bookmark_name() == Some(name.as_str()));
+                if bookmark.target != source
+                    && !conflict.is_some_and(|c| c.targets.iter().any(|id| id == source))
+                {
+                    return DropPlan::Refused("The bookmark moved".into());
+                }
+                if source == target && conflict.is_none() {
+                    return DropPlan::Refused(format!("{name} already points here"));
+                }
+                let direction = if is_ancestor(snapshot, source, target) {
+                    ""
+                } else if is_ancestor(snapshot, target, source) {
+                    " backwards"
+                } else {
+                    " sideways"
+                };
+                let summary = if conflict.is_some() {
+                    format!("Resolve {name} at {short}")
+                } else {
+                    format!("Move {name}{direction} to {short}")
+                };
+                (
+                    DropOp::Bookmark,
+                    summary,
+                    "Only the local bookmark moves. No push.",
+                )
+            }
+            Self::WorkingCopy => {
+                if snapshot.working_copy != source {
+                    return DropPlan::Refused("The working copy moved".into());
+                }
+                if dest.kind != NodeKind::Mutable {
+                    return DropPlan::Refused(
+                        if target == source {
+                            "Already editing this change"
+                        } else {
+                            "Cannot edit an immutable change"
+                        }
+                        .into(),
+                    );
+                }
+                (
+                    DropOp::Edit,
+                    format!("Edit {short}"),
+                    "Check out its files. Your previous edits stay in their change.",
+                )
+            }
+            Self::Range(ids) => {
+                if ids.iter().any(|id| id == target) {
+                    return DropPlan::Refused("Choose a parent outside the selection".into());
+                }
+                if !super::inspect::valid_range(snapshot, ids)
+                    || !ids
+                        .iter()
+                        .all(|id| find_node(snapshot, id).is_some_and(can_drag))
+                    || !ids.windows(2).all(|pair| {
+                        find_node(snapshot, &pair[0]).is_some_and(|n| {
+                            n.parent_count == 1 && n.parents.first() == Some(&pair[1])
+                        })
+                    })
+                {
+                    return DropPlan::Refused("Select a linear stack of mutable changes".into());
+                }
+                (
+                    DropOp::Range,
+                    format!("Rebase {} onto {short}", counted(ids.len(), "change")),
+                    "Review the selected changes before rebasing.",
+                )
+            }
+            Self::File(_) | Self::Checked => {
+                let plan = plan_drop(snapshot, source, target, DropOp::Squash);
+                if !plan.allowed() {
+                    return plan;
+                }
+                (
+                    DropOp::Squash,
+                    format!("Move edits into {short}"),
+                    "Review the selection and confirm in the diff.",
+                )
+            }
+        };
+        DropPlan::Allowed {
+            op,
+            forced_alone: false,
+            summary,
+            consequences: vec![note.to_owned()],
+        }
+    }
 }
 
 pub fn plan_drop(
@@ -294,6 +423,31 @@ mod tests {
             drag_affected_ids(&snapshot, &parent.id, false).len(),
             descendants + 1
         );
+    }
+
+    #[test]
+    fn dragging_a_conflicted_bookmark_can_choose_either_original_target() {
+        let mut repo = crate::testing::snapshot();
+        let mark = repo.bookmarks.iter().find(|b| b.is_local).unwrap().clone();
+        let id = &mark.target;
+        let other = repo.nodes.iter().find(|n| n.id != *id).unwrap().id.clone();
+        let payload = Payload::Bookmark(mark.name.clone());
+        assert!(!payload.plan(&repo, id, id, DropOp::Move).allowed());
+        assert!(!payload.plan(&repo, &other, id, DropOp::Rebase).allowed());
+        repo.conflicts
+            .push(jiji_core::snapshot::ConflictItem::bookmark(
+                &mark.name,
+                vec![id.clone(), other.clone()],
+            ));
+        assert!(payload.plan(&repo, id, id, DropOp::Move).allowed());
+        assert!(payload.plan(&repo, &other, &other, DropOp::Move).allowed());
+        assert!(matches!(
+            payload.plan(&repo, id, &other, DropOp::Squash),
+            DropPlan::Allowed {
+                op: DropOp::Bookmark,
+                ..
+            }
+        ));
     }
 
     // ── Ported from the Tauri app's dnd.test.ts ──

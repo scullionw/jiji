@@ -109,6 +109,26 @@ impl WorkbenchView {
             )
             .debug_selector(|| "split-mode".into()),
         );
+        if !counts.is_empty() {
+            controls = controls.child(
+                div()
+                    .id("drag-checked")
+                    .debug_selector(|| "drag-checked".into())
+                    .text_size(px(TEXT_S))
+                    .text_color(t.accent_strong)
+                    .cursor(gpui::CursorStyle::OpenHand)
+                    .tooltip(crate::ui::tooltip(
+                        "Drag checked edits to a change in the graph",
+                    ))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, e: &gpui::MouseDownEvent, _, _| {
+                            this.press_edits(None, e.position)
+                        }),
+                    )
+                    .child("⠿ Checked edits"),
+            );
+        }
         if into {
             controls = controls.children(self.dest_filter(window, cx));
         }

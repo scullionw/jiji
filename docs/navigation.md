@@ -74,3 +74,20 @@ Jiji checks the stack again before showing a multi-change plan.
 Run `jiji overview [FILTER] [--attention] [--more 1000] [--json]` for
 one repository. MCP's `overview` tool returns the same recorded lane
 summaries with optional `offset` and `limit`.
+
+## Drag in the graph
+
+- Drag the `@` handle to edit another mutable change. Uncommitted work
+  stays with the previous change. Dragging the rest of the row keeps the
+  usual rebase behavior.
+- Drag a local bookmark to move it. A conflicted bookmark appears at each
+  candidate. Drop on the chosen row to resolve it. No remote is changed.
+- Select a range with Shift-click or Shift plus an arrow. Drag a selected
+  row to open a rebase preview with the destination already picked.
+- Drag a file from the tree or the **Checked edits** handle in Split to
+  another mutable change. Dragging a checked file carries all current
+  picks, including individual lines. Check the plan and press `⌘Enter`
+  to apply it. Escape cancels a drag or closes the plan.
+
+A refresh during a drag invalidates the drop if the repository operation
+has changed. Undo is available from the bottom bar or with `⌘Z`.

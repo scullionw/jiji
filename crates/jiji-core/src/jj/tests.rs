@@ -2373,6 +2373,30 @@ fn a_described_merge_is_pushed_onto_the_tip_that_was_published() {
 }
 
 #[test]
+fn a_working_copy_drag_stops_if_a_file_changed_between_press_and_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    build_test_repo(path);
+    let backend = test_backend();
+    let before = backend.open(path).unwrap();
+    let target = &node_by_description(&before, "feat: first change").id;
+    let op = &before.operations[0].id;
+    std::fs::write(path.join("changed"), "unsaved while dragging").unwrap();
+    assert!(matches!(
+        backend.edit_at_operation(path, target, Some(op)),
+        Err(BackendError::StalePreview)
+    ));
+    assert_eq!(
+        backend.open(path).unwrap().working_copy,
+        before.working_copy
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("changed")).unwrap(),
+        "unsaved while dragging"
+    );
+}
+
+#[test]
 fn edit_moves_the_working_copy() {
     let dir = tempfile::tempdir().unwrap();
     build_test_repo(dir.path());

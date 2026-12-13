@@ -266,6 +266,27 @@ fn build(
             .or_default()
             .push(ix);
     }
+    // A conflicted local bookmark is represented once in the manager
+    // and on every candidate in the graph. Dropping it on a candidate
+    // chooses that target, including the one it was dragged from.
+    for conflict in &snapshot.conflicts {
+        let Some(name) = conflict.bookmark_name() else {
+            continue;
+        };
+        let Some(ix) = snapshot
+            .bookmarks
+            .iter()
+            .position(|b| b.is_local && b.name == name)
+        else {
+            continue;
+        };
+        for id in &conflict.targets {
+            let entries = bookmarks_by_target.entry(id).or_default();
+            if !entries.contains(&ix) {
+                entries.push(ix);
+            }
+        }
+    }
     for list in bookmarks_by_target.values_mut() {
         list.sort_by_key(|&ix| !snapshot.bookmarks[ix].is_trunk);
     }

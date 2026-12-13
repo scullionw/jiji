@@ -350,7 +350,17 @@ pub trait RepoBackend: Send + Sync {
 
     /// Move the working copy (`@`) onto an existing mutable change
     /// (`jj edit <rev>`).
-    fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError>;
+    fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
+        self.edit_at_operation(path, change_id, None)
+    }
+
+    /// Pin a working-copy drag to the repository the user saw at press time.
+    fn edit_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError>;
 
     /// Abandon a mutable change (`jj abandon`): descendants rebase onto its
     /// parents, bookmarks pointing at it are deleted, and an abandoned
@@ -1599,9 +1609,15 @@ impl RepoBackend for MockBackend {
         )
     }
 
-    fn edit_change(&self, path: &Path, change_id: &str) -> Result<MutationOutcome, BackendError> {
-        self.mutate(
+    fn edit_at_operation(
+        &self,
+        path: &Path,
+        change_id: &str,
+        operation_id: Option<&str>,
+    ) -> Result<MutationOutcome, BackendError> {
+        self.mutate_at(
             path,
+            operation_id,
             crate::mock::MockMutation::Edit {
                 id: change_id.to_owned(),
             },

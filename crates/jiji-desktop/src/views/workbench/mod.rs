@@ -1345,6 +1345,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drag_handles_distinguish_refs_edits_and_range_plans(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+        use super::header::Tray;
+        let dir = crate::testing::scratch("drag-handles");
+        let model = crate::testing::install(&dir, cx);
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.try_demo(cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut visual;
+        cx.simulate_resize(gpui::size(px(1280.), px(830.)));
+        cx.run_until_parked();
+        let snapshot =
+            |cx: &VisualTestContext| model.read_with(cx, |m, _| m.snapshot().cloned().unwrap());
+        let original = snapshot(cx);
+        let wc = original.working_copy.clone();
+        let parent = crate::logic::inspect::find_node(&original, &wc)
+            .unwrap()
+            .parents[0]
+            .clone();
+        let weekend = original
+            .bookmarks
+            .iter()
+            .find(|b| b.name == "weekend")
+            .unwrap()
+            .target
+            .clone();
+        let drag = |cx: &mut VisualTestContext, handle: &'static str, target: &str| {
+            let row = |id: &str| {
+                view.read_with(cx, |v, _| {
+                    v.drag
+                        .rows
+                        .borrow()
+                        .iter()
+                        .find(|(k, _)| k == id)
+                        .unwrap()
+                        .1
+                        .center()
+                })
+            };
+            let to = row(target);
+            let from = if handle == "selected" {
+                row(&wc)
+            } else {
+                cx.debug_bounds(handle)
+                    .unwrap_or_else(|| panic!("missing handle {handle}"))
+                    .center()
+            };
+            let none = Modifiers::none();
+            cx.simulate_mouse_move(from, None, none);
+            cx.simulate_mouse_down(from, Left, none);
+            cx.simulate_mouse_move(to, Left, none);
+            cx.simulate_mouse_up(to, Left, none);
+            cx.run_until_parked();
+        };
+        drag(cx, "drag-bookmark-departures", &weekend);
+        let moved = snapshot(cx);
+        assert_eq!(
+            moved
+                .bookmarks
+                .iter()
+                .find(|b| b.name == "departures")
+                .unwrap()
+                .target,
+            weekend
+        );
+        assert_eq!(moved.working_copy, wc);
+        model.update(cx, |m, cx| m.undo_last_mutation(cx));
+        cx.run_until_parked();
+        drag(cx, "drag-working-copy", &weekend);
+        assert_eq!(snapshot(cx).working_copy, weekend);
+        model.update(cx, |m, cx| m.undo_last_mutation(cx));
+        cx.run_until_parked();
+        model.update(cx, |m, cx| m.select_node(Some(wc.clone()), cx));
+        cx.run_until_parked();
+        let before = snapshot(cx).operations[0].id.clone();
+        drag(cx, "tree-last", &weekend);
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.header.tray, Tray::Split);
+            assert_eq!(v.current_dest(cx), Some(weekend.clone()));
+            assert_eq!(v.header.split.len(), 1);
+            assert!(v.header.split.contains_key("schedule.js"));
+        });
+        view.update(cx, |v, cx| {
+            v.pick_part(1, crate::logic::split::Part::File, cx);
+            v.pick_part(0, crate::logic::split::Part::Hunk(0), cx);
+        });
+        cx.run_until_parked();
+        let picks = view.read_with(cx, |v, _| v.header.split.clone());
+        drag(cx, "drag-checked", &parent);
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.current_dest(cx), Some(parent.clone()));
+            assert_eq!(v.header.split, picks);
+        });
+        cx.simulate_keystrokes("escape");
+        model.update(cx, |m, cx| m.extend_selection(parent.clone(), cx));
+        cx.run_until_parked();
+        drag(cx, "selected", &weekend);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.header.tray, Tray::Rebase);
+            assert_eq!(v.header.parents, [weekend]);
+        });
+        assert_eq!(snapshot(cx).operations[0].id, before);
+    }
+
+    #[gpui::test]
     fn shift_drop_waits_for_the_source_diff_and_confirmation(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
         let (_dir, model, window) = mock_workbench("drop-squash", cx);

@@ -18,7 +18,7 @@ use jiji_core::snapshot::{NodeKind, RebaseRequest};
 
 use super::WorkbenchView;
 use crate::app::DragHint;
-use crate::logic::dnd::{can_drag, drag_affected_ids, plan_drop, DropOp, DropPlan};
+use crate::logic::dnd::{can_drag, drag_affected_ids, DropOp, DropPlan, Payload};
 use crate::logic::inspect::{descendants_of, find_node, summary_of};
 use crate::theme::{theme, Theme, RADIUS_L, RADIUS_S, TEXT_S, TEXT_XS};
 use crate::ui::{h_flex, truncated, v_flex};
@@ -37,6 +37,8 @@ pub(super) struct DragState {
     pressed: Option<(String, Point<Pixels>)>,
     pub(super) active: bool,
     source: String,
+    operation_id: String,
+    payload: Payload,
     target: Option<String>,
     gesture: DropOp,
     position: Point<Pixels>,
@@ -59,6 +61,15 @@ fn gesture(modifiers: gpui::Modifiers) -> DropOp {
 
 impl DragState {
     fn instruction(&self) -> &'static str {
+        match self.payload {
+            Payload::WorkingCopy => return "Drop on a mutable change to edit it",
+            Payload::Bookmark(_) => return "Drop on the new bookmark target",
+            Payload::Range(_) => return "Drop to preview rebasing this selection",
+            Payload::File(_) | Payload::Checked => {
+                return "Drop on a change to review moving the edits"
+            }
+            Payload::Change => {}
+        }
         if self.gesture == DropOp::Squash {
             "Drop onto the change that takes these edits"
         } else {
@@ -138,9 +149,15 @@ impl WorkbenchView {
                     })
                     .into_iter()
                     .collect(),
-                affected: drag_affected_ids(&self.snapshot, &self.drag.source, moves_alone)
-                    .into_iter()
-                    .collect(),
+                affected: match &self.drag.payload {
+                    Payload::Change => {
+                        drag_affected_ids(&self.snapshot, &self.drag.source, moves_alone)
+                            .into_iter()
+                            .collect()
+                    }
+                    Payload::Range(ids) => ids.iter().cloned().collect(),
+                    _ => HashSet::new(),
+                },
             };
         }
         match self.rewrite_preview() {
@@ -154,13 +171,38 @@ impl WorkbenchView {
     }
 
     /// A left press on a row: the start of a click, or of a drag.
-    pub(super) fn press_row(&mut self, id: &str, position: Point<Pixels>) {
+    pub(super) fn press_row(&mut self, id: &str, position: Point<Pixels>, cx: &gpui::App) {
+        if find_node(&self.snapshot, id).is_some_and(can_drag) {
+            let payload = self
+                .app
+                .read(cx)
+                .ui()
+                .selected_range
+                .as_ref()
+                .filter(|ids| ids.iter().any(|s| s == id))
+                .cloned()
+                .map(Payload::Range)
+                .unwrap_or_default();
+            self.press_drag(id, position, payload);
+        }
+    }
+
+    pub(super) fn press_drag(&mut self, id: &str, position: Point<Pixels>, payload: Payload) {
         if self.drag.busy || self.drag.active || self.header.acting {
             return;
         }
-        if find_node(&self.snapshot, id).is_some_and(can_drag) {
-            self.drag.pressed = Some((id.to_owned(), position));
+        self.drag.pressed = Some((id.to_owned(), position));
+        self.drag.operation_id = self.op_id();
+        self.drag.payload = payload;
+    }
+
+    fn plan_drag(&self, target: &str) -> DropPlan {
+        if self.drag.operation_id != self.op_id() {
+            return DropPlan::Refused("The repository changed. Drag again.".into());
         }
+        self.drag
+            .payload
+            .plan(&self.snapshot, &self.drag.source, target, self.drag.gesture)
     }
 
     fn publish_hint(&mut self, cx: &mut Context<Self>) {
@@ -169,7 +211,7 @@ impl WorkbenchView {
                 allowed: Some(true),
                 text: format!(
                     "{summary} — release to {}",
-                    if *op == DropOp::Squash {
+                    if matches!(op, DropOp::Squash | DropOp::Range) {
                         "review"
                     } else {
                         "apply"
@@ -194,10 +236,11 @@ impl WorkbenchView {
     }
 
     fn replan(&mut self, cx: &mut Context<Self>) {
-        self.drag.plan =
-            self.drag.target.as_ref().map(|target| {
-                plan_drop(&self.snapshot, &self.drag.source, target, self.drag.gesture)
-            });
+        self.drag.plan = self
+            .drag
+            .target
+            .as_ref()
+            .map(|target| self.plan_drag(target));
         self.publish_hint(cx);
         cx.notify();
     }
@@ -226,6 +269,7 @@ impl WorkbenchView {
     fn reset_drag(&mut self, cx: &mut Context<Self>) {
         let was_active = self.drag.active;
         self.drag.pressed = None;
+        self.drag.payload = Payload::Change;
         self.drag.active = false;
         self.drag.target = None;
         self.drag.plan = None;
@@ -293,36 +337,52 @@ impl WorkbenchView {
             self.drag.pressed = None;
             return;
         }
-        let (source, target, gesture) = (
-            self.drag.source.clone(),
-            self.drag.target.clone(),
-            self.drag.gesture,
-        );
+        let source = self.drag.source.clone();
+        let payload = self.drag.payload.clone();
+        let operation = self.drag.operation_id.clone();
+        let planned = self
+            .drag
+            .target
+            .clone()
+            .map(|target| (self.plan_drag(&target), target));
         self.reset_drag(cx);
-        let Some(target) = target else {
+        let Some((DropPlan::Allowed { op, .. }, target)) = planned else {
             return;
         };
-        // Recomputed at release, so a snapshot that refreshed mid-drag
-        // cannot execute a stale plan.
-        let DropPlan::Allowed { op, .. } = plan_drop(&self.snapshot, &source, &target, gesture)
-        else {
-            return;
-        };
+        match &payload {
+            Payload::Range(ids) => {
+                if self.app.read(cx).ui().selected_range.as_ref() == Some(ids) {
+                    self.open_drop_rebase(target, window, cx);
+                }
+                return;
+            }
+            Payload::File(_) | Payload::Checked => {
+                self.open_drop_edits(&source, payload, target, window, cx);
+                return;
+            }
+            _ => {}
+        }
         if op == DropOp::Squash {
             self.apply_selection(source, cx);
             self.sync(window, cx);
             self.open_squash_into(target, window, cx);
             return;
         }
-        let request = RebaseRequest::single(&source, &[target], op == DropOp::Rebase);
-        let operation = self.op_id();
         self.drag.busy = true;
         // No panel owns a drop, so failures land in the status bar's
         // error slot, like palette-launched mutations.
         let task = self.app.update(cx, |model, cx| {
             let path = model.repo_path();
-            let task = model.mutate(cx, move |backend, repo| {
-                backend.rebase_at_operation(repo, &request, Some(&operation))
+            let task = model.mutate(cx, move |backend, repo| match payload {
+                Payload::Bookmark(name) => {
+                    backend.move_bookmark_at_operation(repo, &name, &target, Some(&operation))
+                }
+                Payload::WorkingCopy => backend.edit_at_operation(repo, &target, Some(&operation)),
+                Payload::Change => {
+                    let request = RebaseRequest::single(&source, &[target], op == DropOp::Rebase);
+                    backend.rebase_at_operation(repo, &request, Some(&operation))
+                }
+                _ => unreachable!("planned drops returned above"),
             });
             (path, task)
         });
@@ -395,7 +455,12 @@ impl WorkbenchView {
         }
         let t = theme(cx);
         let source = find_node(&self.snapshot, &self.drag.source)?;
-        let descendants = descendants_of(&self.snapshot, &source.id).len();
+        let change = self.drag.payload == Payload::Change;
+        let descendants = if change {
+            descendants_of(&self.snapshot, &source.id).len()
+        } else {
+            0
+        };
         let filtered = self.snapshot.may_hide_descendants();
         // The scope chip states what travels before a target is even
         // hovered; over a target the plan's op is authoritative.
@@ -407,9 +472,16 @@ impl WorkbenchView {
             NodeKind::Immutable => ("◆", t.text3),
         };
         let (lead, rest) = source.id.split_at(source.id.len().min(2));
-        let title = match summary_of(&source.description) {
-            "" => "no description",
-            title => title,
+        let title = match &self.drag.payload {
+            Payload::Bookmark(name) => format!("Bookmark {name}"),
+            Payload::WorkingCopy => "Working copy".into(),
+            Payload::Range(ids) => crate::logic::text::counted(ids.len(), "change"),
+            Payload::File(path) => path.clone(),
+            Payload::Checked => "Checked edits".into(),
+            Payload::Change => match summary_of(&source.description) {
+                "" => "no description".into(),
+                title => title.to_owned(),
+            },
         };
         let mut held = h_flex()
             .gap(px(8.))
@@ -442,7 +514,7 @@ impl WorkbenchView {
                     .text_color(t.text2)
                     .child(truncated(title.to_owned())),
             );
-        if !squash && (descendants > 0 || filtered) {
+        if change && !squash && (descendants > 0 || filtered) {
             let (fg, bg) = if alone {
                 (t.warn, Theme::fade(t.warn, 0.14))
             } else {
@@ -542,7 +614,7 @@ impl WorkbenchView {
             .overflow_hidden()
             .text_size(px(TEXT_XS))
             .text_color(t.text3);
-        if !squash && (descendants > 0 || filtered) {
+        if change && !squash && (descendants > 0 || filtered) {
             hints = hints
                 .child(key("⌥"))
                 .child(if self.drag.gesture == DropOp::Move {
@@ -552,12 +624,10 @@ impl WorkbenchView {
                 })
                 .child("·");
         }
-        hints = hints
-            .child(key("⇧"))
-            .child("squash")
-            .child("·")
-            .child(key("esc"))
-            .child("cancel");
+        if change {
+            hints = hints.child(key("⇧")).child("squash").child("·");
+        }
+        hints = hints.child(key("esc")).child("cancel");
         // Follow the pointer, clamped so the card never leaves the window.
         let viewport = window.viewport_size();
         let at = point(
