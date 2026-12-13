@@ -14,8 +14,11 @@ use super::*;
 
 use crate::moves::{Builder as MoveBuilder, Location, MovedBlocks};
 
+mod blobs;
 mod review;
+mod scan;
 mod summary;
+use blobs::{Blobs, Pair};
 pub(super) use summary::Summary;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
@@ -306,7 +309,7 @@ impl DiffSession {
             renamed_from: meta.renamed_from,
             status: meta.status,
             has_conflict: meta.has_conflict,
-            content: self.content(entry, &mut DiffBudget::new(expanded))?,
+            content: self.content(entry, &mut DiffBudget::new(expanded), &Blobs::default())?,
         })
     }
 
@@ -387,6 +390,7 @@ impl DiffSession {
         &self,
         entry: &Entry,
         budget: &mut DiffBudget,
+        blobs: &Blobs,
     ) -> Result<FileDiffContent, BackendError> {
         let path = entry.path.target();
         let options = self.options();
@@ -428,14 +432,23 @@ impl DiffSession {
         }
         let (lines, context) = (budget.lines, budget.context);
         budget.skipped_context = false;
-        let content = file_diff_content(
-            path,
-            source,
-            self.materialize(entry)?,
-            &options,
-            self.inputs.mode,
-            budget,
-        )?;
+        let content = match blobs.pair(self.inputs.repo.store(), entry, false)? {
+            Pair::General => file_diff_content(
+                path,
+                source,
+                self.materialize(entry)?,
+                &options,
+                self.inputs.mode,
+                budget,
+            )?,
+            Pair::TooLarge => {
+                let _ = entry.stat.set(DiffStat::Unavailable);
+                FileDiffContent::TooLarge
+            }
+            Pair::Files(left, right, _) => {
+                diff_parts(path, source, left, right, self.inputs.mode, budget)?
+            }
+        };
         if let Some(stat) = DiffStat::from_content(&content) {
             let _ = entry.stat.set(stat);
         }
@@ -466,6 +479,7 @@ impl DiffSession {
         cancelled: &AtomicBool,
     ) -> Result<Option<ChangeDiff>, BackendError> {
         let mut budget = DiffBudget::new(expanded);
+        let blobs = Blobs::default();
         let mut files = Vec::with_capacity(self.file_count());
         for (i, entry) in self.entries.iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
@@ -475,7 +489,7 @@ impl DiffSession {
             let content = if budget.lines == 0 || !range.contains(&i) {
                 FileDiffContent::Omitted
             } else {
-                self.content(entry, &mut budget)?
+                self.content(entry, &mut budget, &blobs)?
             };
             files.push(FileDiff {
                 path: meta.path,
@@ -515,58 +529,6 @@ impl DiffSession {
             self.scan(Some(visible), cancelled)?;
         }
         Ok(())
-    }
-
-    fn scan(
-        &self,
-        visible: Option<&ChangeDiff>,
-        cancelled: &AtomicBool,
-    ) -> Result<Option<Vec<DiffStat>>, BackendError> {
-        let mut moves = visible.map(|_| MoveBuilder::default());
-        let mut stats = Vec::with_capacity(self.file_count());
-        for (index, entry) in self.entries.iter().enumerate() {
-            if cancelled.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            if let Some(&stat) = entry.stat.get() {
-                let mut ready = true;
-                if let (Some(builder), DiffStat::Text { added, removed }) = (&mut moves, stat) {
-                    if added.max(removed) >= 3 {
-                        if let Some(file) = visible.and_then(|d| d.files.get(index)).filter(|f| {
-                            self.path(index) == Some(&f.path)
-                                && matches!(
-                                    f.content,
-                                    FileDiffContent::Text {
-                                        truncated: false,
-                                        ..
-                                    }
-                                )
-                        }) {
-                            builder.content(index, &file.content);
-                        } else {
-                            ready = false;
-                        }
-                    }
-                }
-                if ready {
-                    stats.push(stat);
-                    continue;
-                }
-            }
-            let summary = self.summary(entry, moves.is_some())?;
-            if let Some(builder) = &mut moves {
-                summary.collect_moves(index, builder);
-            }
-            let stat = summary.stat;
-            let _ = entry.stat.set(stat);
-            stats.push(stat);
-        }
-        if let Some(builder) = moves {
-            if !cancelled.load(Ordering::Relaxed) {
-                let _ = self.moves.set(Arc::new(builder.finish()));
-            }
-        }
-        Ok(Some(stats))
     }
 }
 

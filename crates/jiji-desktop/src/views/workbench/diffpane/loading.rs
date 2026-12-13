@@ -289,7 +289,15 @@ impl WorkbenchView {
         let page = self.diff.loading.page.as_ref()?;
         let at = self.diff.active_file;
         let file = diff.files.get(at)?;
-        let expand = expandable(&file.content) && page.expanded != Some(at) && !file.has_conflict;
+        // A Git object header can tell us it cannot fit even an expanded
+        // read. Don't offer a retry that is guaranteed to fail.
+        let beyond_limit = page.expanded == Some(at)
+            || (matches!(file.content, FileDiffContent::TooLarge)
+                && matches!(
+                    page.reader.known_stat(at),
+                    Some(jiji_core::jj::DiffStat::Unavailable)
+                ));
+        let expand = expandable(&file.content) && !beyond_limit && !file.has_conflict;
         let offer = expand && self.diff.fresh() && self.diff.loading.request.is_none();
         let text = if page.reader.renames_pending() {
             "Matching renamed files…"
@@ -297,7 +305,7 @@ impl WorkbenchView {
             "Loading file changes…"
         } else if offer {
             "Open a larger, read-only preview."
-        } else if page.expanded == Some(at) && expandable(&file.content) {
+        } else if beyond_limit && expandable(&file.content) {
             "This file exceeds the expanded preview limit (16 MiB or 100,000 lines)."
         } else if self.diff.find_open {
             self.surface.read(cx).search_status()?

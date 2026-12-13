@@ -337,3 +337,103 @@ fn stats_reuse_immutable_pairs_and_separate_whitespace_modes() {
     );
     assert_eq!(first.stats(&stop).unwrap().unwrap(), expected);
 }
+
+#[test]
+fn git_file_pairs_keep_image_metadata_and_skip_oversize_blobs_before_diffing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    write_repo_config(root, "snapshot.max-new-file-size = \"20MiB\"\n");
+    std::fs::write(root.join("file.txt"), "two\n").unwrap();
+    std::fs::write(root.join("image.png"), b"\x89PNG\0test").unwrap();
+    std::fs::write(root.join("opaque"), [1, 0, 2]).unwrap();
+    std::fs::File::create(root.join("oversize"))
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    let reader = pinned(&backend, root);
+    let stop = AtomicBool::new(false);
+    let stats = reader.stats(&stop).unwrap().unwrap();
+    assert_eq!(
+        stats,
+        [
+            DiffStat::Text {
+                added: 1,
+                removed: 1
+            },
+            DiffStat::Binary,
+            DiffStat::Binary,
+            DiffStat::Unavailable
+        ]
+    );
+    let diff = reader.page(0..4, true, &stop).unwrap().unwrap();
+    assert_eq!(text_hunks(&diff, "file.txt").len(), 1);
+    assert!(
+        matches!(&diff.files[1].content, FileDiffContent::Image {old:None,new:Some(side)}
+        if side.size == 9 && side.mime == "image/png" && side.data.is_some())
+    );
+    assert!(matches!(
+        &diff.files[2].content,
+        FileDiffContent::Binary {
+            old_size: None,
+            new_size: Some(3)
+        }
+    ));
+    assert!(matches!(diff.files[3].content, FileDiffContent::TooLarge));
+}
+
+#[test]
+fn cold_and_warm_scans_preserve_the_same_move_across_worker_batches() {
+    use crate::moves::Location;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    let body = "fn cost(a: usize) -> usize {\n    a * 42\n}\n";
+    for i in 0..80 {
+        let text = format!("// current {i}\n{}", if i == 1 { body } else { "" });
+        std::fs::write(root.join(format!("f{i:02}")), text).unwrap();
+    }
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    for i in 0..80 {
+        let text = format!("// new {i}\n{}", if i == 78 { body } else { "" });
+        std::fs::write(root.join(format!("f{i:02}")), text).unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    let from = Location {
+        file: 1,
+        added: false,
+        line: 2,
+    };
+    let to = Location {
+        file: 78,
+        added: true,
+        line: 2,
+    };
+    for warm in [false, true] {
+        let reader = pinned(&backend, root);
+        assert_eq!(reader.has_cached_summary(1), warm);
+        let empty = reader.page(0..0, false, &stop).unwrap().unwrap();
+        reader.index_moves(&empty, &stop).unwrap();
+        let moves = reader.moves().unwrap();
+        assert_eq!(moves.at(from).unwrap().other, to);
+        assert_eq!(moves.at(to).unwrap().other, from);
+        for (i, stat) in reader
+            .stats(&stop)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                stat,
+                DiffStat::Text {
+                    added: if i == 78 { 4 } else { 1 },
+                    removed: if i == 1 { 4 } else { 1 }
+                }
+            );
+        }
+    }
+}

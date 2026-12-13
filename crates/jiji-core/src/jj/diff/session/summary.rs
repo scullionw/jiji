@@ -93,22 +93,28 @@ impl DiffSession {
             .is_some_and(|(cache, key)| cache.summary(&key).is_some())
     }
 
-    pub(super) fn summary(&self, entry: &Entry, moves: bool) -> Result<Arc<Summary>, BackendError> {
-        if !entry.values.after.is_resolved() {
-            return Ok(Arc::new(Summary::plain(DiffStat::Unavailable)));
-        }
-        let shared = self.file_key(entry);
-        if let Some(summary) = shared.as_ref().and_then(|(cache, key)| cache.summary(key)) {
-            return Ok(summary);
-        }
-        let sides = self.materialize(entry)?;
-        let options = self.options();
-        let left = git_diff_part(entry.path.source(), sides.before, &options)
-            .block_on()
-            .map_err(snapshot_err)?;
-        let right = git_diff_part(entry.path.target(), sides.after, &options)
-            .block_on()
-            .map_err(snapshot_err)?;
+    pub(super) fn read_summary(
+        &self,
+        entry: &Entry,
+        moves: bool,
+        blobs: &Blobs,
+        shared: Option<(&FileCache, Key)>,
+    ) -> Result<Arc<Summary>, BackendError> {
+        let (left, right, _permit) = match blobs.pair(self.inputs.repo.store(), entry, true)? {
+            Pair::Files(left, right, permit) => (left, right, permit),
+            Pair::TooLarge => return Ok(Arc::new(Summary::plain(DiffStat::Unavailable))),
+            Pair::General => {
+                let sides = self.materialize(entry)?;
+                let options = self.options();
+                let left = git_diff_part(entry.path.source(), sides.before, &options)
+                    .block_on()
+                    .map_err(snapshot_err)?;
+                let right = git_diff_part(entry.path.target(), sides.after, &options)
+                    .block_on()
+                    .map_err(snapshot_err)?;
+                (left, right, None)
+            }
+        };
         let summary = if left.content.is_binary || right.content.is_binary {
             Summary::plain(DiffStat::Binary)
         } else {

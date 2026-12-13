@@ -16,6 +16,7 @@ jj-lib.workspace = true
 memchr.workspace = true
 notify.workspace = true
 pollster.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
