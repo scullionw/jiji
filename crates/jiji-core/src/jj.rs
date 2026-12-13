@@ -73,6 +73,8 @@ use crate::settings::{fileset_aliases, load_settings, load_user_settings, revset
 use crate::snapshot::*;
 
 mod conflicts;
+mod demo;
+pub use demo::DemoRepo;
 mod remotes;
 mod diff;
 pub use diff::{tool, DiffSession, DiffStat};

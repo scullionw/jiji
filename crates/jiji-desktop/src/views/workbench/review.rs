@@ -132,7 +132,7 @@ impl WorkbenchView {
         self.review.key = Some(key);
         let stop = Arc::new(AtomicBool::new(false));
         self.review.read = Some(Read(stop.clone()));
-        let store = ReviewStore::new(self.app.read(cx).store.dir());
+        let store = ReviewStore::new(self.app.read(cx).review_dir());
         let flag = stop.clone();
         let job = cx.background_spawn(async move {
             reader
@@ -176,7 +176,7 @@ impl WorkbenchView {
         }
         let note = matches!(action, Action::Note { .. });
         let model = self.app.read(cx);
-        let store = ReviewStore::new(model.store.dir());
+        let store = ReviewStore::new(model.review_dir());
         let host = model.host.clone();
         self.review.saving = true;
         self.review.error = None;

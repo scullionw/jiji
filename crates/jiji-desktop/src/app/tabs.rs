@@ -134,6 +134,55 @@ impl AppModel {
         self.ensure_tab_loaded(id, cx);
     }
 
+    pub fn is_demo(&self, path: &str) -> bool {
+        self.demo
+            .as_ref()
+            .is_some_and(|demo| demo.contains(path.as_ref()))
+    }
+
+    pub fn review_dir(&self) -> &std::path::Path {
+        if let Some(demo) = &self.demo {
+            if self
+                .tab()
+                .path
+                .as_deref()
+                .is_some_and(|path| demo.contains(path.as_ref()))
+            {
+                return demo.data_dir();
+            }
+        }
+        self.store.dir()
+    }
+
+    pub fn try_demo(&mut self, cx: &mut Context<Self>) {
+        if let Some(demo) = &self.demo {
+            self.open_repo_at(demo.path().to_string_lossy().into_owned(), cx);
+            return;
+        }
+        if self.preparing_demo {
+            return;
+        }
+        self.preparing_demo = true;
+        cx.notify();
+        let job = self.bg(cx, |_| jiji_core::jj::DemoRepo::create());
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.preparing_demo = false;
+                match result {
+                    Ok(demo) => {
+                        let path = demo.path().to_string_lossy().into_owned();
+                        this.demo = Some(demo);
+                        this.open_repo_at(path, cx);
+                    }
+                    Err(error) => this.set_error(error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let id = self.create_tab(None, None);
         self.switch_to_tab(id, cx);
@@ -265,7 +314,11 @@ impl AppModel {
             tab.ui.error = None;
         }
         cx.notify();
-        let view = self.store.preferred_view(&path);
+        let view = if self.is_demo(&path) {
+            Some(SnapshotView::default())
+        } else {
+            self.store.preferred_view(&path)
+        };
         self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
         let opened = self.bg(cx, {
             let path = path.clone();
@@ -415,6 +468,10 @@ impl AppModel {
         }
         self.apply_snapshot(snapshot.clone(), cx);
         self.persist_tabs();
+        if self.is_demo(&repo_path) {
+            cx.notify();
+            return;
+        }
         self.recent_repos = self.store.remember_repo(&repo_path, &snapshot.repo_name);
         cx.notify();
 
@@ -590,6 +647,35 @@ mod tests {
             assert!(m.tab().opening_preview.is_none());
             assert!(Arc::ptr_eq(m.snapshot().unwrap(), &live));
         });
+    }
+
+    #[gpui::test]
+    fn the_sample_lasts_for_the_session_without_replacing_saved_tabs(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-sample");
+        let model = install(&dir, cx);
+        let real = jj_repo(&dir, "real");
+        open(&model, &[&real], cx);
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            m.try_demo(cx);
+            m.try_demo(cx);
+        });
+        cx.run_until_parked();
+        let demo = model.read_with(cx, |m, _| {
+            assert_eq!(m.tabs.len(), 2);
+            assert_eq!(m.store.tabs().repos.len(), 1);
+            assert_eq!(m.recent_repos.len(), 1);
+            assert_ne!(m.review_dir(), m.store.dir());
+            let path = m.repo_path().unwrap();
+            assert!(m.is_demo(&path));
+            assert!(m.snapshot().unwrap().git_remotes.is_empty());
+            path
+        });
+        model.update(cx, |m, cx| m.close_active_tab(cx));
+        cx.run_until_parked();
+        model.update(cx, |m, cx| m.try_demo(cx));
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.repo_path()), Some(demo));
     }
 
     #[gpui::test]

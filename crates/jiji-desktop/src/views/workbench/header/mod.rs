@@ -942,7 +942,7 @@ impl WorkbenchView {
         let description = self.header.split_desc.read(cx).text().to_owned();
         let plan = self.header.review_plan.as_ref().map(|(status, doc)| {
             (
-                jiji_core::review::ReviewStore::new(self.app.read(cx).store.dir()),
+                jiji_core::review::ReviewStore::new(self.app.read(cx).review_dir()),
                 status.version,
                 doc.clone(),
                 status.commit_id.clone(),

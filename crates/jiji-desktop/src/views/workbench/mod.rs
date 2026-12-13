@@ -207,6 +207,16 @@ impl Focusable for WorkbenchView {
 }
 
 impl WorkbenchView {
+    pub(super) fn initial_focus(&self, cx: &App) -> FocusHandle {
+        // A visitor can use X immediately on the selected working copy.
+        let model = self.app.read(cx);
+        if model.is_demo(&self.snapshot.repo_path) && !model.graph_collapsed {
+            self.graph_focus.clone()
+        } else {
+            self.focus.clone()
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app = app(cx);
         let model = app.read(cx);
@@ -2874,6 +2884,26 @@ mod tests {
         let hunks = crate::logic::split::file_hunks(&carved.files[0]);
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].old_start, 23);
+    }
+
+    #[gpui::test]
+    fn the_demo_split_shortcut_works_without_clicking_the_graph(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("demo-shortcut");
+        let model = crate::testing::install(&dir, cx);
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.try_demo(cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        assert!(window
+            .update(cx, |_, window, cx| view
+                .read(cx)
+                .graph_focus
+                .is_focused(window))
+            .unwrap());
+        crate::testing::press(window.into(), "x", cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.header.tray, super::header::Tray::Split)
+        });
     }
 
     #[gpui::test]

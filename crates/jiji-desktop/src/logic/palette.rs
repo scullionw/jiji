@@ -25,6 +25,7 @@ pub enum PaletteAction {
     Command(String),
     Shortcuts,
     ChooseRepo,
+    TryDemo,
     OpenRecent(String),
     OpenWorkspace(String),
     NewTab,
@@ -831,6 +832,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         )
         .keywords("folder project jj git repo")
         .shortcut("⌘O"),
+    );
+    items.push(
+        item(
+            "repo.demo",
+            "Repository",
+            "Try the Metro demo",
+            IconName::Workbench,
+            PaletteAction::TryDemo,
+        )
+        .keywords("sample example playground disposable")
+        .secondary(true),
     );
     // Tabs: switch rows for every other open repo, and the strip's own
     // commands so the keyboard route covers them too.

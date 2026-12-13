@@ -16,6 +16,15 @@ on jj-lib, so it reads your repo and your `jj` config (revset aliases,
 up with whatever you do in a terminal alongside it. It is a native app: one
 Rust program, drawn with [GPUI](https://www.gpui.rs), with no web view.
 
+## Try it locally
+
+Choose **Try Demo** on a new tab. Metro is a temporary jj repository with
+two branches, a stack and a working copy that mixes a schedule change with
+a time formatting fix. Press `X`, select just the formatting hunk in
+`schedule.js`, describe it and split. Undo from the status bar or look
+through Operations. Changes in the demo survive closing its tab and are
+discarded when you quit. No GitHub account or network is needed.
+
 ## What it does
 
 - **Read history.** A dense graph of your stacks on trunk, lenses for

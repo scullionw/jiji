@@ -291,6 +291,8 @@ pub struct AppModel {
     pub active_id: u64,
     closed: Vec<ClosedTab>,
     next_tab_id: u64,
+    pub demo: Option<jiji_core::jj::DemoRepo>,
+    pub preparing_demo: bool,
 
     pub sidebar_collapsed: bool,
     pub graph_collapsed: bool,
@@ -392,6 +394,8 @@ impl AppModel {
                 active_id: 0,
                 closed: Vec::new(),
                 next_tab_id: 1,
+                demo: None,
+                preparing_demo: false,
                 overlay: None,
                 search_seed: String::new(),
                 command_seed: String::new(),
@@ -541,7 +545,11 @@ impl AppModel {
 
     /// Only repo tabs survive a restart (empty tabs are ephemeral).
     fn persist_tabs(&mut self) {
-        let repos: Vec<&Tab> = self.tabs.iter().filter(|tab| tab.path.is_some()).collect();
+        let repos: Vec<&Tab> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.path.as_deref().is_some_and(|path| !self.is_demo(path)))
+            .collect();
         let active = repos
             .iter()
             .position(|tab| tab.id == self.active_id)
@@ -722,7 +730,7 @@ impl AppModel {
             let snapshot = result?;
             let _ = this.update(cx, |this, cx| {
                 this.apply_snapshot(snapshot, cx);
-                if persist {
+                if persist && !this.is_demo(&path) {
                     this.store.set_repo_view(&path, &view);
                 }
             });

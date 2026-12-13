@@ -216,6 +216,8 @@ fn main() {
         // ended it is news at the next launch.
         cx.on_app_quit(|cx| {
             diagnostics::take_crash_mark(app::app(cx).read(cx).store.dir());
+            // GPUI may keep the app global alive until process exit.
+            app::app(cx).update(cx, |m, _| drop(m.demo.take()));
             async {}
         })
         .detach();

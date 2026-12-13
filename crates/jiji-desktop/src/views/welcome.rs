@@ -251,7 +251,7 @@ impl Render for WelcomeView {
         };
 
         let open_app = self.app.clone();
-        let palette_app = self.app.clone();
+        let demo_app = self.app.clone();
         let actions = h_flex()
             .gap(px(10.))
             .justify_center()
@@ -281,10 +281,12 @@ impl Render for WelcomeView {
                 .on_click(move |_, _, cx| open_app.update(cx, |m, cx| m.choose_repo(cx))),
             )
             .child(
-                btn("open-palette", "Command Palette")
+                btn("open-demo", if model.preparing_demo { "Preparing…" } else if model.demo.is_some() { "Resume Demo" } else { "Try Demo" })
                     .large()
-                    .trailing(kbd(crate::shortcuts::display(cx, "⌘K"), cx).ml(px(6.)))
-                    .on_click(move |_, _, cx| palette_app.update(cx, |m, cx| m.toggle_palette(cx))),
+                    .icon(IconName::Workbench)
+                    .disabled(opening || model.preparing_demo)
+                    .tooltip("Try splitting and undoing changes in a temporary repository. It disappears when you quit.")
+                    .on_click(move |_, _, cx| demo_app.update(cx, |m, cx| m.try_demo(cx))),
             );
         // Leave the recent list close to the top on shorter windows.
         let compact = !recents.is_empty() && (recents.len() >= 4 || pane_height < 670.);
@@ -344,7 +346,7 @@ impl Render for WelcomeView {
                             .when(!compact, |el| el.text_center())
                             .text_size(px(TEXT_S))
                             .text_color(t.text3)
-                            .child("Drop a folder here to open it. Jiji can also set up jj in a Git repository."),
+                            .child("Drop a Git or jj folder here, or try a demo that disappears when you quit."),
                     }),
                 &self.scroll,
                 window,

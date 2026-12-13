@@ -43,7 +43,7 @@ pub fn build(
         ),
         Some(Section::Workbench) => {
             let view = cx.new(|cx| workbench::WorkbenchView::new(window, cx));
-            let focus = view.focus_handle(cx);
+            let focus = view.read(cx).initial_focus(cx);
             (view.into(), Some(focus))
         }
         Some(Section::Conflicts) => {

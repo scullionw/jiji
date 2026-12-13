@@ -270,6 +270,14 @@ impl Shell {
                             app.update(cx, |m, cx| m.dismiss_crash_notice(cx))
                         }),
                 );
+        } else if snapshot
+            .as_ref()
+            .is_some_and(|s| model.is_demo(&s.repo_path))
+        {
+            bar = bar.child(dot(t.accent, 6.)).child(msg(format!(
+                "Demo disappears on quit. Press {} to split out the time format fix, then undo.",
+                crate::shortcuts::display(cx, "X")
+            )));
         } else if let Some(op) = snapshot.as_ref().and_then(|s| {
             // Every look at the repo snapshots the working copy, so the
             // newest operation is nearly always that; the line names the

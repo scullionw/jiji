@@ -194,6 +194,7 @@ impl Palette {
                 }
                 PaletteAction::Shortcuts => model.show_shortcuts(cx),
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
+                PaletteAction::TryDemo => model.try_demo(cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
                 PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),
                 PaletteAction::NewTab => model.new_tab(cx),
