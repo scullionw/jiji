@@ -1648,9 +1648,6 @@ impl DiffSurface {
         if self.layout().rows.is_empty() {
             return;
         }
-        if let Some(source) = &self.source {
-            crate::headless::timing("paint", &source.id, self.doc.lines.len());
-        }
         // Snap to device pixels so glyphs land on the same grid every frame.
         let scale = window.scale_factor();
         let scroll = (self.scroll_y * scale).round() / scale;
@@ -2402,6 +2399,11 @@ impl DiffSurface {
                 tip.shown = Some((view, window.mouse_position()));
                 window.request_animation_frame();
             }
+        }
+        #[cfg(feature = "headless")]
+        if let Some(source) = &self.source {
+            crate::headless::timing("paint", &source.id, self.doc.lines.len());
+            crate::headless::timing("scroll-y", &source.id, self.scroll_y.round() as usize);
         }
     }
 

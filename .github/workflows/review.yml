@@ -41,9 +41,11 @@ jobs:
           JIJI_BROWSER=webkit node --test web/browser.test.cjs
       - name: Measure review and check exact counts on disposable repositories
         run: |
-          python3 scripts/bench-review.py --runs 12 --desktop 2 \
-            --first-budget 50 --output "$RUNNER_TEMP/review.json" \
-            tiny wide dense beyond single rename large stack
+          python3 scripts/test-review-trace.py
+          python3 scripts/bench-review.py --runs 12 --fresh 3 --desktop 2 \
+            --first-budget 50 --hz 120 --traces "$RUNNER_TEMP/review-events" \
+            --output "$RUNNER_TEMP/review.json" \
+            tiny wide dense beyond single rename large stack media conflict clean
       - name: Exercise Gerrit uploads and patch sets against a local Git remote
         run: |
           command -v jj >/dev/null || brew install jj
@@ -58,6 +60,9 @@ jobs:
       - name: Check a live CLI and MCP session against the desktop
         run: python3 scripts/test-control.py
       - uses: actions/upload-artifact@v4
+        if: success() || failure()
         with:
           name: review-samples
-          path: ${{ runner.temp }}/review.json
+          path: |
+            ${{ runner.temp }}/review.json
+            ${{ runner.temp }}/review-events

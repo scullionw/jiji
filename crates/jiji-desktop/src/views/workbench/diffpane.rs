@@ -574,6 +574,7 @@ impl WorkbenchView {
             self.prefetch_neighbors(cx);
         }
         cx.notify();
+        crate::headless::timing("shown", &prepared.diff().id, prepared.doc().lines.len());
     }
 
     /// The error band's Retry: read the comparison the selection asks for

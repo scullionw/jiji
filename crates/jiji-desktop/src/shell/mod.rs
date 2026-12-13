@@ -756,6 +756,12 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "headless")]
+        crate::headless::timing(
+            "render",
+            "-",
+            f32::from(window.viewport_size().width).round() as usize,
+        );
         let t = theme(cx);
         let content = self.content.as_ref().map(|(_, view)| view.clone());
         let repo_open = self.app.read(cx).repo_path().is_some();

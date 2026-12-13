@@ -318,6 +318,7 @@ async fn run_step(step: Step, window: AnyWindowHandle, cx: &mut AsyncApp) {
         } => {
             send(moved(position, None, Modifiers::default()), window, cx);
             frame(cx).await;
+            crate::headless::timing("scroll", "-", 0);
             // One precise delta that belongs to no gesture: what a
             // smooth-scrolling mouse sends, and a trackpad mid-swipe.
             send(
@@ -436,12 +437,16 @@ pub fn run(steps: Vec<Step>, window: AnyWindowHandle, quit_after: bool, cx: &mut
             let kind = match &step {
                 Step::Key(k) if k == "up" => "up",
                 Step::Key(k) if k == "down" => "down",
-                Step::Scroll { .. } => "scroll",
                 Step::Type(_) => "type",
                 Step::Resize(..) => "resize",
                 _ => "step",
             };
-            crate::headless::timing(kind, "-", 0);
+            let width = if let Step::Resize(width, _) = &step {
+                *width as usize
+            } else {
+                0
+            };
+            crate::headless::timing(kind, "-", width);
             run_step(step, window, cx).await;
             // It reads it again whenever the window's bounds change. Put
             // the scripted pointer back.

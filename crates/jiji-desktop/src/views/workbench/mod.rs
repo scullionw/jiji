@@ -729,6 +729,7 @@ impl WorkbenchView {
         let selected = self.app.read(cx).ui().selected_node.clone();
         let index = selected.and_then(|id| ids.iter().position(|candidate| *candidate == id));
         let target = to(index, ids.len()).clamp(0, ids.len() as isize - 1) as usize;
+        crate::headless::timing("select", &ids[target], target);
         self.diff
             .navigating(&ids[target], cx.background_executor().now());
         self.apply_selection(ids[target].clone(), cx);

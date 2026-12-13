@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use jiji_core::jj::DiffStat;
-use jiji_core::snapshot::FileDiffContent;
+use jiji_core::snapshot::{FileDiffContent, FileStatus, NewMergeRequest};
+use base64::Engine as _;
 use jiji_core::{JjBackend, RepoBackend};
 use serde_json::json;
 
@@ -40,7 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let root = Path::new(&args[1]);
     let runs: usize = args[3].parse()?;
-    assert!(runs > 0);
+    let fresh = args.get(4).map_or(Ok(1), |s| s.parse::<usize>())?;
+    assert!(runs > 0 && fresh > 0);
     let case = args[2].as_str();
     let (files, lines, edits) = match case {
         "tiny" => (1, 120, 4),
@@ -51,6 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "large" => (1, 40000, 1),
         "rename" => (200, 100, 1),
         "stack" => (1, 120, 1),
+        "media" => (3, 150, 7),
+        "conflict" => (1, 12, 0),
         "clean" => (30000, 2, 0),
         _ => panic!("unknown fixture"),
     };
@@ -65,7 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .success())
     };
     git(&["init", "-q", "-b", "main"]);
-    for i in 0..files {
+    let text_files = if case == "media" { 1 } else { files };
+    for i in 0..text_files {
         edit(root, i, lines, 0, false);
     }
     git(&["add", "-A"]);
@@ -80,7 +85,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ]);
     let setup = JjBackend::default();
     setup.init_colocated(root)?;
-    setup.refresh(root)?;
+    let initial = setup.refresh(root)?;
+    if case == "media" {
+        // Same valid 16 × 16 PNG as the desktop decoder's clear.png.
+        let png = base64::engine::general_purpose::STANDARD.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAALElEQVR42mMQ6en5TwA/BuLjQLwaiPuBuBiIw4HYGojlGUYNGDVg1IDhYgAAstXsELegBFoAAAAASUVORK5CYII="
+        )?;
+        fs::write(root.join("icon.png"), png)?;
+        fs::write(root.join("opaque.bin"), vec![0; 512 * 1024])?;
+    }
+    if case == "conflict" {
+        let base = &initial
+            .nodes
+            .iter()
+            .find(|n| n.id == initial.working_copy)
+            .unwrap()
+            .parents[0];
+        let file = root.join("src/m0000/file_00000.rs");
+        fs::write(&file, "pub const VALUE: u32 = 1;\n")?;
+        let left = setup.refresh(root)?.working_copy;
+        setup.new_change(root, base)?;
+        fs::write(&file, "pub const VALUE: u32 = 2;\n")?;
+        let right = setup.refresh(root)?.working_copy;
+        setup.new_merge_change(
+            root,
+            &NewMergeRequest {
+                parents: &[left, right],
+                description: "Compare conflicting values",
+                move_bookmarks: &[],
+            },
+        )?;
+    }
     if case == "stack" {
         for n in 0..22 {
             fs::write(root.join("history.txt"), format!("version {n}\n"))?;
@@ -92,81 +127,135 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::rename(root.join("src"), root.join("new"))?;
     }
     if edits > 0 {
-        for i in 0..files {
+        for i in 0..text_files {
             edit(root, i, lines, edits, case == "rename");
         }
     }
     let snap = setup.refresh(root)?;
     drop(setup);
-    let backend = JjBackend::default();
+    let mut backend = JjBackend::default();
+    let mut expected = vec![snap.working_copy.clone()];
+    // The stack has a known, linear ancestry. Navigation must actually
+    // land on these revisions, including the last key in each burst.
+    if case == "stack" {
+        for _ in 0..17 {
+            let last = expected.last().unwrap();
+            let node = snap.nodes.iter().find(|node| &node.id == last).unwrap();
+            expected.push(node.parents[0].clone());
+        }
+    }
     let op = &snap.operations[0].id;
     let id = &snap.working_copy;
     let stop = AtomicBool::new(false);
     let mut samples = Vec::new();
-    for _ in 0..=runs {
+    for iteration in 0..runs + fresh {
+        if iteration > 0 && iteration < fresh {
+            backend = JjBackend::default();
+        }
         let start = Instant::now();
         std::hint::black_box(backend.open(root)?);
         let recorded = micros(start);
         let start = Instant::now();
         std::hint::black_box(backend.refresh(root)?);
         let refresh = micros(start);
-        if edits == 0 {
+        if case == "clean" {
             samples.push(json!({"recorded":recorded,"refresh":refresh}));
             continue;
         }
         let start = Instant::now();
         let draft = backend.diff_session(root, op, None, id, false)?.unwrap();
         let provisional = draft.renames_pending();
-        let end = if provisional {
-            0
-        } else if files <= 8 {
-            files
-        } else {
-            1
-        };
+        let end = jiji_core::reader::initial_end(draft.file_count(), provisional);
         let preview = draft.page(0..end, false, &stop)?.unwrap();
         let list = micros(start);
         let reader = draft.resolve_renames()?;
         assert_eq!(reader.file_count(), files);
+        let explicit;
         let first = if provisional || case == "large" {
-            reader.file(0, case == "large")?
+            explicit = reader.file(0, case == "large")?;
+            &explicit
         } else {
-            preview.files.into_iter().next().unwrap()
+            &preview.files[0]
         };
         let first_us = micros(start);
-        assert!(matches!(
-            first.content,
-            FileDiffContent::Text {
-                truncated: false,
-                ..
+        match case {
+            "media" => {
+                assert!(
+                    matches!(&first.content,FileDiffContent::Image {new:Some(image),..} if image.data.is_some())
+                );
+                assert!(matches!(
+                    preview.files[1].content,
+                    FileDiffContent::Binary {
+                        new_size: Some(524288),
+                        ..
+                    }
+                ));
             }
-        ));
+            "conflict" => assert!(
+                matches!(&first.content,FileDiffContent::Conflict {sections,..} if !sections.is_empty())
+            ),
+            _ => assert!(matches!(
+                first.content,
+                FileDiffContent::Text {
+                    truncated: false,
+                    ..
+                }
+            )),
+        }
+        if case == "rename" {
+            for file in reader.detail().files {
+                assert_eq!(file.status, FileStatus::Renamed);
+                assert_eq!(
+                    file.path.replacen("new/", "src/", 1),
+                    file.renamed_from.unwrap()
+                );
+            }
+        }
         let start = Instant::now();
         let last = reader.file(files - 1, case == "large")?;
         let jump = micros(start);
-        assert!(matches!(
-            last.content,
-            FileDiffContent::Text {
-                truncated: false,
-                ..
-            }
-        ));
+        if case == "conflict" {
+            assert_eq!(&last, first);
+        } else {
+            assert!(matches!(
+                last.content,
+                FileDiffContent::Text {
+                    truncated: false,
+                    ..
+                }
+            ));
+        }
         let start = Instant::now();
         let stats = reader.stats(&stop)?.unwrap();
         let counts = micros(start);
-        let expected = DiffStat::Text {
-            added: edits as u32,
-            removed: edits as u32,
-        };
-        assert!(
-            stats.iter().all(|s| *s == expected),
-            "{case} totals mismatch"
-        );
-        samples.push(json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts}));
+        assert_eq!(stats.len(), files);
+        for (i, stat) in stats.into_iter().enumerate() {
+            let want = match case {
+                "media" if i < 2 => DiffStat::Binary,
+                "conflict" => DiffStat::Unavailable,
+                _ => DiffStat::Text {
+                    added: edits as u32,
+                    removed: edits as u32,
+                },
+            };
+            assert_eq!(stat, want, "{case} totals mismatch in file {i}");
+        }
+        let start = Instant::now();
+        reader.index_moves(&preview, &stop)?;
+        let moves = micros(start);
+        assert!(reader.moves().is_some());
+        samples.push(json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts,"moves_after_stats":moves}));
     }
+    let warm = samples.split_off(fresh);
+    let total = if case == "conflict" {
+        None
+    } else {
+        Some(text_files * edits)
+    };
     println!(
         "{}",
-        json!({"files":files,"added":files*edits,"removed":files*edits,"cold":samples.remove(0),"warm":samples})
+        json!({"files":files,"added":total,"removed":total,"targets":expected,
+            "cold":samples[0],"fresh":samples,"warm":warm})
     );
     Ok(())
 }

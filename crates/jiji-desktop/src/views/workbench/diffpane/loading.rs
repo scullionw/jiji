@@ -133,6 +133,9 @@ impl WorkbenchView {
         let Some((key, old)) = self.diff.loaded.clone() else {
             return;
         };
+        if expand {
+            crate::headless::timing("expand", &key.id, index);
+        }
         let request = Cancel::default();
         let stop = request.0.clone();
         let token = stop.clone();

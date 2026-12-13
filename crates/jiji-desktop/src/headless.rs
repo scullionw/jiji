@@ -106,11 +106,17 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
     use gpui::AppContext as _;
     use std::time::Duration;
 
-    /// One display refresh at 60 Hz.
-    const FRAME: Duration = Duration::from_millis(16);
+    // Normal scripted tests use their historical fixed wait. Benchmarks
+    // can also model a periodic display, skipping an overrun's missed ticks.
+    let period = std::env::var("JIJI_FRAME_HZ")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|hz| (24..=240).contains(hz))
+        .map(|hz| Duration::from_nanos(1_000_000_000 / hz as u64));
 
     cx.spawn(async move |cx| {
         while let Some(demand) = cx.update(|cx| FrameDemand::of(window, cx)) {
+            let tick = std::time::Instant::now();
             if demand.callbacks {
                 let ran = cx.update_window(window, |_, window, cx| {
                     window.simulate_next_frame(cx);
@@ -127,6 +133,7 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
                 demand.dirty
             };
             if dirty {
+                timing("draw-start", "-", 0);
                 let time = std::time::Instant::now();
                 let drawn = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
                 timing("draw", "-", time.elapsed().as_micros() as usize);
@@ -134,7 +141,11 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
                     break;
                 }
             }
-            cx.background_executor().timer(FRAME).await;
+            let delay = period.map_or(Duration::from_millis(16), |interval| {
+                let elapsed = tick.elapsed().as_nanos();
+                interval - Duration::from_nanos((elapsed % interval.as_nanos()) as u64)
+            });
+            cx.background_executor().timer(delay).await;
         }
     })
     .detach();

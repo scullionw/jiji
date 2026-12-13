@@ -98,31 +98,49 @@ direction. This was a scoping experiment with a synthetic frame pump.
 
 ## Running the review benchmark
 
-Run `python3 scripts/bench-review.py --runs 32 --output /tmp/jiji-review.json`
-for the backend. On a Mac with an active display session, add `--desktop 8`
-to exercise the actual window in headless mode. Pass case names such as
-`wide beyond stack` for a subset. The script builds the locked release
-binaries, creates disposable repositories and app data, isolates user
-configuration and runs offline. The benchmark example refuses an existing
-destination. Use `--no-build` only when both binaries are current.
+Run `python3 scripts/bench-review.py --fresh 8 --runs 32` for the backend.
+On a Mac with a display session, the following also exercises the window
+and checks the reference machine's latency targets.
 
-Timings are in milliseconds. Cold means the first read by a fresh backend
-on a freshly prepared repository. OS filesystem caches are warm. The
-`list` measurement includes the preview, which can be provisional during
-rename detection. `first` includes pairing and an explicit large preview
-when required. `last` is a direct file lookup on that reader. Counts for
-the whole change are verified on every iteration. `remaining_stats` times
-counting after the first and last reads. Neither read includes GPUI layout.
+```sh
+python3 scripts/test-review-trace.py
+python3 scripts/bench-review.py --fresh 8 --runs 32 --desktop 8 --hz 120 \
+  --first-budget 50 --input-budget 50 --frame-budget 8.3 \
+  --output /tmp/jiji-review.json --traces /tmp/jiji-review-events
+```
 
-The window trace is compiled into headless builds and requires both
-`JIJI_HEADLESS=1` and `JIJI_TIMINGS=1`. A cached draw measures the time
-inside GPUI's draw of the matching comparison. Cached input also includes
-the wait until the synthetic frame pump draws it. `burst_last` measures
-the final selection in a run of 25 ms navigation events. `first_draw`
-starts at process entry. `peak_MiB` is the macOS process high-water mark.
-Scripted timings exclude physical input, composition and scanout.
-CI checks correctness and the ordinary 50 ms warm backend budget. It
-uploads the measurements so frame-time variation can be inspected.
+The trace directory must be new. Pass case names like `wide beyond stack`
+for a subset. The script builds the locked release binaries and runs
+offline on disposable repositories with isolated configuration and
+application data. Use `--no-build` only when both binaries are current.
+
+- **Backend.** Times are in milliseconds. Each `fresh` sample opens a
+  new backend over the same fixture, with warm OS caches. The last
+  backend supplies the repeated warm samples. Each iteration reads
+  recorded state and refreshes the working copy before timing the diff.
+  `list` includes a preview, provisional during deferred rename detection.
+  `first` includes pairing and the explicit large preview when needed.
+  `last` is a direct lookup on the reader. `remaining_stats` counts the
+  rest of the change. Each iteration verifies the total counts.
+- **Desktop.** Each process starts with an empty profile. `first_draw`
+  begins at process entry. Cached returns require a prepared cache hit,
+  installation of the selected revision and a matching GPUI window draw.
+  `cached_draw` times just that draw. `cached_input` includes dispatch,
+  installation and waiting for the synthetic frame pump. Each of the
+  two `burst_last` samples starts at the final arrow of a sequence paced
+  at 25 ms. The explicit large preview has a separate `expand_input`
+  measurement. Its ordinary cached view contains a size warning.
+- **Interactions.** Scrolling must advance the viewport. Resize ends
+  when the diff paints at the requested window width. Typing waits for
+  a draw after searching the loaded text for the entire word `VALUE`.
+  The complete background search can continue. `peak_MiB` is the macOS
+  process high-water mark reported by `time -l`.
+- **Interpretation.** `--hz` paces an offscreen frame pump. The numbers
+  exclude physical input, composition and scanout. The p95 is nearest
+  rank, so it is the slowest sample for groups of fewer than 20. CI
+  checks correctness and the 50 ms warm backend budget, and uploads the
+  traces. The other budgets are opt-in for comparable hardware.
+  Headless timing requires both `JIJI_HEADLESS=1` and `JIJI_TIMINGS=1`.
 
 ### Results after paging, virtual lists and cache limits
 
@@ -159,13 +177,47 @@ budget remains an open target at p95. Cold rename pairing and background
 counting also merit separate attention. Keep the benchmark setup with
 any numbers quoted in public.
 
-## Shipped locally since the baseline
+### After the second profiling pass
+
+At `e2694c25` with the instrumentation above, eight fresh backends, 32
+warm iterations and eight independent window processes per case. The
+same M4 Pro ran at the 120 Hz synthetic setting. All 80 window traces
+passed the content and selection checks. All cached draws came in under
+the 8.3 ms p95 target, but scrolling missed it on two fixtures.
+
+| Case | Fresh first p95 | Warm first p95 | Fresh remaining counts p95 | Cached draw p95 | Cached input p95 | Scroll draw p95 | Peak RSS median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small | 1.32 | 0.02 | <0.01 | 4.49 | 20.38 | — | 124 MiB |
+| 500 × 500 | 1.89 | 0.21 | 28.56 | 5.43 | 18.22 | 9.39 | 187 MiB |
+| 500 × 150 | 1.73 | 0.21 | 24.53 | 5.46 | 17.67 | 7.89 | 169 MiB |
+| 1,200 × 30 | 2.29 | 0.49 | 25.76 | 5.28 | 17.07 | 6.22 | 147 MiB |
+| 6,000 lines | 6.27 | 2.20 | <0.01 | 4.44 | 15.46 | 6.84 | 131 MiB |
+| 1.76 MB | 15.64 | 11.53 | <0.01 | 2.93 | 12.66 | — | 149 MiB |
+| 200 edited renames | 22.32 | 0.28 | 9.37 | 5.73 | 16.35 | 7.59 | 145 MiB |
+| Images | 2.90 | 0.14 | <0.01 | 4.80 | 16.06 | 8.38 | 125 MiB |
+| Conflict | 2.19 | 0.19 | <0.01 | 4.62 | 15.30 | — | 123 MiB |
+
+Times in ms. Each cached p95 covers 48 returns and each scrolling p95
+covers 16 wheel events. The explicit large-file button took 57.15 ms
+p95 through a draw with text. The final arrow in 16 bursts took 22.34 ms
+p95. A clean 30,000-file tree took 1.44 ms p95 for recorded state and
+32.80 ms p95 for refresh over the 32 repeated backend reads.
+
+The improvements have a memory cost. The median high-water mark on
+the sparse 500-file fixture was 21 MiB higher than in the earlier run.
+That run also did less interaction work. The new reader parallelizes
+independent small-file counts, reuses exact summaries and rejects
+impossible rename pairs before matching the remaining candidates.
+It leaves ambiguous or unsupported cases to jj's copy detector.
+
+## Changes on this branch
 
 The session reader pins both trees, defers costly copy matching and
 retains every path. The workbench pages file bodies, renders visible
 tree and jump rows, and counts independently of line and context limits.
 The cache allows 16 prepared views with a 64 MiB estimate, 32 MiB of
-file patches and 8 MiB of copy records. A normal text preview has a
+file patches, 8 MiB of copy records and 8 MiB of line counts and
+move candidates. A normal text preview has a
 1 MiB per-side limit and a 20,000-line window. Explicit read-only
 previews allow up to 16 MiB and 100,000 lines. Search indexes unloaded
 files in the background and reports incomplete previews.
