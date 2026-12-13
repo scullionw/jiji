@@ -155,6 +155,14 @@ impl DiffSession {
             mode,
         });
         if shared.is_some() && !inputs.sources.is_empty() {
+            if let Some(copies) = Self::cached_copies(&inputs) {
+                let entries = Self::index(&inputs, &copies)?;
+                return Ok(Self {
+                    inputs,
+                    entries,
+                    provisional: false,
+                });
+            }
             let entries = Self::index(&inputs, &CopyRecords::default())?;
             let adds = entries
                 .iter()
@@ -172,8 +180,14 @@ impl DiffSession {
         Self::paired(inputs)
     }
 
+    fn cached_copies(inputs: &Inputs) -> Option<Arc<CopyRecords>> {
+        let (root, cache) = inputs.cache.as_ref()?;
+        cache.copies(root, &inputs.sources, inputs.to.id())
+    }
+
     fn paired(inputs: Arc<Inputs>) -> Result<Self, BackendError> {
         let mut copies = CopyRecords::default();
+        let mut bytes = 0;
         for source in &inputs.sources {
             let records = inputs
                 .repo
@@ -181,10 +195,25 @@ impl DiffSession {
                 .get_copy_records(None, source, inputs.to.id())
                 .map_err(snapshot_err)?;
             for record in blocking_iter(records) {
-                copies.add_records([record.map_err(snapshot_err)?]);
+                let record = record.map_err(snapshot_err)?;
+                bytes += 512
+                    + 3 * (record.source.as_internal_file_string().len()
+                        + record.target.as_internal_file_string().len());
+                copies.add_records([record]);
             }
         }
         let entries = Self::index(&inputs, &copies)?;
+        if let Some((root, cache)) = &inputs.cache {
+            if !inputs.sources.is_empty() {
+                cache.save_copies(
+                    root,
+                    &inputs.sources,
+                    inputs.to.id(),
+                    Arc::new(copies),
+                    bytes,
+                );
+            }
+        }
         Ok(Self {
             inputs,
             entries,
@@ -287,6 +316,13 @@ impl DiffSession {
     pub fn resolve_renames(self: &Arc<Self>) -> Result<Arc<Self>, BackendError> {
         if !self.provisional {
             return Ok(self.clone());
+        }
+        if let Some(copies) = Self::cached_copies(&self.inputs) {
+            return Ok(Arc::new(Self {
+                inputs: self.inputs.clone(),
+                entries: Self::index(&self.inputs, &copies)?,
+                provisional: false,
+            }));
         }
         Self::paired(self.inputs.clone()).map(Arc::new)
     }

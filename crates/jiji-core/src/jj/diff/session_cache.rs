@@ -61,14 +61,23 @@ impl WeightScale<Key, Arc<Cached>> for Bytes {
     }
 }
 
-pub(super) struct FileCache(Mutex<CLruCache<Key, Arc<Cached>, RandomState, Bytes>>);
+pub(super) struct FileCache(
+    Mutex<CLruCache<Key, Arc<Cached>, RandomState, Bytes>>,
+    Mutex<Pairs>,
+);
 
 impl Default for FileCache {
     fn default() -> Self {
-        Self(Mutex::new(CLruCache::with_scale(
-            NonZeroUsize::new(CACHE_BYTES).unwrap(),
-            Bytes,
-        )))
+        Self(
+            Mutex::new(CLruCache::with_scale(
+                NonZeroUsize::new(CACHE_BYTES).unwrap(),
+                Bytes,
+            )),
+            Mutex::new(CLruCache::with_scale(
+                NonZeroUsize::new(8 << 20).unwrap(),
+                PairBytes,
+            )),
+        )
     }
 }
 
@@ -119,5 +128,50 @@ impl FileCache {
     pub(in crate::jj) fn size(&self) -> (usize, usize) {
         let cache = self.0.lock().unwrap();
         (cache.len(), cache.weight())
+    }
+}
+
+/// Copy detection depends on the immutable commit pair, not on whitespace
+/// display settings or the operation from which those commits were seen.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Pair(Arc<Path>, Vec<CommitId>, CommitId);
+
+struct PairBytes;
+impl WeightScale<Pair, (usize, Arc<CopyRecords>)> for PairBytes {
+    fn weight(&self, _: &Pair, value: &(usize, Arc<CopyRecords>)) -> usize {
+        value.0
+    }
+}
+type Pairs = CLruCache<Pair, (usize, Arc<CopyRecords>), RandomState, PairBytes>;
+
+impl FileCache {
+    pub(super) fn copies(
+        &self,
+        root: &Arc<Path>,
+        sources: &[CommitId],
+        to: &CommitId,
+    ) -> Option<Arc<CopyRecords>> {
+        let pair = Pair(root.clone(), sources.to_vec(), to.clone());
+        self.1
+            .lock()
+            .unwrap()
+            .get(&pair)
+            .map(|(_, copies)| copies.clone())
+    }
+
+    pub(super) fn save_copies(
+        &self,
+        root: &Arc<Path>,
+        sources: &[CommitId],
+        to: &CommitId,
+        copies: Arc<CopyRecords>,
+        bytes: usize,
+    ) {
+        let pair = Pair(root.clone(), sources.to_vec(), to.clone());
+        let _ = self
+            .1
+            .lock()
+            .unwrap()
+            .put_with_weight(pair, (bytes + 512 + 64 * sources.len(), copies));
     }
 }

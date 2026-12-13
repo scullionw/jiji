@@ -153,6 +153,7 @@ fn deferred_rename_pairing_reuses_the_original_endpoints() {
     for i in 0..110 {
         std::fs::rename(root.join(format!("old-{i}")), root.join(format!("new-{i}"))).unwrap();
     }
+    let pin = backend.refresh(root).unwrap();
     let initial = pinned(&backend, root);
     assert!(initial.renames_pending());
     assert_eq!(initial.file_count(), 220);
@@ -167,6 +168,13 @@ fn deferred_rename_pairing_reuses_the_original_endpoints() {
         .iter()
         .all(|f| f.status == FileStatus::Renamed));
     assert_eq!(paired.commit_id(), initial.commit_id());
+    let again = backend
+        .diff_session(root, &pin.operations[0].id, None, &pin.working_copy, true)
+        .unwrap()
+        .unwrap();
+    assert!(!again.renames_pending());
+    assert_eq!(again.detail(), paired.detail());
+    assert!(pinned(&backend, root).renames_pending());
 }
 
 #[test]
