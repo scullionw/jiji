@@ -765,6 +765,55 @@ fn fileset_aliases_apply_to_tracking_and_revsets() {
 }
 
 #[test]
+fn completed_refs_and_aliases_parse_with_the_repository_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_test_repo(root);
+    let backend = test_backend();
+    let (_, repo) = backend.load_repo_at_head(root).unwrap();
+    let target = repo.view().get_local_bookmark(RefName::new("main")).clone();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut()
+        .set_local_tag_target(RefName::new("v1.0-beta"), target.clone());
+    tx.repo_mut()
+        .set_local_bookmark_target(RefName::new("literal@sign"), target);
+    pollster::block_on(tx.commit("add references")).unwrap();
+    write_repo_config(
+        root,
+        "[revset-aliases]\n'ours()'='mine()'\n'branch(x)'='ancestors(x)'\nhere='@'",
+    );
+    let index = backend.revset_index(root).unwrap();
+    for (prefix, expected) in [
+        ("our", "ours()"),
+        ("he", "heads()"),
+        ("her", "here"),
+        ("def", "default@"),
+        ("feature", "feature-a"),
+        ("lit", r#""literal@sign""#),
+        ("v1", "tags(exact:v1.0-beta)"),
+        ("bran", "branch()"),
+    ] {
+        let choice = index
+            .complete(prefix, prefix.len(), 5)
+            .into_iter()
+            .find(|c| c.text == expected)
+            .unwrap_or_else(|| panic!("missing {expected}"));
+        let mut revset = choice.text;
+        if revset[choice.caret..].starts_with(')') {
+            revset.insert(choice.caret, '@');
+        }
+        backend
+            .open_with(
+                root,
+                &SnapshotView::Custom {
+                    revset: revset.clone(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{revset} - {e}"));
+    }
+}
+
+#[test]
 fn custom_view_answers_revsets_and_refuses_garbage() {
     let dir = tempfile::tempdir().unwrap();
     build_test_repo(dir.path());

@@ -766,6 +766,16 @@ impl RepoBackend for JjBackend {
         self.graph_snapshot(path, Some(view), 0, true)
     }
 
+    fn revset_index(&self, path: &Path) -> Result<crate::completion::RevsetIndex, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        let settings = workspace.settings();
+        Ok(crate::completion::RevsetIndex::new(
+            repo.view(),
+            revset_aliases(settings),
+            settings.get_string("revsets.log").ok(),
+        ))
+    }
+
     fn graph_snapshot(
         &self,
         path: &Path,

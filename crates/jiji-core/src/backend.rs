@@ -178,6 +178,10 @@ pub trait RepoBackend: Send + Sync {
         Ok(snapshot)
     }
 
+    fn revset_index(&self, _path: &Path) -> Result<crate::completion::RevsetIndex, BackendError> {
+        Ok(crate::completion::RevsetIndex::builtins())
+    }
+
     /// Desktop graph window. With no saved lens, prefer a configured
     /// revsets.log. Workflow operations that need the workstream snapshot
     /// continue to use open/refresh. Extra rows are scoped to this view.

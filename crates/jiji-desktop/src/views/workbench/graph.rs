@@ -750,7 +750,7 @@ impl WorkbenchView {
         }
     }
 
-    fn toggle_view_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_view_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view_menu.popover.toggle(window, cx);
         if self.view_menu.popover.is_open() {
             self.view_menu.error = None;
@@ -760,11 +760,75 @@ impl WorkbenchView {
                 SnapshotView::Custom { revset } => revset.clone(),
                 _ => String::new(),
             };
-            self.view_menu
-                .revset
-                .update(cx, |input, cx| input.set_text(revset, cx));
+            self.view_menu.revset.update(cx, |input, cx| {
+                input.set_text(revset, cx);
+                input.focus(window, cx);
+            });
+            self.load_revset_index(cx);
         }
         cx.notify();
+    }
+
+    fn load_revset_index(&mut self, cx: &mut Context<Self>) {
+        self.view_menu.index_request += 1;
+        self.view_menu.suggestion = 0;
+        let request = self.view_menu.index_request;
+        let path = self.snapshot.repo_path.clone();
+        let index = self.app.read(cx).bg(cx, move |host| {
+            host.backend().revset_index(std::path::Path::new(&path))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(index) = index.await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.view_menu.index_request == request {
+                        this.view_menu.completions = index;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn revset_suggestions(&self, cx: &App) -> Vec<jiji_core::completion::Completion> {
+        let field = self.view_menu.revset.read(cx);
+        let Some(caret) = field.completion_caret() else {
+            return vec![];
+        };
+        self.view_menu.completions.complete(field.text(), caret, 5)
+    }
+
+    fn accept_revset_suggestion(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choices = self.revset_suggestions(cx);
+        let Some(choice) = choices.get(index % choices.len().max(1)) else {
+            cx.propagate();
+            return;
+        };
+        self.view_menu.revset.update(cx, |field, cx| {
+            field.complete(choice.replace.clone(), &choice.text, choice.caret, cx);
+            field.focus(window, cx);
+        });
+        self.view_menu.suggestion = 0;
+        cx.notify();
+    }
+
+    fn revset_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers.modified() || !matches!(key.key.as_str(), "up" | "down") {
+            return;
+        }
+        let n = self.revset_suggestions(cx).len();
+        if n > 0 {
+            let step = if key.key == "down" { 1 } else { n - 1 };
+            self.view_menu.suggestion = (self.view_menu.suggestion + step) % n;
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -972,10 +1036,15 @@ impl WorkbenchView {
             };
 
         let mut panel = popover(cx)
-            .w(px(320.))
+            .w(px(352.))
+            .max_h((window.viewport_size().height - px(110.)).max(px(190.)))
             .p(px(4.))
             .flex()
-            .flex_col()
+            .flex_col();
+        let mut choices = v_flex()
+            .id("graph-lenses")
+            .min_h_0()
+            .scroll_y()
             .child(menu_label("Show", cx));
         let mut lenses = v_flex()
             .id("lenses")
@@ -987,7 +1056,15 @@ impl WorkbenchView {
                 preset_row(
                     ("lens", ix).into(),
                     (*label).to_owned(),
-                    (*desc).to_owned(),
+                    if *view == SnapshotView::Configured {
+                        self.view_menu
+                            .completions
+                            .configured
+                            .clone()
+                            .unwrap_or_else(|| (*desc).to_owned())
+                    } else {
+                        (*desc).to_owned()
+                    },
                     false,
                     *view == current,
                 )
@@ -996,15 +1073,15 @@ impl WorkbenchView {
                 })),
             );
         }
-        panel = panel.child(lenses);
+        choices = choices.child(lenses);
 
         let saved = self.view_menu.saved.clone();
         if !saved.is_empty() {
-            panel = panel.child(menu_label("Saved", cx));
+            choices = choices.child(menu_label("Saved", cx));
             for (ix, view) in saved.iter().enumerate() {
                 if self.view_menu.renaming.as_deref() == Some(view.name.as_str()) {
                     let empty = self.view_menu.rename.read(cx).text().trim().is_empty();
-                    panel = panel.child(
+                    choices = choices.child(
                         h_flex()
                             .gap(px(6.))
                             .px(px(8.))
@@ -1022,7 +1099,7 @@ impl WorkbenchView {
                 let target = as_view.clone();
                 let rename_name = view.name.clone();
                 let delete_name = view.name.clone();
-                panel = panel.child(
+                choices = choices.child(
                     h_flex()
                         .gap(px(2.))
                         .child(
@@ -1081,6 +1158,16 @@ impl WorkbenchView {
                 .pb(px(6.))
                 .child(
                     field(&self.view_menu.revset, window, cx)
+                        .on_action(cx.listener(
+                            |this, _: &crate::ui::focus::FocusNext, window, cx| {
+                                this.accept_revset_suggestion(
+                                    this.view_menu.suggestion,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ))
+                        .on_key_down(cx.listener(Self::revset_key))
                         .flex_1()
                         .font_family(t.mono.clone()),
                 )
@@ -1090,6 +1177,65 @@ impl WorkbenchView {
                         .on_click(cx.listener(|this, _, window, cx| this.apply_revset(window, cx))),
                 ),
         );
+        if self.view_menu.revset.read(cx).is_focused(window) && !self.view_menu.saving {
+            let suggestions = self.revset_suggestions(cx);
+            if !suggestions.is_empty() {
+                let mut rows = v_flex()
+                    .id("revset-completions")
+                    .role(Role::ListBox)
+                    .aria_label("Revset completions")
+                    .px(px(6.))
+                    .pb(px(6.))
+                    .flex_shrink_0();
+                let current = self.view_menu.suggestion % suggestions.len();
+                for (index, item) in suggestions.into_iter().enumerate() {
+                    rows = rows.child(
+                        h_flex()
+                            .id(("revset-choice", index))
+                            .role(Role::ListBoxOption)
+                            .aria_label(format!("{} · {}", item.label, item.detail))
+                            .aria_selected(index == current)
+                            .h(px(25.))
+                            .px(px(6.))
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .when(index == current, |e| e.bg(t.selected))
+                            .when(index != current, |e| e.hover(|s| s.bg(t.bg_hover)))
+                            .text_size(px(TEXT_S))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .font_family(t.mono.clone())
+                                    .child(truncated(item.label)),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(120.))
+                                    .text_color(t.text2)
+                                    .text_size(px(TEXT_XS))
+                                    .child(truncated(item.detail)),
+                            )
+                            .when(index == current, |e| {
+                                e.child(
+                                    div()
+                                        .text_size(px(TEXT_XS))
+                                        .text_color(t.accent_strong)
+                                        .child("Tab"),
+                                )
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    window.prevent_default();
+                                    this.accept_revset_suggestion(index, window, cx);
+                                }),
+                            ),
+                    );
+                }
+                panel = panel.child(rows);
+            }
+        }
         if self.view_menu.saving {
             let nameless = self.view_menu.name.read(cx).text().trim().is_empty();
             panel = panel.child(
@@ -1140,6 +1286,7 @@ impl WorkbenchView {
                     .child(error.clone()),
             );
         }
+        panel = panel.child(choices);
         anchor.child(popover_layer(
             Anchor::TopLeft,
             28.,

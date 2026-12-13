@@ -355,6 +355,31 @@ impl TextInput {
         self.focus.is_focused(window)
     }
 
+    /// The caret for a completion. Leave selections and active IME
+    /// composition alone.
+    pub fn completion_caret(&self) -> Option<usize> {
+        (self.selection.is_empty() && self.marked.is_none() && !self.disabled)
+            .then(|| self.cursor())
+    }
+
+    pub fn complete(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.completion_caret().is_none() || self.text.get(range.clone()).is_none() {
+            return;
+        }
+        self.last_edit = None;
+        self.edit(range, replacement, cx);
+        self.last_edit = None;
+        if self.text.is_char_boundary(caret) {
+            self.move_to(caret, cx);
+        }
+    }
+
     fn cursor(&self) -> usize {
         if self.reversed {
             self.selection.start

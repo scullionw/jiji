@@ -128,6 +128,9 @@ const DIFF_MIN: f32 = 320.;
 
 /// The lens picker's panel state.
 struct ViewMenu {
+    completions: jiji_core::completion::RevsetIndex,
+    index_request: u64,
+    suggestion: usize,
     expanding: bool,
     popover: PopoverState,
     busy: bool,
@@ -228,8 +231,11 @@ impl WorkbenchView {
             Some("split") => crate::app::DiffLayout::Split,
             _ => crate::app::DiffLayout::Unified,
         };
-        let revset = cx
-            .new(|cx| TextInput::new(window, cx).placeholder("e.g. mine() & description(\"wip\")"));
+        let revset = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("Revset")
+                .placeholder("e.g. mine() & description(\"wip\")")
+        });
         let name = cx.new(|cx| TextInput::new(window, cx).placeholder("Name this view"));
         let rename = cx.new(|cx| TextInput::new(window, cx).placeholder("View name"));
 
@@ -257,8 +263,14 @@ impl WorkbenchView {
                 }
             }),
             cx.subscribe_in(&revset, window, |this, _, event, window, cx| {
-                if *event == crate::ui::InputEvent::Submit {
-                    this.apply_revset(window, cx);
+                match event {
+                    crate::ui::InputEvent::Submit => this.apply_revset(window, cx),
+                    crate::ui::InputEvent::Change => {
+                        this.view_menu.suggestion = 0;
+                        this.view_menu.error = None;
+                    }
+                    crate::ui::InputEvent::Cancel => this.view_menu.popover.close(window, cx),
+                    _ => {}
                 }
                 cx.notify();
             }),
@@ -341,6 +353,9 @@ impl WorkbenchView {
             revealed: None,
             motion: None,
             view_menu: ViewMenu {
+                completions: jiji_core::completion::RevsetIndex::builtins(),
+                index_request: 0,
+                suggestion: 0,
                 expanding: false,
                 popover: PopoverState::new(cx),
                 busy: false,
@@ -1130,6 +1145,36 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn revset_completion_keeps_the_caret_and_undo_history(cx: &mut TestAppContext) {
+        let (_dir, _, window) = mock_workbench("revset-completion", cx);
+        let view = workbench(window, cx);
+        let keys = window.into();
+        window
+            .update(cx, |_, w, cx| {
+                view.update(cx, |v, cx| v.toggle_view_menu(w, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let field = view.read_with(cx, |v, _| v.view_menu.revset.clone());
+        let read = |cx: &mut TestAppContext| field.read_with(cx, |f, _| f.text().to_owned());
+        cx.simulate_input(keys, "@ | anc");
+        crate::testing::press(keys, "tab", cx);
+        assert_eq!(read(cx), "@ | ancestors()");
+        crate::testing::press(keys, "cmd-z", cx);
+        assert_eq!(read(cx), "@ | anc");
+        crate::testing::press(keys, "tab", cx);
+        cx.simulate_input(keys, "mi");
+        crate::testing::press(keys, "tab", cx);
+        assert_eq!(read(cx), "@ | ancestors(mine())");
+        crate::testing::press(keys, "cmd-a", cx);
+        cx.simulate_input(keys, "co");
+        crate::testing::press(keys, "down tab", cx);
+        assert_eq!(read(cx), "commit_id()");
+        crate::testing::press(keys, "escape", cx);
+        assert!(!view.read_with(cx, |v, _| v.view_menu.popover.is_open()));
     }
 
     #[gpui::test]
