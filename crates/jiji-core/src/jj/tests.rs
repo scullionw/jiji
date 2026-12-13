@@ -18,6 +18,8 @@ mod convergence;
 mod diff_session;
 mod inspection;
 mod siblings;
+#[cfg(unix)]
+mod formatting;
 mod tags;
 mod review;
 

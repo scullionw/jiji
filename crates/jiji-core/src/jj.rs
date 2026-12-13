@@ -87,6 +87,7 @@ mod inspect;
 pub use diff::compare_files;
 mod hunks;
 mod operations;
+mod fix;
 mod parallel;
 mod rebase;
 mod taken;
@@ -2095,6 +2096,24 @@ impl RepoBackend for JjBackend {
             summary,
             target_change: Some(target_change),
         })
+    }
+
+    fn preview_formatters(
+        &self,
+        path: &Path,
+        changes: &[String],
+    ) -> Result<crate::formatting::Plan, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(path)?;
+        fix::preview(&workspace, &repo, changes)
+    }
+
+    fn run_formatters(
+        &self,
+        path: &Path,
+        plan: &crate::formatting::Plan,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::formatting::Report, BackendError> {
+        fix::apply(self, path, plan, cancel)
     }
 
     fn tags(&self, path: &Path) -> Result<crate::tags::Index, BackendError> {

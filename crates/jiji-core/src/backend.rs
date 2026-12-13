@@ -660,6 +660,28 @@ pub trait RepoBackend: Send + Sync {
         operation_id: Option<&str>,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Preview executable commands and their scope. Does not run any tools.
+    fn preview_formatters(
+        &self,
+        _path: &Path,
+        _changes: &[String],
+    ) -> Result<crate::formatting::Plan, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Formatting requires a jj repository.".into(),
+        ))
+    }
+
+    fn run_formatters(
+        &self,
+        _path: &Path,
+        _plan: &crate::formatting::Plan,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::formatting::Report, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Formatting requires a jj repository.".into(),
+        ))
+    }
+
     /// All tags, including those on revisions hidden by the current view.
     fn tags(&self, _path: &Path) -> Result<crate::tags::Index, BackendError> {
         Err(BackendError::MutationFailed(

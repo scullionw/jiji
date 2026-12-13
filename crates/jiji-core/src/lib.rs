@@ -12,6 +12,7 @@ pub mod backend;
 pub mod checkout;
 pub mod completion;
 pub mod convergence;
+pub mod formatting;
 pub mod funcname;
 pub mod inspect;
 pub mod intraline;
