@@ -15,6 +15,7 @@ pub mod publish;
 pub mod request;
 pub mod search;
 pub mod shortcuts;
+pub mod tags;
 mod welcome;
 pub mod workbench;
 mod workspaces;

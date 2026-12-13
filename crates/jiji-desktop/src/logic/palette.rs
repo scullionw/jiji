@@ -26,6 +26,7 @@ pub enum PaletteAction {
     Shortcuts,
     ChooseRepo,
     Overview,
+    Tags,
     TryDemo,
     Clone,
     Request,
@@ -987,6 +988,18 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     .secondary(true),
                 );
             }
+        }
+        if snapshot.backend == "jj-lib" {
+            items.push(
+                item(
+                    "repo.tags",
+                    "Repository",
+                    "Manage tags…",
+                    IconName::Tag,
+                    PaletteAction::Tags,
+                )
+                .keywords("create release move delete push publish Git tag"),
+            );
         }
         items.push(
             item(

@@ -351,6 +351,7 @@ impl AppModel {
         match action {
             MenuAction::Clipboard(_) | MenuAction::Spell(_) => {}
             MenuAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            MenuAction::ManageTags(id) => self.show_tags(Some(id), String::new(), cx),
             MenuAction::NewChild(id) => {
                 self.mutate_quiet(cx, move |backend, path| backend.new_change(path, &id))
             }

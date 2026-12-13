@@ -91,3 +91,20 @@ summaries with optional `offset` and `limit`.
 
 A refresh during a drag invalidates the drop if the repository operation
 has changed. Undo is available from the bottom bar or with `⌘Z`.
+
+## Tags
+
+Choose **Manage tags** in the palette, use a change’s context menu,
+click a tag on the graph, or open Tags from Bookmarks. The search box
+includes tags outside the current graph. Enter a new name to create a
+lightweight tag or choose Manage to act on an existing one. Check the
+selected commit, then confirm. A tag can make that commit and its ancestors
+immutable under jj’s default rules.
+
+Remote targets reflect the last sync. Fetch first if in doubt. Publishing
+creates a missing tag and refuses to overwrite an existing release. Deleting
+locally leaves published copies in place. **Delete everywhere** names each
+tracked destination and checks its expected commit. Untracked copies stay
+in place. If only some remotes succeed the local tag stays and the dialog
+reloads. Check each remote before retrying. Undo cannot reverse a push or
+guarantee recovery of a Git signature or annotation.

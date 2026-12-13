@@ -1722,12 +1722,39 @@ impl WorkbenchView {
         if node.has_conflict && labels.fits(54.) {
             labels.add(tag("conflict", t.danger));
         }
-        // Colocated git tags, read-only: markers only, no tag management.
-        for name in &node.tags {
+        // Tags on this commit also open the manager with the name filled.
+        for (index, name) in node.tags.iter().enumerate() {
             let fixed = LABEL_PAD + 13.;
             let natural = mono_width(name).min(REF_MAX) + fixed;
             if let Some(granted) = labels.grant(natural, REF_MIN + fixed, name) {
-                labels.add(ref_label(Some(IconName::Tag), name.clone(), cx).max_w(px(granted)));
+                let id = node.id.clone();
+                let seed = name.clone();
+                let other = (id.clone(), seed.clone());
+                labels.add(
+                    ref_label(Some(IconName::Tag), name.clone(), cx)
+                        .max_w(px(granted))
+                        .id(("tag", key * 64 + index))
+                        .role(Role::Button)
+                        .aria_label(format!("Manage tag {name}"))
+                        .cursor_pointer()
+                        .tooltip(tooltip(format!("Manage tag {name}")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.app.update(cx, |m, cx| {
+                                    m.show_tags(Some(other.0.clone()), other.1.clone(), cx)
+                                });
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.app.update(cx, |m, cx| {
+                                m.show_tags(Some(id.clone()), seed.clone(), cx)
+                            });
+                        })),
+                );
             }
         }
         if row.is_stack_head && row.behind_trunk > 0 {

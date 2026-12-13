@@ -30,6 +30,21 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn show_tags(&mut self, id: Option<String>, name: String, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let target = id
+            .or_else(|| self.ui().selected_node.clone())
+            .unwrap_or_else(|| snapshot.working_copy.clone());
+        let Some(node) = find_node(snapshot, &target) else {
+            return;
+        };
+        self.tag_seed = (node.commit_id.clone(), name);
+        self.overlay = Some(Overlay::Tags);
+        cx.notify();
+    }
+
     pub fn show_overview(&mut self, cx: &mut Context<Self>) {
         self.overlay = Some(Overlay::Overview);
         cx.notify();

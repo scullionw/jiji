@@ -282,6 +282,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Tags,
     Overview,
     Request,
     Clone,
@@ -313,6 +314,7 @@ pub struct AppModel {
     /// History search query to start with.
     pub search_seed: String,
     pub command_seed: String,
+    pub tag_seed: (String, String),
     pub request_seed: String,
     /// The last query typed there, for the next open.
     pub search_last: String,
@@ -411,6 +413,7 @@ impl AppModel {
                 preparing_demo: false,
                 overlay: None,
                 search_seed: String::new(),
+                tag_seed: Default::default(),
                 request_seed: String::new(),
                 command_seed: String::new(),
                 search_last: String::new(),

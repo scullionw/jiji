@@ -207,6 +207,14 @@ impl BookmarksView {
         .child(div().w(px(4.)))
         .child(page_filter(&self.filter, window, cx))
         .child(div().flex_1());
+        if snapshot.backend == "jj-lib" {
+            bar = bar.child(btn("manage-tags", "Tags…").small().on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.app
+                        .update(cx, |m, cx| m.show_tags(None, String::new(), cx));
+                },
+            )));
+        }
         if !snapshot.git_remotes.is_empty() {
             let (checking, last, now) = {
                 let upstream = &self.app.read(cx).upstream;

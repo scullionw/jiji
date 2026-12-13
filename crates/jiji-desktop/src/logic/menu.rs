@@ -40,6 +40,7 @@ pub enum MenuAction {
     Clipboard(ClipboardOp),
     Spell(SpellChoice),
     CopyText(String),
+    ManageTags(String),
     NewChild(String),
     Edit(String),
     Duplicate(String),
@@ -549,6 +550,14 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
         IconName::Bookmark,
         intent(UiIntent::Bookmark),
     ));
+    if snapshot.backend == "jj-lib" {
+        change.push(MenuItem::new(
+            "change.tags",
+            "Manage Tags…",
+            IconName::Tag,
+            MenuAction::ManageTags(id()),
+        ));
+    }
     if avail.rebase {
         change.push(MenuItem::new(
             "change.rebase",

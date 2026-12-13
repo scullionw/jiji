@@ -450,6 +450,7 @@ impl Shell {
                     self.overlay_back.take(window, cx);
                 }
                 let view = match kind {
+                    Overlay::Tags => crate::views::tags::build(window, cx),
                     Overlay::Request => crate::views::request::build(window, cx),
                     Overlay::Overview => crate::views::overview::build(window, cx),
                     Overlay::Clone => crate::views::checkout::build(window, cx),
