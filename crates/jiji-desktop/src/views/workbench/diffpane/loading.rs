@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use jiji_core::snapshot::FileDiffContent;
 
 use super::*;
-use crate::diff::page::Page;
+use crate::diff::{model::Expansion, page::Page};
 use crate::logic::split::SplitPick;
 
 #[derive(Default)]
@@ -18,8 +18,27 @@ impl Drop for Cancel {
     }
 }
 
+type PageResult = Result<Option<(Prepared, Expansion)>, jiji_core::BackendError>;
+type PageRead = gpui::Task<PageResult>;
+
+fn read_page(
+    page: &Page,
+    old: &ChangeDiff,
+    index: usize,
+    expand: bool,
+    keep: &[usize],
+    expansion: Expansion,
+    stop: &AtomicBool,
+) -> PageResult {
+    crate::headless::timing("page-start", &old.id, index);
+    let result = page.around(index, expand, keep, old, &expansion, stop);
+    crate::headless::timing("page-ready", &old.id, index);
+    result.map(|result| result.map(|doc| (doc, expansion)))
+}
+
 #[derive(Default)]
 pub(super) struct Loading {
+    early: Option<(Cancel, PageRead)>,
     page: Option<Page>,
     request: Option<(usize, Cancel)>,
     counting: Option<Cancel>,
@@ -27,10 +46,39 @@ pub(super) struct Loading {
 }
 
 impl Loading {
-    pub(super) fn new(page: Option<Page>) -> Self {
-        Self {
-            page,
-            ..Self::default()
+    /// A click on an uncached revision already has a background read.
+    /// Chain rename matching to it so a frame drawing the draft or the
+    /// previous selection cannot delay the first paired hunk. The work
+    /// belongs to this selection, never to its neighbor or the shared LRU.
+    pub(super) fn begin_pairing(&mut self, pending: crate::app::PendingDiff, cx: &gpui::App) {
+        let cancel = Cancel::default();
+        let stop = cancel.0.clone();
+        let work = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::High, async move {
+                let Ok(prepared) = pending.await else {
+                    return Ok(None);
+                };
+                let Some(page) = prepared.page().filter(|p| p.reader.renames_pending()) else {
+                    return Ok(None);
+                };
+                read_page(
+                    page,
+                    prepared.diff(),
+                    0,
+                    false,
+                    &[],
+                    Expansion::new(),
+                    &stop,
+                )
+            });
+        self.early = Some((cancel, work));
+    }
+
+    pub(super) fn install(&mut self, page: Option<Page>) {
+        self.page = page;
+        if !self.pairing() {
+            self.early = None;
         }
     }
 
@@ -136,31 +184,37 @@ impl WorkbenchView {
         if expand {
             crate::headless::timing("expand", &key.id, index);
         }
-        let request = Cancel::default();
-        let stop = request.0.clone();
-        let token = stop.clone();
-        self.diff.loading.request = Some((index, request));
         let keep = self.keep_picked_files(&old);
         let expansion = self.surface.read(cx).expansion().clone();
-        let priority = if expand
-            || page.reader.renames_pending()
-            || old
-                .files
-                .get(index)
-                .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
-        {
-            gpui::Priority::High
-        } else {
-            gpui::Priority::Medium
-        };
-        let work = cx
-            .background_executor()
-            .spawn_with_priority(priority, async move {
-                crate::headless::timing("page-start", &old.id, index);
-                let result = page.around(index, expand, &keep, &old, &expansion, &stop);
-                crate::headless::timing("page-ready", &old.id, index);
-                result.map(|result| result.map(|doc| (doc, expansion)))
+        let (request, work) = self
+            .diff
+            .loading
+            .early
+            .take()
+            .filter(|_| index == 0 && !expand && keep.is_empty() && expansion.is_empty())
+            .unwrap_or_else(|| {
+                let request = Cancel::default();
+                let stop = request.0.clone();
+                let priority = if expand
+                    || page.reader.renames_pending()
+                    || old
+                        .files
+                        .get(index)
+                        .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
+                {
+                    gpui::Priority::High
+                } else {
+                    gpui::Priority::Medium
+                };
+                let work = cx
+                    .background_executor()
+                    .spawn_with_priority(priority, async move {
+                        read_page(&page, &old, index, expand, &keep, expansion, &stop)
+                    });
+                (request, work)
             });
+        let token = request.0.clone();
+        self.diff.loading.request = Some((index, request));
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -361,5 +415,43 @@ impl WorkbenchView {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt as _;
+    use super::*;
+
+    #[gpui::test]
+    fn a_selection_can_stop_early_pairing_without_cancelling_the_shared_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_temp, draft) = crate::diff::page::tests::rename_preview();
+        let pending = cx.executor().spawn(async move { Ok(draft) }).shared();
+        let mut loading = Loading::default();
+        cx.update(|cx| loading.begin_pairing(pending.clone(), cx));
+        let cancelled = loading.early.as_ref().unwrap().0 .0.clone();
+        assert!(!cancelled.load(Ordering::Relaxed));
+        // Leave while both the draft and its continuation are queued.
+        drop(loading);
+        assert!(cancelled.load(Ordering::Relaxed));
+
+        // Return to the same selection. The worker can finish before
+        // the UI installs its draft, even after dropping the first job.
+        let mut loading = Loading::default();
+        cx.update(|cx| loading.begin_pairing(pending.clone(), cx));
+        cx.run_until_parked();
+        let draft = pending.peek().unwrap().as_ref().unwrap();
+        loading.install(draft.page().cloned());
+        assert!(loading.pairing());
+        let (_cancel, task) = loading.early.take().unwrap();
+        let (paired, _) = task.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(paired.diff().files.len(), 110);
+        assert_eq!(
+            paired.diff().files[0].renamed_from.as_deref(),
+            Some("a/000")
+        );
+        assert_eq!(draft.diff().files.len(), 220);
     }
 }

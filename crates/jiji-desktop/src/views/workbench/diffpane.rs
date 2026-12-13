@@ -224,6 +224,18 @@ impl DiffState {
         self.travel = Some((now, id.to_owned(), rapid));
     }
 
+    fn rapid(&self, cx: &gpui::App) -> bool {
+        self.travel.as_ref().is_some_and(|(last, id, rapid)| {
+            *rapid
+                && Some(id) == self.want.as_ref().map(|k| &k.id)
+                && cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(*last)
+                    < Duration::from_millis(75)
+        })
+    }
+
     pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<dyn jiji_core::reader::Reader>)> {
         let (key, diff) = self.loaded.as_ref()?;
         if !self.fresh() || !key.editable() || diff.files.is_empty() {
@@ -470,6 +482,9 @@ impl WorkbenchView {
             }
             DiffRead::Pending(pending) => pending,
         };
+        if !self.diff.rapid(cx) {
+            self.diff.loading.begin_pairing(pending.clone(), cx);
+        }
         let stale = self
             .diff
             .loaded
@@ -538,7 +553,7 @@ impl WorkbenchView {
             from: diff.from.clone(),
         });
         self.diff.loaded = Some((key, diff));
-        self.diff.loading = loading::Loading::new(prepared.page().cloned());
+        self.diff.loading.install(prepared.page().cloned());
         self.sync_review(cx);
         self.select_dropped_files();
         self.rebuild_tree(cx);
@@ -548,15 +563,7 @@ impl WorkbenchView {
         self.sync_resolve_offer(cx);
         // Keep cache hits and the first hunk immediate. During a held
         // arrow key, coalesce the remaining page, stats and neighbor reads.
-        if self.diff.travel.as_ref().is_some_and(|(last, id, rapid)| {
-            *rapid
-                && Some(id) == self.diff.want.as_ref().map(|k| &k.id)
-                && cx
-                    .background_executor()
-                    .now()
-                    .saturating_duration_since(*last)
-                    < Duration::from_millis(75)
-        }) {
+        if self.diff.rapid(cx) {
             let seq = self.diff.seq;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()

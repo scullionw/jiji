@@ -141,13 +141,12 @@ impl Page {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use jiji_core::{JjBackend, RepoBackend as _};
     use std::{fs, path::Path};
 
-    #[test]
-    fn a_click_on_a_provisional_deletion_opens_its_renamed_hunk_first() {
+    pub(crate) fn rename_preview() -> (crate::testing::Scratch, Prepared) {
         let temp = crate::testing::scratch("rename-pages");
         let root = crate::testing::jj_repo(&temp, "repo");
         let root = Path::new(&root);
@@ -178,7 +177,12 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        let draft = Page::first(session).unwrap();
+        (temp, Page::first(session).unwrap())
+    }
+
+    #[test]
+    fn a_click_on_a_provisional_deletion_opens_its_renamed_hunk_first() {
+        let (_temp, draft) = rename_preview();
         assert!(draft.page().unwrap().reader.renames_pending());
         assert_eq!(draft.diff().files[93].path, "a/093");
         let read = |prepared: &Prepared, cancelled: bool| {

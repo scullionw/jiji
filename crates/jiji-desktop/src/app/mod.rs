@@ -27,7 +27,7 @@ use futures::StreamExt as _;
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use jiji_core::snapshot::{MutationOutcome, RepoSnapshot, SnapshotView};
 
-pub use self::diffs::{DiffCache, DiffKey, DiffRead};
+pub use self::diffs::{DiffCache, DiffKey, DiffRead, PendingDiff};
 pub use self::forge::{AutoLandUi, ForgePhase, ForgeUi, UpstreamUi, UPSTREAM_INTERVALS};
 pub use self::menu::OpenMenu;
 pub use self::prefs::{CliUi, LicenseUi, ThemeMode, UpdateUi};
