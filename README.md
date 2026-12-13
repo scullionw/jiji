@@ -81,8 +81,9 @@ Open a plain Git repository and Jiji offers to set jj up in it, the way
 Download the DMG above. Jiji updates itself: a new version downloads in the
 background and waits for you to click "Restart to update".
 
-- macOS on Apple Silicon only for now. Linux and Windows builds aren't
-  available yet.
+- The signed stable download is for macOS on Apple Silicon.
+  [Linux and Windows beta builds](docs/platforms.md) include both the
+  desktop and the CLI.
 - Intel Macs can run [0.5.0](https://github.com/scullionw/jiji/releases/tag/app-v0.5.0),
   the last build made for them.
 - Supported on the current macOS release and the one before it. Older
@@ -93,10 +94,10 @@ background and waits for you to click "Restart to update".
 
 ### Homebrew on Apple Silicon
 
-Once this branch is on the default branch, this repository doubles as a
-[Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
-It installs the signed stable DMG. Features under Unreleased require a
-development build.
+The repository doubles as a
+[Homebrew tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap)
+when `Casks/jiji.rb` is on the default branch. The cask installs the
+signed stable DMG. Features under Unreleased require a development build.
 
 ```bash
 brew tap scullionw/jiji https://github.com/scullionw/jiji
