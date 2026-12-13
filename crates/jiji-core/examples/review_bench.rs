@@ -47,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fresh = args.get(4).map_or(Ok(1), |s| s.parse::<usize>())?;
     assert!(runs > 0 && fresh > 0);
     let case = args[2].as_str();
-    let jump = args.get(5).is_some_and(|s| s == "--jump");
+    let jump = args.iter().skip(5).any(|s| s == "--jump");
+    let packed = args.iter().skip(5).any(|s| s == "--packed");
     let (files, lines, edits) = match case {
         "tiny" | "history" => (1, 120, 4),
         "real" => (37, 0, 0),
@@ -153,6 +154,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let snap = setup.refresh(root)?;
     drop(setup);
+    if packed {
+        // Remove redundant loose copies only in the disposable fixture
+        // we just created. Verify the packed case can't read a loose blob.
+        git(&["repack", "-a", "-d", "-q"]);
+        let count = Command::new("git")
+            .args(["count-objects", "-v"])
+            .current_dir(root)
+            .output()?;
+        assert!(count.status.success());
+        let storage = String::from_utf8(count.stdout)?;
+        assert!(storage.lines().any(|line| line == "count: 0"), "{storage}");
+        assert!(storage
+            .lines()
+            .any(|line| line.starts_with("packs: ") && line != "packs: 0"));
+    }
     let mut backend = JjBackend::default();
     let mut expected = vec![snap.working_copy.clone()];
     // The stack has a known, linear ancestry. Navigation must actually

@@ -233,6 +233,7 @@ def main():
     parser.add_argument("--hz", type=int, choices=(60, 120), help="pace the headless frame pump")
     parser.add_argument("--frame-budget", type=float, help="maximum cached draw and scroll p95 in ms")
     parser.add_argument("--input-budget", type=float, help="maximum cached input, jump and burst p95 in ms")
+    parser.add_argument("--packed", action="store_true", help="pack the fixture objects before measurement")
     parser.add_argument("--jump", action="store_true", help="click an uncached change instead of testing returns")
     parser.add_argument("--desktop", type=int, default=0, help="headless processes per case")
     parser.add_argument("--no-build", action="store_true")
@@ -283,6 +284,8 @@ def main():
                        case, str(args.runs), str(args.fresh)]
             if args.jump:
                 command.append("--jump")
+            if args.packed:
+                command.append("--packed")
             out = subprocess.check_output(command, env=case_env, timeout=300)
             measurements = json.loads(out)
             timings = {}
@@ -313,7 +316,8 @@ def main():
                 if len(timings.get(expected, [])) != args.desktop * samples:
                     failures.append(f"{case} did not produce {expected} samples")
             summary = {stage: summarize(samples) for stage, samples in timings.items()}
-            report[case] = {"frame_hz": args.hz, "jump": args.jump, "summary_ms": summary, "samples_us": measurements, "raw": timings}
+            report[case] = {"frame_hz": args.hz, "jump": args.jump, "packed": args.packed,
+                            "summary_ms": summary, "samples_us": measurements, "raw": timings}
             for stage, row in summary.items():
                 print(f"{case:8} {stage:21} {row['n']:6d}  {row['median']:11.3f}  {row['p95']:9.3f}", flush=True)
             for limit, stages in [(args.frame_budget, ("cached_draw", "scroll_draw")),

@@ -115,6 +115,10 @@ The trace directory must be new. Pass case names like `wide beyond stack`
 for a subset. The script builds the locked release binaries and runs
 offline on disposable repositories with isolated configuration and
 application data. Use `--no-build` only when both binaries are current.
+Add `--packed` for a second run with packed Git objects. It repacks
+the temporary repository and checks that no loose objects remain before
+starting the measurements. Pass `--jump` to measure a first visit. Its
+two small descendant changes are added after the repack.
 
 - **Backend.** Times are in milliseconds. Each `fresh` sample opens a
   new backend over the same fixture, with warm OS caches. The last
