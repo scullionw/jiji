@@ -109,14 +109,7 @@ pub(super) fn serve(
     Ok(())
 }
 
-pub(super) fn ssh(host: &str, script: &str) -> Result<Command> {
-    super::validate_host(host)?;
-    let mut cmd = Command::new(process::executable("ssh").map_err(failed)?);
-    process::isolate(&mut cmd);
-    cmd.env("SSH_ASKPASS_REQUIRE", "never").args([
-        "-T",
-        "-x",
-        "-a",
+pub(super) const OPTIONS: &[&str] = &[
         "-oBatchMode=yes",
         "-oStrictHostKeyChecking=yes",
         "-oClearAllForwardings=yes",
@@ -131,10 +124,16 @@ pub(super) fn ssh(host: &str, script: &str) -> Result<Command> {
         "-oServerAliveCountMax=2",
         "-oUpdateHostKeys=no",
         "-oCompression=yes",
-        "--",
-        host,
-        script,
-    ]);
+];
+
+pub(super) fn ssh(host: &str, script: &str) -> Result<Command> {
+    super::validate_host(host)?;
+    let mut cmd = Command::new(process::executable("ssh").map_err(failed)?);
+    process::isolate(&mut cmd);
+    cmd.env("SSH_ASKPASS_REQUIRE", "never")
+        .args(["-T", "-x", "-a"])
+        .args(OPTIONS)
+        .args(["--", host, script]);
     Ok(cmd)
 }
 
@@ -152,8 +151,8 @@ pub(super) struct Wire {
 }
 
 impl Wire {
-    pub fn connect(host: &str) -> Result<Self> {
-        Self::spawn(&mut ssh(host, "jiji remote serve")?)
+    pub fn connect(host: &str, script: &str) -> Result<Self> {
+        Self::spawn(&mut ssh(host, script)?)
     }
 
     pub(super) fn spawn(cmd: &mut Command) -> Result<Self> {

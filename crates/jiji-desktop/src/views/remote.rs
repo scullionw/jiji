@@ -138,7 +138,7 @@ impl Remote {
                 .background_spawn(async move {
                     let client = match session {
                         Some(session) => session,
-                        None => Browser::connect(&host)?,
+                        None => Browser::in_profile(&host, &jiji_forge::prefs::data_dir())?,
                     };
                     let listing = client.browse(&path)?;
                     Ok::<_, jiji_core::BackendError>((client, listing))

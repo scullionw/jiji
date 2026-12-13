@@ -2,6 +2,7 @@
 //! Only the helper interprets filesystem paths. The client routes by opaque
 //! workspace ID and never retries a command after a broken connection.
 mod backend;
+pub mod deploy;
 mod diff;
 mod server;
 mod wire;
@@ -109,12 +110,30 @@ pub struct Folder {
 pub struct Browser {
     host: String,
     platform: String,
+    helper: Option<deploy::Helper>,
     wire: Wire,
 }
 
 impl Browser {
     pub fn connect(host: &str) -> Result<Self> {
-        let wire = Wire::connect(host)?;
+        Self::launch(host, None)
+    }
+
+    pub fn in_profile(host: &str, profile: &Path) -> Result<Self> {
+        Self::launch(host, deploy::receipt(host, profile)?)
+    }
+
+    fn launch(host: &str, helper: Option<deploy::Helper>) -> Result<Self> {
+        let script = match &helper {
+            Some(installed) => {
+                if !installed.verify(host, &std::sync::atomic::AtomicBool::new(false))? {
+                    return Err(failed("Helper missing. Install it again or run jiji remote use-path with the host name."));
+                }
+                installed.command()?
+            }
+            None => "jiji remote serve".into(),
+        };
+        let wire = Wire::connect(host, &script)?;
         let (version, platform): (u32, String) =
             wire.call("hello", VERSION, None).map_err(|err| {
                 failed(format!(
@@ -126,6 +145,7 @@ impl Browser {
         }
         Ok(Self {
             host: host.into(),
+            helper,
             platform,
             wire,
         })
@@ -154,6 +174,7 @@ impl Browser {
                 folder,
             },
             platform: self.platform,
+            helper: self.helper,
             wire: self.wire,
             operation: Mutex::new(None),
             graph: Mutex::new(None),
@@ -164,6 +185,7 @@ impl Browser {
 pub struct Connection {
     endpoint: Endpoint,
     platform: String,
+    helper: Option<deploy::Helper>,
     wire: Wire,
     operation: Mutex<Option<String>>,
     graph: Mutex<Option<(u64, Arc<RepoSnapshot>)>>,
@@ -223,7 +245,8 @@ impl Hub {
     pub fn reconnect(&self, key: &str) -> Result<()> {
         let previous = self.get(key).ok_or_else(|| failed("This tab is closed."))?;
         let endpoint = previous.endpoint();
-        let next = Browser::connect(&endpoint.host)?.select(&endpoint.folder, false)?;
+        let next = Browser::launch(&endpoint.host, previous.helper.clone())?
+            .select(&endpoint.folder, false)?;
         if next.endpoint != *endpoint {
             return Err(failed("The remote folder changed. Choose it again."));
         }
