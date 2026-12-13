@@ -197,6 +197,7 @@ impl Palette {
                 PaletteAction::Request => model.show_request(String::new(), cx),
                 PaletteAction::Clone => model.show_clone(cx),
                 PaletteAction::TryDemo => model.try_demo(cx),
+                PaletteAction::Pin(path) => model.toggle_pin(&path, cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
                 PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),
                 PaletteAction::NewTab => model.new_tab(cx),

@@ -144,6 +144,11 @@ pub struct RecentRepo {
     pub path: String,
     pub name: String,
     pub last_opened_at: u64,
+    #[serde(default)]
+    pub pinned: bool,
+    /// Location of the default workspace if jj knows it.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -412,20 +417,42 @@ impl Store {
         self.recents.get("repos").unwrap_or_default()
     }
 
-    pub fn remember_repo(&mut self, path: &str, name: &str) -> Vec<RecentRepo> {
-        let mut next = vec![RecentRepo {
-            path: path.to_owned(),
-            name: name.to_owned(),
-            last_opened_at: now_ms(),
-        }];
-        next.extend(
-            self.recent_repos()
-                .into_iter()
-                .filter(|repo| repo.path != path),
-        );
-        next.truncate(MAX_RECENT);
+    fn save_recents(&mut self, mut next: Vec<RecentRepo>) -> Vec<RecentRepo> {
+        next.sort_by_key(|r| (!r.pinned, std::cmp::Reverse(r.last_opened_at)));
+        let kept = next.iter().take_while(|repo| repo.pinned).count();
+        next.truncate(kept + MAX_RECENT);
         self.recents.set("repos", &next);
         next
+    }
+
+    pub fn remember_repo(
+        &mut self,
+        path: &str,
+        name: &str,
+        project: Option<String>,
+    ) -> Vec<RecentRepo> {
+        let mut next = self.recent_repos();
+        let pinned = next.iter().any(|r| r.path == path && r.pinned);
+        next.retain(|repo| repo.path != path);
+        next.insert(
+            0,
+            RecentRepo {
+                path: path.to_owned(),
+                name: name.to_owned(),
+                last_opened_at: now_ms(),
+                pinned,
+                project,
+            },
+        );
+        self.save_recents(next)
+    }
+
+    pub fn toggle_pin(&mut self, path: &str) -> Vec<RecentRepo> {
+        let mut next = self.recent_repos();
+        if let Some(repo) = next.iter_mut().find(|r| r.path == path) {
+            repo.pinned = !repo.pinned;
+        }
+        self.save_recents(next)
     }
 
     pub fn forget_repo(&mut self, path: &str) -> Vec<RecentRepo> {
@@ -554,15 +581,41 @@ mod tests {
         let dir = root.join("data");
         let mut store = Store::at(dir.clone());
         for i in 0..10 {
-            store.remember_repo(&format!("/r/{i}"), &format!("r{i}"));
+            store.remember_repo(&format!("/r/{i}"), &format!("r{i}"), None);
         }
-        let listed = store.remember_repo("/r/5", "r5");
+        let listed = store.remember_repo("/r/5", "r5", None);
         assert_eq!(listed.len(), MAX_RECENT);
         assert_eq!(listed[0].path, "/r/5");
         assert_eq!(listed.iter().filter(|r| r.path == "/r/5").count(), 1);
         // Reloading reads the same list back.
         assert_eq!(Store::at(dir.clone()).recent_repos(), listed);
         assert!(!store.forget_repo("/r/5").iter().any(|r| r.path == "/r/5"));
+    }
+
+    #[test]
+    fn pins_outlive_recency_and_reopening_and_old_recents_still_load() {
+        let root = scratch("pinned-recents");
+        let dir = root.join("data");
+        let mut store = Store::at(dir.clone());
+        store.recents.set(
+            "repos",
+            &serde_json::json!([{"name":"Old","path":"/old","lastOpenedAt":1}]),
+        );
+        assert!(!store.recent_repos()[0].pinned);
+        store.toggle_pin("/old");
+        for i in 0..12 {
+            store.remember_repo(&format!("/r/{i}"), "work", None);
+        }
+        let mut store = Store::at(dir);
+        let all = store.recent_repos();
+        assert_eq!(all.len(), MAX_RECENT + 1);
+        assert!(all[0].pinned);
+        assert_eq!(all[0].name, "Old");
+        let reopened = store.remember_repo("/old", "new name", None);
+        assert!(reopened[0].pinned);
+        let next = store.toggle_pin("/old");
+        assert_eq!(next.len(), MAX_RECENT);
+        assert!(!next[0].pinned);
     }
 
     #[test]

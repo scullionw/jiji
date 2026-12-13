@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::app::{app, AppModel};
+use crate::store::RecentRepo;
 use crate::logic::palette::cli_notice;
 use crate::theme::{
     theme, Theme, RADIUS_L, RADIUS_M, RADIUS_S, STATUSBAR_H, TEXT_L, TEXT_M, TEXT_S, TEXT_XL,
@@ -18,6 +19,31 @@ use crate::ui::{
     btn, h_flex, icon, kbd, ring, scrollbar, tooltip, truncated, v_flex, wrapped, IconName,
     NodeExt as _, Tabbable as _, Tabular as _,
 };
+
+/// Keep the most recent group first and put the default workspace before
+/// its siblings. Pins and ordinary recents have independent ordering.
+fn grouped(repos: Vec<RecentRepo>) -> Vec<(bool, RecentRepo)> {
+    let mut indices = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<RecentRepo>> = Vec::new();
+    for repo in repos {
+        let key = (
+            repo.pinned,
+            repo.project.clone().unwrap_or_else(|| repo.path.clone()),
+        );
+        let index = *indices.entry(key).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[index].push(repo);
+    }
+    groups
+        .into_iter()
+        .flat_map(|mut group| {
+            group.sort_by_key(|r| r.project.as_ref() != Some(&r.path));
+            group.into_iter().enumerate().map(|(i, r)| (i > 0, r))
+        })
+        .collect()
+}
 
 pub struct WelcomeView {
     app: Entity<AppModel>,
@@ -367,10 +393,30 @@ impl Render for WelcomeView {
             // sides, so their text keeps the column's edge.
             let mut list = v_flex().mx(px(-10.));
             let accent = t.accent;
-            for (ix, repo) in recents.into_iter().enumerate() {
+            let any_pinned = recents.iter().any(|r| r.pinned);
+            let mut after_pins = false;
+            for (ix, (sibling, repo)) in grouped(recents).into_iter().enumerate() {
+                if any_pinned && !repo.pinned && !after_pins {
+                    after_pins = true;
+                    list = list.child(
+                        div()
+                            .mx(px(10.))
+                            .mt(px(12.))
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(t.border2)
+                            .text_color(t.text2)
+                            .text_size(px(TEXT_S))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Recent repositories"),
+                    );
+                }
                 let group = format!("recent-{ix}");
                 let open_app = self.app.clone();
                 let forget_app = self.app.clone();
+                let pin_app = self.app.clone();
+                let pin_path = repo.path.clone();
+                let action = if repo.pinned { "Unpin" } else { "Pin" };
                 let (open_path, forget_path) = (repo.path.clone(), repo.path.clone());
                 let focus = FocusRow::new(("welcome-recent", ix), window, cx);
                 let row = h_flex()
@@ -383,7 +429,7 @@ impl Render for WelcomeView {
                     .tabbable(cx)
                     .group(group.clone())
                     .h(px(50.))
-                    .pl(px(10.))
+                    .pl(px(if sibling { 35. } else { 10. }))
                     .pr(px(4.))
                     .gap(px(12.))
                     .rounded(px(RADIUS_M))
@@ -431,6 +477,34 @@ impl Render for WelcomeView {
                     )
                     .child(
                         div()
+                            .id(("pin", ix))
+                            .role(Role::Button)
+                            .aria_label(format!("{action} {}", repo.name))
+                            .tabbable_styled(move |style| style.opacity(1.).shadow(ring(accent)))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.))
+                            .rounded(px(RADIUS_S))
+                            .when(!repo.pinned, |b| {
+                                b.opacity(0.55)
+                                    .group_hover(group.clone(), |s| s.opacity(1.))
+                            })
+                            .hover(|s| s.bg(t.bg_hover))
+                            .tooltip(tooltip(format!("{action} repository")))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                pin_app.update(cx, |m, cx| m.toggle_pin(&pin_path, cx));
+                            })
+                            .child(icon(
+                                IconName::Pin,
+                                14.,
+                                if repo.pinned { accent } else { t.text2 },
+                            )),
+                    )
+                    .child(
+                        div()
                             .id(("forget", ix))
                             .role(Role::Button)
                             .aria_label(format!("Remove {} from recent repositories", repo.name))
@@ -465,7 +539,11 @@ impl Render for WelcomeView {
                             .text_size(px(TEXT_S))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text2)
-                            .child("Recent repositories"),
+                            .child(if any_pinned {
+                                "Pinned repositories"
+                            } else {
+                                "Recent repositories"
+                            }),
                     )
                     .child(list),
             );
@@ -611,5 +689,40 @@ impl Render for WelcomeView {
                     ),
             )
             .child(scrollbar("welcome-scrollbar", &self.scroll))
+    }
+}
+
+#[cfg(test)]
+mod grouping {
+    use super::*;
+
+    #[test]
+    fn keep_siblings_together_and_respect_pin_boundaries() {
+        let entry = |path: &str, root: &str, pinned| RecentRepo {
+            path: path.into(),
+            name: path.into(),
+            project: Some(root.into()),
+            pinned,
+            last_opened_at: 0,
+        };
+        let rows = grouped(vec![
+            entry("review", "metro", true),
+            entry("fix", "metro", false),
+            entry("solo", "solo", false),
+            entry("metro", "metro", false),
+        ]);
+        let names: Vec<_> = rows
+            .iter()
+            .map(|(child, r)| (*child, r.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (false, "review"),
+                (false, "metro"),
+                (true, "fix"),
+                (false, "solo")
+            ]
+        );
     }
 }

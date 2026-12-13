@@ -521,7 +521,14 @@ impl AppModel {
             cx.notify();
             return;
         }
-        self.recent_repos = self.store.remember_repo(&repo_path, &snapshot.repo_name);
+        let project = snapshot
+            .workspaces
+            .iter()
+            .find(|w| w.is_default)
+            .and_then(|w| w.path.clone());
+        self.recent_repos = self
+            .store
+            .remember_repo(&repo_path, &snapshot.repo_name, project);
         cx.notify();
 
         if self.active_id == tab_id && self.ui().opening_commit.is_some() {
@@ -616,6 +623,11 @@ impl AppModel {
             tab.opening = None;
             cx.notify();
         }
+    }
+
+    pub fn toggle_pin(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.recent_repos = self.store.toggle_pin(path);
+        cx.notify();
     }
 
     /// Remove a repo from the recents list (the welcome screen's ×).

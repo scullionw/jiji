@@ -29,6 +29,7 @@ pub enum PaletteAction {
     Clone,
     Request,
     OpenRecent(String),
+    Pin(String),
     OpenWorkspace(String),
     NewTab,
     CloseTab,
@@ -913,7 +914,28 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         );
     }
     let open_path = ctx.snapshot.map(|snapshot| snapshot.repo_path.as_str());
-    for recent in ctx.recent_repos.iter().take(5) {
+    if let Some(recent) = ctx
+        .recent_repos
+        .iter()
+        .find(|r| Some(r.path.as_str()) == open_path)
+    {
+        items.push(
+            item(
+                "repo.pin",
+                "Repository",
+                if recent.pinned {
+                    "Unpin this repository"
+                } else {
+                    "Pin this repository"
+                },
+                IconName::Pin,
+                PaletteAction::Pin(recent.path.clone()),
+            )
+            .keywords("favorites recent keep project")
+            .secondary(true),
+        );
+    }
+    for recent in ctx.recent_repos {
         if Some(recent.path.as_str()) == open_path {
             continue;
         }
@@ -926,7 +948,11 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                 PaletteAction::OpenRecent(recent.path.clone()),
             )
             .hint(recent.path.clone())
-            .keywords("recent repository switch")
+            .keywords(if recent.pinned {
+                "pinned favorites recent repository switch"
+            } else {
+                "recent repository switch"
+            })
             // Front and center on the welcome screen; out of the way once
             // a repo is open.
             .secondary(ctx.snapshot.is_some()),
@@ -1117,6 +1143,16 @@ fn tokens_of(query: &str) -> Vec<String> {
 /// title hits outrank keyword and hint hits. 0 = filtered out.
 pub fn score_item(item: &PaletteItem, tokens: &[String]) -> u32 {
     let title = item.title.to_lowercase();
+    // Longer commands often share a prefix, e.g. "New workspace from
+    // pull request". The exact command always wins regardless of order.
+    if !tokens.is_empty()
+        && title
+            .trim_end_matches('…')
+            .split_whitespace()
+            .eq(tokens.iter().map(String::as_str))
+    {
+        return u32::MAX;
+    }
     let rest = format!("{} {}", item.keywords, item.hint.as_deref().unwrap_or("")).to_lowercase();
     let mut score = 0;
     for token in tokens {
@@ -1306,6 +1342,8 @@ mod tests {
             path: "/work/alpha".into(),
             name: "alpha".into(),
             last_opened_at: 1,
+            pinned: false,
+            project: None,
         }];
         let ctx = PaletteContext {
             recent_repos: &recents,
@@ -1884,6 +1922,8 @@ mod tests {
             path: "/tmp/other".into(),
             name: "other".into(),
             last_opened_at: 1,
+            pinned: false,
+            project: None,
         }];
         let ctx = PaletteContext {
             recent_repos: &recents,
