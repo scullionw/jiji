@@ -128,6 +128,7 @@ const DIFF_MIN: f32 = 320.;
 
 /// The lens picker's panel state.
 struct ViewMenu {
+    expanding: bool,
     popover: PopoverState,
     busy: bool,
     error: Option<String>,
@@ -340,6 +341,7 @@ impl WorkbenchView {
             revealed: None,
             motion: None,
             view_menu: ViewMenu {
+                expanding: false,
                 popover: PopoverState::new(cx),
                 busy: false,
                 error: None,

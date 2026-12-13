@@ -265,10 +265,11 @@ impl AppModel {
             tab.ui.error = None;
         }
         cx.notify();
-        self.preview_slow_open(tab_id, path.clone(), cx);
+        let view = self.store.preferred_view(&path);
+        self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
         let opened = self.bg(cx, {
             let path = path.clone();
-            move |host| host.open_repo(&path)
+            move |host| host.open_repo_with(&path, view.as_ref())
         });
         cx.spawn(async move |this, cx| {
             let result = opened.await;
@@ -279,7 +280,13 @@ impl AppModel {
 
     /// Start the real refresh first. Only pay for the parallel recorded
     /// read if the foreground tab is still waiting after a frame.
-    fn preview_slow_open(&self, tab_id: u64, path: String, cx: &mut Context<Self>) {
+    fn preview_slow_open(
+        &self,
+        tab_id: u64,
+        path: String,
+        view: Option<SnapshotView>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(12))
@@ -296,7 +303,7 @@ impl AppModel {
                 .background_spawn(async move {
                     let root = crate::host::resolve_open_path(&dir);
                     host.backend()
-                        .open(std::path::Path::new(&root))
+                        .graph_snapshot(std::path::Path::new(&root), view.as_ref(), 0, false)
                         .map(Arc::new)
                 })
                 .await
@@ -411,12 +418,12 @@ impl AppModel {
         self.recent_repos = self.store.remember_repo(&repo_path, &snapshot.repo_name);
         cx.notify();
 
-        // The lens choice sticks per repo; a fresh session opens on the
-        // default, so re-apply the persisted one. A choice that stopped
-        // working (a custom revset naming a deleted bookmark) falls back
-        // silently.
-        let lens = self.store.repo_view(&repo_path);
-        if lens != SnapshotView::Workstreams && lens != snapshot.view {
+        // A subdirectory or symlink can acquire a canonical path with
+        // its own preference only after the background open.
+        let Some(lens) = self.store.preferred_view(&repo_path) else {
+            return;
+        };
+        if lens != snapshot.view {
             let applied = self.set_view_for(repo_path.clone(), lens, false, cx);
             cx.spawn(async move |this, cx| {
                 if applied.await.is_err() {

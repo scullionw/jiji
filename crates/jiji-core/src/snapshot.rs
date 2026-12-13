@@ -26,6 +26,8 @@ pub enum SnapshotView {
     Mine,
     /// Trunk's own history, newest first.
     Trunk,
+    /// Use revsets.log from jj's effective configuration.
+    Configured,
     /// The entire visible history.
     All,
     /// A user-written revset, parsed with the repo's alias context.

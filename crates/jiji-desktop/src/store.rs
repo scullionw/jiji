@@ -384,24 +384,25 @@ impl Store {
     /// The view lens a repo was last left on. Each repo's lens reads on
     /// its own, so one that no longer makes sense costs only itself, and a
     /// custom revset left blank is no lens to restore.
+    #[cfg(test)]
     pub fn repo_view(&self, repo_path: &str) -> SnapshotView {
+        self.preferred_view(repo_path).unwrap_or_default()
+    }
+
+    pub fn preferred_view(&self, repo_path: &str) -> Option<SnapshotView> {
         self.pref::<Map<String, Value>>(VIEWS)
             .and_then(|mut views| views.remove(repo_path))
             .and_then(|view| serde_json::from_value(view).ok())
             .filter(
                 |view| !matches!(view, SnapshotView::Custom { revset } if revset.trim().is_empty()),
             )
-            .unwrap_or_default()
     }
 
     pub fn set_repo_view(&mut self, repo_path: &str, view: &SnapshotView) {
         let mut views = self.pref::<Map<String, Value>>(VIEWS).unwrap_or_default();
-        if *view == SnapshotView::Workstreams {
-            views.remove(repo_path);
-        } else {
-            let value = serde_json::to_value(view).expect("a lens is plain data");
-            views.insert(repo_path.to_owned(), value);
-        }
+        // An explicit Workstreams choice overrides a custom revsets.log.
+        let value = serde_json::to_value(view).expect("a lens is plain data");
+        views.insert(repo_path.to_owned(), value);
         self.set_pref(VIEWS, &views);
     }
 
@@ -565,15 +566,20 @@ mod tests {
     }
 
     #[test]
-    fn the_default_lens_is_not_stored() {
+    fn explicitly_selecting_workstreams_overrides_the_configured_log_even_after_restart() {
         let root = scratch("views");
         let dir = root.join("data");
         let mut store = Store::at(dir.clone());
         store.set_repo_view("/r", &SnapshotView::Trunk);
         assert_eq!(store.repo_view("/r"), SnapshotView::Trunk);
         store.set_repo_view("/r", &SnapshotView::Workstreams);
+        assert_eq!(store.preferred_view("/r"), Some(SnapshotView::Workstreams));
+        assert_eq!(store.preferred_view("/no-preference"), None);
         assert_eq!(store.repo_view("/r"), SnapshotView::Workstreams);
-        assert_eq!(store.pref::<Map<String, Value>>("views"), Some(Map::new()));
+        assert_eq!(
+            Store::at(dir).preferred_view("/r"),
+            Some(SnapshotView::Workstreams)
+        );
     }
 
     #[test]

@@ -5,10 +5,21 @@ use super::*;
 pub(super) fn build_snapshot(
     workspace: &Workspace,
     repo: &Arc<ReadonlyRepo>,
-    view_choice: &SnapshotView,
+    requested: Option<&SnapshotView>,
+    extra: usize,
     operations: &operations::Cache,
 ) -> Result<RepoSnapshot, BackendError> {
     let repo_ref: &dyn Repo = repo.as_ref();
+    let configured = workspace
+        .settings()
+        .get_string("revsets.log")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let mut view_choice = requested.unwrap_or(if configured.is_some() {
+        &SnapshotView::Configured
+    } else {
+        &SnapshotView::Workstreams
+    });
     let view = repo.view();
     let store = repo.store();
 
@@ -36,16 +47,32 @@ pub(super) fn build_snapshot(
         None => mutable_expr.clone(),
     };
     // Topological order, children before parents.
-    let (mut own_ids, own_truncated) =
-        capped_revisions(own_expr.clone(), repo_ref, MAX_MUTABLE_NODES)?;
+    let (mut own_ids, own_truncated) = capped_revisions(
+        own_expr.clone(),
+        repo_ref,
+        if view_choice.includes_all_workstreams() {
+            MAX_MUTABLE_NODES.saturating_add(extra)
+        } else {
+            MAX_MUTABLE_NODES
+        },
+    )?;
 
     // The view lens: commits drawn beyond (or instead of) the mutable set.
     // Presets are ordinary revsets parsed with the user's alias context, so
     // `trunk()` and `mine()` mean exactly what they mean in the CLI.
-    let (extra_ids, extra_truncated) = if let Some(text) = view_revset_text(view_choice) {
-        let expr = resolve_revset_text(workspace, repo_ref, &text)
-            .map_err(BackendError::RevsetInvalid)?;
-        capped_revisions(expr, repo_ref, MAX_VIEW_NODES)?
+    let (extra_ids, extra_truncated) = if let Some(text) = view_revset_text(view_choice, configured)
+    {
+        match resolve_revset_text(workspace, repo_ref, &text) {
+            Ok(expr) => capped_revisions(expr, repo_ref, MAX_VIEW_NODES.saturating_add(extra))?,
+            // Never make a repository inaccessible on startup because
+            // revsets.log refers to a bookmark that has since gone away.
+            Err(err) if requested.is_none() => {
+                tracing::warn!(%err, "revsets.log is unavailable, using Workstreams");
+                view_choice = &SnapshotView::Workstreams;
+                (Vec::new(), false)
+            }
+            Err(err) => return Err(BackendError::RevsetInvalid(err)),
+        }
     } else {
         (Vec::new(), false)
     };
@@ -400,9 +427,12 @@ fn remote_bookmarks_by_commit(view: &View) -> HashMap<CommitId, Vec<String>> {
 /// The revset a view lens draws, or `None` for the default pipeline. The
 /// expressions are parsed with the user's alias context, so `trunk()` and
 /// `immutable_heads()` overrides apply exactly as in the CLI.
-fn view_revset_text(view: &SnapshotView) -> Option<String> {
+fn view_revset_text(view: &SnapshotView, configured: Option<String>) -> Option<String> {
     match view {
         SnapshotView::Workstreams => None,
+        SnapshotView::Configured => Some(configured.unwrap_or_else(|| {
+            "present(@) | ancestors(immutable_heads().., 2) | trunk()".to_owned()
+        })),
         // Every bookmarked line of work, local or remote, back to where it
         // left trunk. The trunk guard is `present()` so bookmarkless repos
         // still answer.
@@ -424,7 +454,7 @@ fn capped_revisions(
     repo: &dyn Repo,
     limit: usize,
 ) -> Result<(Vec<CommitId>, bool), BackendError> {
-    let mut ids = collect_revset(expr, repo, limit + 1)?;
+    let mut ids = collect_revset(expr, repo, limit.saturating_add(1))?;
     let truncated = ids.len() > limit;
     ids.truncate(limit);
     Ok((ids, truncated))

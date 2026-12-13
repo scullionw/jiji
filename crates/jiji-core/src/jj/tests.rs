@@ -699,6 +699,49 @@ fn capped_history_keeps_the_working_copy_and_visible_mutability() {
     let over = backend.open_with(dir.path(), &SnapshotView::All).unwrap();
     assert!(over.truncated);
     assert!(node_by_description(&over, "one more").diverged_here());
+    let expanded = backend
+        .graph_snapshot(dir.path(), Some(&SnapshotView::All), 1000, false)
+        .unwrap();
+    assert!(!expanded.truncated);
+    assert_eq!(expanded.nodes.len(), MAX_VIEW_NODES + 1);
+    assert!(node_by_description(&expanded, "one more").diverged_here());
+    let work = backend
+        .graph_snapshot(dir.path(), Some(&SnapshotView::Workstreams), 1000, false)
+        .unwrap();
+    assert!(!work.truncated);
+    assert_eq!(work.working_copy, working);
+}
+
+#[test]
+fn configured_log_applies_to_an_unspecified_graph_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    assert_eq!(
+        backend.graph_snapshot(root, None, 0, false).unwrap().view,
+        SnapshotView::Workstreams
+    );
+    write_repo_config(
+        root,
+        "revsets.log = 'my_log()'\n[revset-aliases]\n'my_log()' = 'all()'",
+    );
+    let graph = backend.graph_snapshot(root, None, 0, true).unwrap();
+    assert_eq!(graph.view, SnapshotView::Configured);
+    assert_eq!(
+        graph.nodes,
+        backend.open_with(root, &SnapshotView::All).unwrap().nodes
+    );
+    assert_eq!(backend.open(root).unwrap().view, SnapshotView::Workstreams);
+    write_repo_config(root, "revsets.log = 'gone()'");
+    assert_eq!(
+        backend.graph_snapshot(root, None, 0, false).unwrap().view,
+        SnapshotView::Workstreams
+    );
+    assert!(matches!(
+        backend.open_with(root, &SnapshotView::Configured),
+        Err(BackendError::RevsetInvalid(_))
+    ));
 }
 
 #[test]

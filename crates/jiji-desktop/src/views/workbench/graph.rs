@@ -40,7 +40,7 @@ use crate::views::menu;
 
 /// The fixed presets, picker order. Custom is not listed — it is the
 /// picker's revset input, not a row.
-pub const VIEW_PRESETS: [(SnapshotView, &str, &str); 6] = [
+pub const VIEW_PRESETS: [(SnapshotView, &str, &str); 7] = [
     (
         SnapshotView::Workstreams,
         "Workstreams",
@@ -65,6 +65,11 @@ pub const VIEW_PRESETS: [(SnapshotView, &str, &str); 6] = [
         SnapshotView::Trunk,
         "Trunk history",
         "What landed, newest first",
+    ),
+    (
+        SnapshotView::Configured,
+        "jj log",
+        "Use revsets.log from your jj configuration",
     ),
     (
         SnapshotView::All,
@@ -760,6 +765,36 @@ impl WorkbenchView {
                 .update(cx, |input, cx| input.set_text(revset, cx));
         }
         cx.notify();
+    }
+
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.view_menu.expanding || !self.snapshot.truncated {
+            return;
+        }
+        self.view_menu.expanding = true;
+        let path = self.snapshot.repo_path.clone();
+        let app = self.app.read(cx);
+        let ticket = app.host.request_view(&path);
+        let task = app.bg(cx, {
+            let path = path.clone();
+            let ticket = ticket.clone();
+            move |host| host.expand_history(&path, ticket)
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.view_menu.expanding = false;
+                if ticket.strong_count() > 0 {
+                    if let Err(error) = result {
+                        this.app
+                            .update(cx, |m, cx| m.set_error_for(&path, Some(error), cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply_view(&mut self, view: SnapshotView, window: &mut Window, cx: &mut Context<Self>) {
@@ -1925,10 +1960,23 @@ impl WorkbenchView {
         }
         let mut body = v_flex().w_full().py(px(super::GRAPH_PAD_Y)).child(list);
         if snapshot.truncated {
-            body = body.child(self.note(
-                "This view reached its history limit. Narrow the revset to see other changes.",
-                cx,
-            ));
+            body = body.child(
+                self.note(
+                    btn(
+                        "older-history",
+                        if self.view_menu.expanding {
+                            "Loading history…"
+                        } else {
+                            "Load older changes"
+                        },
+                    )
+                    .small()
+                    .disabled(self.view_menu.expanding || self.view_menu.busy)
+                    .tooltip("Load up to 1,000 more changes in this view")
+                    .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
+                    cx,
+                ),
+            );
         }
         if snapshot.workstreams.is_empty() && snapshot.view == SnapshotView::Workstreams {
             let t = theme(cx);

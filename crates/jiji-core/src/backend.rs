@@ -178,6 +178,24 @@ pub trait RepoBackend: Send + Sync {
         Ok(snapshot)
     }
 
+    /// Desktop graph window. With no saved lens, prefer a configured
+    /// revsets.log. Workflow operations that need the workstream snapshot
+    /// continue to use open/refresh. Extra rows are scoped to this view.
+    fn graph_snapshot(
+        &self,
+        path: &Path,
+        view: Option<&SnapshotView>,
+        _extra: usize,
+        sync: bool,
+    ) -> Result<RepoSnapshot, BackendError> {
+        let view = view.unwrap_or(&SnapshotView::Workstreams);
+        if sync {
+            self.refresh_with(path, view)
+        } else {
+            self.open_with(path, view)
+        }
+    }
+
     /// Set jj up in the plain Git repository rooted at `root`, the way
     /// `jj git init --colocate` does there: `.jj` lands next to `.git`, the
     /// Git refs are imported, and Git keeps working alongside. Refuses a

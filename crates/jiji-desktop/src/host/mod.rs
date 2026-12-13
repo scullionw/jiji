@@ -99,6 +99,7 @@ enum Reload {
     Watcher,
     Command,
     View(Weak<()>),
+    Expand(Weak<()>),
 }
 
 /// One open repo (one tab): its latest snapshot, the view lens its
@@ -107,6 +108,7 @@ enum Reload {
 struct RepoSession {
     snapshot: Arc<RepoSnapshot>,
     view_request: Arc<()>,
+    history_extra: usize,
     /// Held for its lifetime only: dropping the session stops the watcher.
     _watcher: Option<RepoWatcher>,
 }
@@ -192,30 +194,39 @@ impl Host {
         &self,
         path: &str,
         cause: Reload,
-        mut read: impl FnMut(&SnapshotView) -> Result<RepoSnapshot, BackendError>,
+        mut read: impl FnMut(&SnapshotView, usize) -> Result<RepoSnapshot, BackendError>,
     ) -> HostResult<Arc<RepoSnapshot>> {
         let foreground = !matches!(cause, Reload::Watcher);
-        let mut previous = self.snapshot_for(path);
+        let mut previous = self
+            .sessions()
+            .get(path)
+            .map(|s| (s.snapshot.clone(), s.history_extra));
         loop {
-            let view = previous
+            let (view, extra) = previous
                 .as_ref()
-                .map_or(&SnapshotView::Workstreams, |s| &s.view);
-            let snapshot = read(view)?;
+                .map_or((&SnapshotView::Workstreams, 0), |(s, n)| (&s.view, *n));
+            let requested = match cause {
+                Reload::View(_) => 0,
+                Reload::Expand(_) => extra.saturating_add(1000),
+                _ => extra,
+            };
+            let snapshot = read(view, requested)?;
             let mut sessions = self.sessions();
             // A newer selection invalidates even a read that saw the same
             // snapshot, for example switching back to the original view.
-            if matches!(&cause, Reload::View(ticket) if ticket.strong_count() == 0) {
+            if matches!(&cause, Reload::View(ticket) | Reload::Expand(ticket) if ticket.strong_count() == 0)
+            {
                 return Ok(Arc::new(snapshot));
             }
             let shared = match sessions.get_mut(path) {
                 Some(session) => {
-                    if previous
-                        .as_ref()
-                        .is_none_or(|old| !Arc::ptr_eq(old, &session.snapshot))
-                    {
-                        previous = Some(session.snapshot.clone());
+                    if previous.as_ref().is_none_or(|(old, n)| {
+                        !Arc::ptr_eq(old, &session.snapshot) || *n != session.history_extra
+                    }) {
+                        previous = Some((session.snapshot.clone(), session.history_extra));
                         continue;
                     }
+                    session.history_extra = requested;
                     if *session.snapshot != snapshot {
                         session.snapshot = Arc::new(snapshot);
                     } else if !foreground {
@@ -235,8 +246,9 @@ impl Host {
 
     /// A mutation already synced the working copy and Git state.
     pub(crate) fn load_and_publish(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
-        self.reload(path, Reload::Command, |view| {
-            self.backend.open_with(Path::new(path), view)
+        self.reload(path, Reload::Command, |view, extra| {
+            self.backend
+                .graph_snapshot(Path::new(path), Some(view), extra, false)
         })
     }
 
@@ -277,8 +289,9 @@ impl Host {
         if head.is_some_and(|id| previous.operations.first().is_some_and(|op| op.id == id)) {
             return;
         }
-        if let Err(err) = self.reload(path, Reload::Watcher, |view| {
-            self.backend.refresh_with(Path::new(path), view)
+        if let Err(err) = self.reload(path, Reload::Watcher, |view, extra| {
+            self.backend
+                .graph_snapshot(Path::new(path), Some(view), extra, true)
         }) {
             log::warn!("auto-refresh failed: {err}");
         }
@@ -287,12 +300,29 @@ impl Host {
     /// Open a repo — or re-sync one that is already open (the session
     /// keeps its chosen view lens). A fresh repo starts on the default lens
     /// and gets its own watcher.
+    #[cfg(test)]
     pub fn open_repo(&self, path: &str) -> HostResult<Arc<RepoSnapshot>> {
+        self.open_repo_with(path, None)
+    }
+
+    pub fn open_repo_with(
+        &self,
+        path: &str,
+        view: Option<&SnapshotView>,
+    ) -> HostResult<Arc<RepoSnapshot>> {
         let path = resolve_open_path(path);
         if self.snapshot_for(&path).is_some() {
             return self.refresh_snapshot(&path);
         }
-        let snapshot = Arc::new(self.backend.refresh(Path::new(&path))?);
+        let snapshot = Arc::new(
+            match self.backend.graph_snapshot(Path::new(&path), view, 0, true) {
+                // A saved query may reference a bookmark that has disappeared.
+                Err(BackendError::RevsetInvalid(_)) if view.is_some() => self
+                    .backend
+                    .graph_snapshot(Path::new(&path), None, 0, false)?,
+                result => result?,
+            },
+        );
         // A symlink can resolve to a tab already open under a chosen view.
         let canonical = &snapshot.repo_path;
         if self.snapshot_for(canonical).is_some() {
@@ -309,6 +339,7 @@ impl Host {
             RepoSession {
                 snapshot: snapshot.clone(),
                 view_request: Arc::new(()),
+                history_extra: 0,
                 _watcher: watcher,
             },
         );
@@ -345,8 +376,9 @@ impl Host {
     /// working-copy edits, import externally-moved git state), then publish.
     pub fn refresh_snapshot(&self, repo_path: &str) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        self.reload(repo_path, Reload::Command, |view| {
-            self.backend.refresh_with(Path::new(repo_path), view)
+        self.reload(repo_path, Reload::Command, |view, extra| {
+            self.backend
+                .graph_snapshot(Path::new(repo_path), Some(view), extra, true)
         })
     }
 
@@ -371,8 +403,16 @@ impl Host {
         ticket: Weak<()>,
     ) -> HostResult<Arc<RepoSnapshot>> {
         self.require_open(repo_path)?;
-        self.reload(repo_path, Reload::View(ticket), |_| {
+        self.reload(repo_path, Reload::View(ticket), |_, _| {
             self.backend.refresh_with(Path::new(repo_path), &view)
+        })
+    }
+
+    pub fn expand_history(&self, path: &str, ticket: Weak<()>) -> HostResult<Arc<RepoSnapshot>> {
+        self.require_open(path)?;
+        self.reload(path, Reload::Expand(ticket), |view, extra| {
+            self.backend
+                .graph_snapshot(Path::new(path), Some(view), extra, false)
         })
     }
 
@@ -629,6 +669,31 @@ mod tests {
     }
 
     #[test]
+    fn expanding_history_survives_a_watcher_refresh_and_yields_to_a_lens_change() {
+        let dir = scratch("history-window");
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let (host, _) = Host::with_backend(
+            Box::new(MockBackend::default()),
+            Box::new(forge::Offline),
+            dir.to_path_buf(),
+        );
+        let path = host.open_repo(&display(&dir)).unwrap().repo_path.clone();
+        host.expand_history(&path, host.request_view(&path))
+            .unwrap();
+        host.reload(&path, Reload::Watcher, |view, extra| {
+            assert_eq!(extra, 1000);
+            host.backend.open_with(Path::new(&path), view)
+        })
+        .unwrap();
+        let stale = host.request_view(&path);
+        host.set_snapshot_view(&path, SnapshotView::Team, host.request_view(&path))
+            .unwrap();
+        host.expand_history(&path, stale).unwrap();
+        assert_eq!(host.sessions()[&path].history_extra, 0);
+        assert_eq!(host.snapshot_for(&path).unwrap().view, SnapshotView::Team);
+    }
+
+    #[test]
     fn publishing_reads_full_stacks_without_changing_the_graph_lens() {
         let dir = scratch("workflow");
         std::fs::create_dir(dir.join(".jj")).unwrap();
@@ -642,7 +707,7 @@ mod tests {
         // A watcher started on Workstreams finishes after a filter change.
         let mut attempts = 0;
         let filtered = host
-            .reload(&path, Reload::Watcher, |view| {
+            .reload(&path, Reload::Watcher, |view, _| {
                 attempts += 1;
                 let snapshot = host.backend.open_with(Path::new(&path), view)?;
                 if attempts == 1 {
@@ -657,7 +722,7 @@ mod tests {
         assert!(Arc::ptr_eq(&filtered, &host.snapshot_for(&path).unwrap()));
         // A slow All read finishes after the user re-selected Trunk.
         let pending = host.request_view(&path);
-        host.reload(&path, Reload::View(pending.clone()), |_| {
+        host.reload(&path, Reload::View(pending.clone()), |_, _| {
             let all = host
                 .backend
                 .open_with(Path::new(&path), &SnapshotView::All)?;

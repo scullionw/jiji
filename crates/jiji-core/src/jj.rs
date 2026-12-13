@@ -117,8 +117,7 @@ impl<'a> RevsetBlockingExt<'a> for Box<dyn revset::Revset + 'a> {
 /// falls outside this window.
 const MAX_MUTABLE_NODES: usize = 500;
 /// Commits a view lens (Team, All, a custom revset, …) may add to a
-/// snapshot. Past this the snapshot reports itself truncated; the graph is
-/// unreadable at this depth anyway and the UI stays scrollable.
+/// snapshot on first open. The graph can request older rows on demand.
 const MAX_VIEW_NODES: usize = 1000;
 /// Operation log entries included in a snapshot (newest first).
 const MAX_OPERATIONS: usize = 50;
@@ -701,8 +700,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn open_with(&self, path: &Path, view: &SnapshotView) -> Result<RepoSnapshot, BackendError> {
-        let (workspace, repo) = self.load_repo_at_head(path)?;
-        build_snapshot(&workspace, &repo, view, &self.operations)
+        self.graph_snapshot(path, Some(view), 0, false)
     }
 
     fn refresh(&self, path: &Path) -> Result<RepoSnapshot, BackendError> {
@@ -765,6 +763,20 @@ impl RepoBackend for JjBackend {
     }
 
     fn refresh_with(&self, path: &Path, view: &SnapshotView) -> Result<RepoSnapshot, BackendError> {
+        self.graph_snapshot(path, Some(view), 0, true)
+    }
+
+    fn graph_snapshot(
+        &self,
+        path: &Path,
+        view: Option<&SnapshotView>,
+        extra: usize,
+        sync: bool,
+    ) -> Result<RepoSnapshot, BackendError> {
+        if !sync {
+            let (workspace, repo) = self.load_repo_at_head(path)?;
+            return build_snapshot(&workspace, &repo, view, extra, &self.operations);
+        }
         let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
         // A stale workspace cannot sync (mutations keep refusing it), but
         // it must still open read-only — a viewer that errors out is worse
@@ -781,7 +793,7 @@ impl RepoBackend for JjBackend {
         // Building reads only the repo already loaded; other writers need
         // not wait for it.
         drop(write);
-        build_snapshot(&workspace, &repo, view, &self.operations)
+        build_snapshot(&workspace, &repo, view, extra, &self.operations)
     }
 
     fn watch(
