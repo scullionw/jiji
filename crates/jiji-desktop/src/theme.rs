@@ -44,7 +44,13 @@ pub const RADIUS_M: f32 = 6.;
 pub const RADIUS_L: f32 = 10.;
 
 /// The platform's own UI face.
-pub const FONT_UI: &str = ".SystemUIFont";
+pub const FONT_UI: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else if cfg!(windows) {
+    "Segoe UI"
+} else {
+    "DejaVu Sans"
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scheme {

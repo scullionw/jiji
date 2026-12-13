@@ -22,6 +22,9 @@ const EDITORS: &[(&str, &str, &str)] = &[
 /// Finder supplies a minimal PATH. Give jj's signers and merge tools the
 /// same search path as our editors, preserving the caller's precedence.
 pub fn extend_gui_path() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     let mut dirs = search_dirs();
     let local = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -58,10 +61,7 @@ pub(super) fn is_executable(path: &Path) -> bool {
 }
 
 fn find_binary(name: &str) -> Option<PathBuf> {
-    search_dirs()
-        .into_iter()
-        .map(|dir| dir.join(name))
-        .find(|candidate| is_executable(candidate))
+    jiji_core::process::executable(name).ok()
 }
 
 /// Editor CLIs present on this machine, in preference order.
@@ -112,6 +112,32 @@ const TERMINALS: &[(&str, &str, &str)] = &[
     ("alacritty", "Alacritty", "Alacritty"),
 ];
 
+#[cfg(windows)]
+const TERMINALS: &[(&str, &str, &str)] = &[
+    ("wt", "wt", "Windows Terminal"),
+    ("pwsh", "pwsh", "PowerShell"),
+    ("powershell", "powershell", "Windows PowerShell"),
+    ("cmd", "cmd", "Command Prompt"),
+];
+
+#[cfg(not(any(windows, target_os = "macos")))]
+const TERMINALS: &[(&str, &str, &str)] = &[
+    ("default", "x-terminal-emulator", "Default terminal"),
+    ("gnome", "gnome-terminal", "GNOME Terminal"),
+    ("kgx", "kgx", "GNOME Console"),
+    ("konsole", "konsole", "Konsole"),
+    ("ghostty", "ghostty", "Ghostty"),
+    ("wezterm", "wezterm", "WezTerm"),
+    ("kitty", "kitty", "kitty"),
+    ("alacritty", "alacritty", "Alacritty"),
+    ("xterm", "xterm", "xterm"),
+];
+
+#[cfg(not(target_os = "macos"))]
+fn terminal_app_exists(binary: &str) -> bool {
+    find_binary(binary).is_some()
+}
+
 #[cfg(target_os = "macos")]
 fn terminal_app_exists(bundle: &str) -> bool {
     let name = format!("{bundle}.app");
@@ -128,18 +154,11 @@ fn terminal_app_exists(bundle: &str) -> bool {
 
 /// Terminal apps present on this machine, in preference order.
 pub fn detect_terminals() -> Vec<AppInfo> {
-    #[cfg(target_os = "macos")]
-    {
-        TERMINALS
-            .iter()
-            .filter(|(_, bundle, _)| terminal_app_exists(bundle))
-            .map(|&(id, _, label)| AppInfo { id, label })
-            .collect()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Vec::new()
-    }
+    TERMINALS
+        .iter()
+        .filter(|(_, program, _)| terminal_app_exists(program))
+        .map(|&(id, _, label)| AppInfo { id, label })
+        .collect()
 }
 
 /// Open a directory in the given terminal app (None: the platform's own).
@@ -184,11 +203,38 @@ pub fn open_in_terminal(path: &str, terminal: Option<&str>) -> Result<(), String
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = terminal;
-        Command::new("x-terminal-emulator")
-            .current_dir(path)
+        let (id, bin, label) = TERMINALS
+            .iter()
+            .filter(|(id, ..)| terminal.is_none_or(|want| want == *id))
+            .find_map(|&(id, name, label)| find_binary(name).map(|bin| (id, bin, label)))
+            .ok_or("No matching terminal found on PATH.")?;
+        let mut cmd = Command::new(bin);
+        match id {
+            "wt" => {
+                cmd.arg("-d").arg(path);
+            }
+            "konsole" => {
+                cmd.arg("--workdir").arg(path);
+            }
+            "gnome" | "kgx" | "ghostty" | "alacritty" => {
+                cmd.arg(format!("--working-directory={path}"));
+            }
+            "wezterm" => {
+                cmd.args(["start", "--cwd"]).arg(path);
+            }
+            "kitty" => {
+                cmd.arg("--directory").arg(path);
+            }
+            _ => {}
+        }
+        #[cfg(windows)]
+        if id != "wt" {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
+        }
+        cmd.current_dir(path)
             .spawn()
-            .map_err(|err| format!("failed to open terminal: {err}"))?;
+            .map_err(|err| format!("failed to open {label}: {err}"))?;
         Ok(())
     }
 }

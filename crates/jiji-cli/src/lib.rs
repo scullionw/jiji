@@ -73,17 +73,10 @@ impl From<serde_json::Error> for Error {
 pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     run_with_tool(args, |_, argv| {
         // An ordinary Launch Services open would return before the edit.
-        let desktop = std::env::var_os("JIJI_DESKTOP")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .map(|exe| {
-                        exe.with_file_name(format!("jiji-desktop{}", std::env::consts::EXE_SUFFIX))
-                    })
-                    .filter(|p| p.is_file())
-            })
-            .unwrap_or_else(|| PathBuf::from("/Applications/Jiji.app/Contents/MacOS/jiji-desktop"));
+        let Some(desktop) = desktop_program() else {
+            eprintln!("jiji: install jiji-desktop beside jiji or set JIJI_DESKTOP");
+            return 2;
+        };
         if desktop
             .canonicalize()
             .ok()
@@ -1193,6 +1186,23 @@ fn auth(command: AuthCommand, out: &mut Output) -> Result<i32> {
     Ok(0)
 }
 
+fn desktop_program() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("JIJI_DESKTOP") {
+        return Some(path.into());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name(format!("jiji-desktop{}", std::env::consts::EXE_SUFFIX));
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        Some("/Applications/Jiji.app/Contents/MacOS/jiji-desktop".into())
+    } else {
+        jiji_core::process::executable("jiji-desktop").ok()
+    }
+}
+
 fn open_app(path: &Path, out: &mut Output) -> Result<i32> {
     let path = path.canonicalize()?;
     let directory = if path.is_file() {
@@ -1212,19 +1222,53 @@ fn open_app(path: &Path, out: &mut Output) -> Result<i32> {
                 "Could not open Jiji.app. Install the desktop app first.",
             ));
         }
-        if out.json {
-            out.emit(&json!({"opened": directory}), "")?;
-        }
-        Ok(0)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (directory, out);
-        Err(Error::new(
-            "unsupported_platform",
-            "Desktop launching is supported on macOS; use `jiji --help` for headless commands.",
-        ))
+        use jiji_core::control::{self, Action, Request};
+        use std::process::{Command, Stdio};
+        // Reuse an opt-in instance. Only a missing listener should trigger
+        // a second launch. A live instance can refuse a request.
+        let connected = if directory.join(".jj").is_dir() {
+            match control::request(
+                &jiji_forge::prefs::data_dir(),
+                Request {
+                    root: directory.to_owned(),
+                    action: Action::Open,
+                },
+            ) {
+                Ok(Ok(_)) => true,
+                Ok(Err(message)) => return Err(Error::new("open_failed", message)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            false
+        };
+        if !connected {
+            // A single path can contain the platform's path-list separator.
+            Command::new(desktop_program().ok_or_else(|| Error::new("open_failed", "Install jiji-desktop beside jiji or set JIJI_DESKTOP."))?)
+                .env("JIJI_OPEN_PATH", directory)
+                .env_remove("JIJI_OPEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| Error::new("open_failed",
+                    format!("Could not start jiji-desktop ({e}). Install it beside jiji or set JIJI_DESKTOP.")))?;
+        }
     }
+    if out.json {
+        out.emit(&json!({"opened": directory}), "")?;
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

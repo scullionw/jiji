@@ -154,7 +154,11 @@ impl Shell {
         let width: f32 = window.viewport_size().width.into();
         // Native fullscreen hides the traffic lights, so the bar gives
         // their clearance back.
-        let lights = if window.is_fullscreen() { 12. } else { 78. };
+        let lights = if !cfg!(target_os = "macos") || window.is_fullscreen() {
+            12.
+        } else {
+            78.
+        };
         let model = self.app.read(cx);
         let has_repo = model.snapshot().is_some();
         let workbench = has_repo && model.section() == Section::Workbench;

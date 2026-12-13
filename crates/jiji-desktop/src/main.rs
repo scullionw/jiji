@@ -3,6 +3,8 @@
 //! With arguments this binary is the `jiji` command line (the installed
 //! launcher forwards to it); without, it is the app.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod appkit;
 mod diagnostics;
@@ -41,9 +43,28 @@ use crate::store::Store;
 /// The system's monospaced face: SF Mono, under the hidden name AppKit's
 /// `monospacedSystemFont` and the webview's `ui-monospace` use. It is on
 /// every Mac whether or not SF Mono is installed as a named font.
+#[cfg(any(test, target_os = "macos"))]
 const SYSTEM_MONO: &str = ".AppleSystemUIFontMonospaced";
 
+#[cfg(not(target_os = "macos"))]
+fn mono_font(cx: &App) -> SharedString {
+    let names = cx.text_system().all_font_names();
+    [
+        "Cascadia Mono",
+        "Consolas",
+        "JetBrains Mono",
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+    ]
+    .into_iter()
+    .find(|&font| names.iter().any(|n| n == font))
+    .unwrap_or("monospace")
+    .into()
+}
+
 /// Code is SF Mono on every Mac, as it was in the webview.
+#[cfg(target_os = "macos")]
 fn mono_font(cx: &App) -> SharedString {
     let text = cx.text_system();
     pick_mono(&text.all_font_names(), |family| {
@@ -57,6 +78,7 @@ fn mono_font(cx: &App) -> SharedString {
 
 /// SF Mono by name when it is installed (Xcode and Terminal bring it),
 /// else the system's own, else Menlo, which every Mac has.
+#[cfg(any(test, target_os = "macos"))]
 fn pick_mono(installed: &[String], loads: impl Fn(&str) -> bool) -> SharedString {
     if let Some(name) = ["SF Mono", "SFMono-Regular"]
         .into_iter()
@@ -95,13 +117,17 @@ fn main() {
     //                         way folders opened from Finder do
     //   JIJI_SCRIPT=<steps>   drive the window (see script.rs)
     //   JIJI_HEADLESS=1       never show the window (see headless.rs)
-    let open_at_launch: Vec<std::path::PathBuf> = std::env::var_os("JIJI_OPEN")
-        .map(|paths| {
-            std::env::split_paths(&paths)
-                .filter(|path| !path.as_os_str().is_empty())
-                .collect()
+    let open_at_launch: Vec<std::path::PathBuf> = std::env::var_os("JIJI_OPEN_PATH")
+        .map(|p| vec![p.into()])
+        .or_else(|| {
+            std::env::var_os("JIJI_OPEN").map(|paths| {
+                std::env::split_paths(&paths)
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .collect()
+            })
         })
         .unwrap_or_default();
+    std::env::remove_var("JIJI_OPEN_PATH");
     let refuse = |why: String| -> ! {
         eprintln!("jiji: {why}");
         std::process::exit(2);
@@ -187,10 +213,10 @@ fn main() {
             window_min_size: Some(placement::MIN_SIZE),
             titlebar: Some(TitlebarOptions {
                 title: Some("Jiji".into()),
-                appears_transparent: true,
+                appears_transparent: cfg!(target_os = "macos"),
                 // Centers the traffic lights on the tab band (the title
                 // bar below its top six points).
-                traffic_light_position: Some(point(px(14.), px(14.))),
+                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(14.))),
             }),
             focus: !headless,
             show: !headless,

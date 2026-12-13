@@ -25,14 +25,19 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("JIJI_DATA_DIR") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support").join(APP_ID)
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join("AppData/Local"))
+            .join(APP_ID)
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".local/share"))
             .join(APP_ID)
     }

@@ -62,6 +62,7 @@ pub fn screenshot(_window: &Window, _path: &Path) -> Result<(), String> {
 /// dump; `None` until a frame has drawn with accessibility on.
 #[cfg(feature = "headless")]
 pub fn accessibility(window: &Window) -> Option<String> {
+    #[cfg(target_os = "macos")]
     if !window.is_a11y_active() {
         wake_accessibility();
     }
@@ -75,7 +76,7 @@ pub fn accessibility(_window: &Window) -> Option<String> {
 
 /// `[[window contentView] accessibilityChildren]` for each of the app's
 /// windows.
-#[cfg(feature = "headless")]
+#[cfg(all(feature = "headless", target_os = "macos"))]
 fn wake_accessibility() {
     use crate::appkit::objc::{class, sel, send, Id, Sel};
 

@@ -300,7 +300,7 @@ fn discover_user_config_paths() -> Vec<PathBuf> {
 }
 
 /// The platform's candidate `jj` config directories: XDG first, then the
-/// macOS-native location, matching where the CLI reads and writes.
+/// native location on macOS and Windows, matching the CLI.
 fn platform_config_dirs() -> Vec<PathBuf> {
     let home = std::env::home_dir();
     let mut dirs = Vec::new();
@@ -314,6 +314,14 @@ fn platform_config_dirs() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         if let Some(home) = &home {
             dirs.push(home.join("Library/Application Support/jj"));
+        }
+    } else if cfg!(windows) {
+        if let Some(base) = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home.map(|h| h.join("AppData/Roaming")))
+        {
+            dirs.push(base.join("jj"));
         }
     }
     dirs

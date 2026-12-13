@@ -753,7 +753,11 @@ fn diff_menu(
         if !open.is_empty() {
             open.push(MenuItem::new(
                 "diff.reveal",
-                "Reveal in Finder",
+                if cfg!(target_os = "macos") {
+                    "Reveal in Finder"
+                } else {
+                    "Show in file manager"
+                },
                 IconName::Folder,
                 MenuAction::RevealInFinder(abs_path.clone()),
             ));
@@ -1133,7 +1137,11 @@ fn surface_menu(ctx: &MenuContext, with_repo_section: bool) -> Vec<MenuSection> 
             copy_item("app.copyRepoPath", "Copy Repository Path", path.clone()),
             MenuItem::new(
                 "app.reveal",
-                "Reveal in Finder",
+                if cfg!(target_os = "macos") {
+                    "Reveal in Finder"
+                } else {
+                    "Show in file manager"
+                },
                 IconName::Folder,
                 MenuAction::RevealInFinder(path.clone()),
             ),
