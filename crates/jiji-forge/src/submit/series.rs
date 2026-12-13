@@ -163,3 +163,54 @@ impl Branches {
         }
     }
 }
+
+/// A local layout of the new branches, including while disconnected.
+/// Only a live, verified submit plan can be executed.
+pub fn preview_series(
+    stack: &crate::PublishStack,
+    snapshot: &RepoSnapshot,
+    prs: Option<&RepoPrState>,
+    names: &BTreeMap<String, String>,
+) -> Result<Vec<crate::StackSegment>, ForgeError> {
+    let empty;
+    let prs = if let Some(prs) = prs {
+        prs
+    } else {
+        empty = RepoPrState::new(
+            crate::PrStateReport {
+                prs: vec![],
+                truncated: false,
+            },
+            "",
+        );
+        &empty
+    };
+    let head = stack
+        .submit_head
+        .as_ref()
+        .ok_or_else(|| ForgeError::Plan("Select a local change.".into()))?;
+    let parts = crate::stacks::stack_segments(snapshot, prs, head).map_err(ForgeError::Plan)?;
+    let rows = segments(snapshot, prs, parts, names, &mut vec![])?;
+    let previous_by_name: HashMap<_, _> = stack
+        .segments
+        .iter()
+        .filter_map(|row| row.bookmark.as_ref().map(|name| (name, row)))
+        .collect();
+    let mut base = stack.base.clone();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let change = row.nodes[0];
+            let title = derive_title_body(&change.description, &row.name).0;
+            let previous = previous_by_name.get(&row.name).copied();
+            crate::StackSegment {
+                base: std::mem::replace(&mut base, row.name.clone()),
+                bookmark: Some(row.name),
+                title,
+                changes: vec![change.clone()],
+                pr: previous.and_then(|s| s.pr.clone()),
+                taken_over: previous.and_then(|s| s.taken_over.clone()),
+            }
+        })
+        .collect())
+}

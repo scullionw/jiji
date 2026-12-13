@@ -689,6 +689,16 @@ fn change_menu(
     )];
 
     let mut publish = Vec::new();
+    if !node.is_settled() && node.parent_count <= 1 && forge(snapshot).is_some() {
+        publish.push(MenuItem::new(
+            "change.publishSeries",
+            "Preview a Request per Change…",
+            IconName::Publish,
+            intent(UiIntent::PublishSeries {
+                change: node.id.clone(),
+            }),
+        ));
+    }
     if let Some(bookmark) = land_bookmark {
         publish.push(MenuItem::new(
             "change.land",
@@ -1753,6 +1763,7 @@ mod tests {
                     "change.evolog",
                 ],
                 vec!["change.compare"],
+                vec!["change.publishSeries"],
                 vec![
                     "change.copyChangeId",
                     "change.copyCommitId",

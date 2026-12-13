@@ -479,7 +479,33 @@ impl PublishView {
             .overflow_hidden()
             .text_size(px(TEXT_XS))
             .text_color(t.text3);
+        let new = self.series_active()
+            && segment.bookmark.as_ref().is_some_and(|name| {
+                !line
+                    .snapshot
+                    .bookmarks
+                    .iter()
+                    .any(|b| b.is_local && b.name == *name)
+            })
+            && !segment.changes.is_empty();
         second = match &segment.bookmark {
+            Some(bookmark) if new => {
+                let id = segment.changes[0].id.clone();
+                let name = bookmark.clone();
+                second
+                    .child(
+                        ref_label(None, name.clone(), cx)
+                            .flex_shrink_1()
+                            .min_w_0()
+                            .max_w(px(240.)),
+                    )
+                    .child(self.text_button(
+                        SharedString::from(format!("edit-series-{id}")),
+                        "Edit branch",
+                        move |this, w, cx| this.edit_branch(id.clone(), name.clone(), w, cx),
+                        cx,
+                    ))
+            }
             Some(bookmark) => second.child(
                 ref_label(None, bookmark.clone(), cx)
                     .id(SharedString::from(format!("seg-ref-{key}")))
@@ -525,7 +551,10 @@ impl PublishView {
                     )),
             );
         }
-        if index + 1 < line.stack.segments.len() && merged.is_none() && !segment.changes.is_empty()
+        if !self.series_active()
+            && index + 1 < line.stack.segments.len()
+            && merged.is_none()
+            && !segment.changes.is_empty()
         {
             if let Some(name) = segment.bookmark.clone() {
                 second = second.child(self.text_button(
@@ -591,7 +620,15 @@ impl PublishView {
         let gates = (merged.is_none()).then(|| {
             let states = &line.snapshot.bookmarks;
             [
-                sync_gate(segment.bookmark.as_deref(), states, pr.is_some()),
+                sync_gate(
+                    if new {
+                        None
+                    } else {
+                        segment.bookmark.as_deref()
+                    },
+                    states,
+                    pr.is_some(),
+                ),
                 checks_gate(pr),
                 review_gate(pr),
             ]

@@ -151,6 +151,9 @@ pub enum UiIntent {
     Find,
     View(WorkbenchMode),
     Density(crate::logic::graph::RowDensity),
+    PublishSeries {
+        change: String,
+    },
     Publish {
         bookmark: String,
     },

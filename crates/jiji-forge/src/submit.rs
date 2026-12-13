@@ -39,6 +39,7 @@
 //! pushes, pull requests and comments. Land handles already-merged PRs.
 
 mod series;
+pub use series::preview_series;
 mod stack;
 pub(crate) use stack::on_top_of;
 

@@ -106,22 +106,66 @@ impl PublishStack {
         stack.submit_head = stack.head_change.as_ref().map(|_| SubmitHead::Bookmark {
             name: name.to_owned(),
         });
-        stack.change_count = stack.segments.iter().map(|s| s.changes.len() as u32).sum();
+        Some(stack.finish_prefix())
+    }
+
+    /// A tip in the middle of a segment has no bookmark. Do not inherit
+    /// the request, takeover status or title from a change above that tip.
+    pub fn through_change(&self, change: &str) -> Option<Self> {
+        let (segment, index) = self.segments.iter().enumerate().find_map(|(i, s)| {
+            s.changes
+                .iter()
+                .position(|n| n.id == change)
+                .map(|j| (i, j))
+        })?;
+        let original = &self.segments[segment];
+        if index + 1 == original.changes.len() {
+            if let Some(name) = &original.bookmark {
+                return self.through_bookmark(name);
+            }
+        }
+        let mut stack = self.clone();
+        stack.segments.truncate(segment + 1);
+        let last = stack.segments.last_mut()?;
+        last.changes.truncate(index + 1);
+        let tip = last.changes.last()?;
+        last.bookmark = None;
+        last.pr = None;
+        last.taken_over = None;
+        last.title = tip
+            .description
+            .lines()
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&tip.change_id)
+            .to_string();
+        stack.key = change.to_string();
+        stack.title = last.title.clone();
+        stack.head_bookmark = None;
+        stack.head_change = Some(change.to_string());
+        stack.submit_head = Some(SubmitHead::Change {
+            change: change.to_string(),
+        });
+        Some(stack.finish_prefix())
+    }
+
+    fn finish_prefix(mut self) -> Self {
+        self.change_count = self.segments.iter().map(|s| s.changes.len() as u32).sum();
         // Of someone else's pull requests, those that rest on what is
         // left: on a kept branch, or on one of them that does.
-        let mut bases: Vec<String> = stack
+        let mut bases: Vec<String> = self
             .segments
             .iter()
             .filter_map(|s| s.bookmark.clone())
             .collect();
-        stack.others.retain(|other| {
+        self.others.retain(|other| {
             let rests = bases.contains(&other.base_branch);
             if rests {
                 bases.push(other.head_branch.clone());
             }
             rests
         });
-        Some(stack.finish())
+        self.finish()
     }
 
     /// Whether jj calls any of the stack's changes immutable because one

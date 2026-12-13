@@ -1,10 +1,11 @@
-//! Publish: which GitHub repo this jj repo publishes to, and the workflows
+//! Publish: which project this jj repo publishes to, and the workflows
 //! on top of that connection — publish a stack, land it (by hand or as a
 //! supervised auto-land job), ship it straight to trunk, and fetch any
 //! pull request for local review. Every workflow has the same shape:
 //! plan (derived by jiji-forge), confirm, execute.
 
 mod review;
+mod series;
 mod stacks;
 
 use std::borrow::Cow;
@@ -109,6 +110,8 @@ pub struct PublishView {
     page: Page,
     selected: Option<String>,
     through: Option<String>,
+    through_change: Option<String>,
+    series: series::Series,
     query: Entity<TextInput>,
     show_local: bool,
     mode: Mode,
@@ -217,7 +220,25 @@ impl PublishView {
                 .placeholder("Search PRs, #number, @author, is:draft, ci:failed")
                 .label("Filter pull requests or look up a PR number")
         });
+        let branch = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .label("New branch name")
+                .placeholder("review/parser")
+        });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &branch,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Submit => this.save_branch(window, cx),
+                    InputEvent::Cancel => this.close_branch(window, cx),
+                    InputEvent::Change => {
+                        this.series.error = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
             cx.observe_in(&app, window, |this, _, _, cx| {
                 this.sync(cx);
                 cx.notify();
@@ -284,6 +305,8 @@ impl PublishView {
             page: Page::Stacks,
             selected: None,
             through: None,
+            through_change: None,
+            series: series::Series::new(branch),
             query,
             show_local: false,
             mode: Mode::Land,
@@ -361,6 +384,9 @@ impl PublishView {
     fn selected_stack(&self) -> Option<Cow<'_, PublishStack>> {
         let key = self.selected.as_deref()?;
         let stack = self.stacks.iter().find(|stack| stack.key == key)?;
+        if let Some(id) = &self.through_change {
+            return stack.through_change(id).map(Cow::Owned);
+        }
         match &self.through {
             Some(name) => stack.through_bookmark(name).map(Cow::Owned),
             None => Some(Cow::Borrowed(stack)),
@@ -399,6 +425,12 @@ impl PublishView {
             self.token_host = host;
             self.land_bypass = false;
             self.submit_options = SubmitOptions::default();
+            self.series.reset();
+            if !self.executing() {
+                self.submit.clear();
+                self.land.clear();
+                self.ship.clear();
+            }
             self.token.update(cx, |input, cx| input.set_text("", cx));
         }
         let (snapshot, prs) = {
@@ -462,10 +494,18 @@ impl PublishView {
                             {
                                 this.selected = Some(stack.key.clone());
                                 this.through = None;
+                                this.through_change = None;
                             }
                         }
                     }
                     Err(error) => this.stacks_error = Some(error.message),
+                }
+                if this.series_active()
+                    && !this.executing()
+                    && this.series.editing.is_none()
+                    && !this.connected(cx)
+                {
+                    this.refresh_series(cx);
                 }
                 this.settle_selection(cx);
                 this.take_intents(cx);
@@ -507,7 +547,12 @@ impl PublishView {
                     && self.ship.idle()
                     && self.takeover_for.is_none();
                 if connected && idle && stack.submit_head.is_some() {
-                    self.plan_selected(stack.into_owned(), cx);
+                    if self.submit_options.per_change && self.mode == Mode::Publish {
+                        let head = stack.submit_head.clone().unwrap();
+                        self.load_plan(head, cx);
+                    } else {
+                        self.plan_selected(stack.into_owned(), cx);
+                    }
                 }
             }
         }
@@ -523,7 +568,8 @@ impl PublishView {
             model.take_intent(|intent| {
                 matches!(
                     intent,
-                    UiIntent::Publish { .. }
+                    UiIntent::PublishSeries { .. }
+                        | UiIntent::Publish { .. }
                         | UiIntent::Land { .. }
                         | UiIntent::Ship { .. }
                         | UiIntent::TakeOver { .. }
@@ -565,6 +611,7 @@ impl PublishView {
                 self.page = Page::Stacks;
                 self.ask_give_back(number, cx);
             }
+            Some(UiIntent::PublishSeries { change }) => self.open_series(change, cx),
             Some(UiIntent::Publish { bookmark }) => {
                 let target = self.stacks.iter().find_map(|stack| {
                     let end = stack.through_bookmark(&bookmark)?;
@@ -576,6 +623,7 @@ impl PublishView {
                 if let Some((key, through, stack)) = target {
                     self.selected = Some(key);
                     self.through = through;
+                    self.through_change = None;
                     self.open_stack_plan(stack, true, cx);
                 } else {
                     self.stacks_error = Some(format!(
@@ -586,6 +634,7 @@ impl PublishView {
             }
             Some(UiIntent::Land { bookmark }) => {
                 self.through = None;
+                self.through_change = None;
                 self.selected = self
                     .stacks
                     .iter()
@@ -596,6 +645,7 @@ impl PublishView {
             }
             Some(UiIntent::Ship { head }) => {
                 self.through = None;
+                self.through_change = None;
                 self.selected = self
                     .stacks
                     .iter()
@@ -1653,6 +1703,68 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(bench.land(cx).head_bookmark, "diff-virtualization");
+        assert!(fixture.take_asked().is_empty());
+    }
+
+    #[gpui::test]
+    fn previewing_a_series_through_an_unbookmarked_change_and_renaming_only_replans(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = Fixture::mock_stack();
+        let bench = bench("publish-series", &fixture, true, cx);
+        bench.model.update(cx, |model, cx| {
+            model.send_intent(
+                crate::app::UiIntent::PublishSeries {
+                    change: "mvkortsq".into(),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let name = bench.publish.read_with(cx, |view, _| {
+            let stack = view.selected_stack().unwrap();
+            assert!(stack.head_bookmark.is_none());
+            assert_eq!(stack.head_change.as_deref(), Some("mvkortsq"));
+            assert_eq!(stack.pr_count, 1);
+            assert_eq!(stack.change_count, 2);
+            assert!(
+                view.series.preview_error.is_none(),
+                "{:?}",
+                view.series.preview_error
+            );
+            let plan = view.submit.expect_plan();
+            assert!(plan.options.per_change);
+            assert_eq!(plan.segments.len(), 2);
+            assert_eq!(plan.segments[1].base, "diff-model");
+            assert!(plan.segments[1].pr.is_none());
+            plan.segments[1].bookmark.clone()
+        });
+        bench
+            ._window
+            .update(cx, |_, window, cx| {
+                bench.publish.update(cx, |view, cx| {
+                    view.edit_branch("mvkortsq".into(), name, window, cx);
+                    view.series
+                        .input
+                        .update(cx, |input, cx| input.set_text("diff-model", cx));
+                    view.save_branch(window, cx);
+                    assert!(view.series.error.is_some());
+                    view.publish(cx);
+                    assert!(!view.submit.running);
+                    view.series
+                        .input
+                        .update(cx, |input, cx| input.set_text("changes/measurement", cx));
+                    view.save_branch(window, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        bench.publish.read_with(cx, |view, _| {
+            let plan = view.submit.expect_plan();
+            assert_eq!(plan.head_bookmark,"changes/measurement");
+            assert!(plan.actions.iter().any(|a| matches!(a,SubmitAction::CreateBookmark{bookmark,change} if bookmark == "changes/measurement" && change == "mvkortsq")));
+            assert!(view.series.editing.is_none());
+        });
         assert!(fixture.take_asked().is_empty());
     }
 

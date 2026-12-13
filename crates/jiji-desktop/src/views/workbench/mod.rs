@@ -602,7 +602,8 @@ impl WorkbenchView {
             model.take_intent(|intent| {
                 !matches!(
                     intent,
-                    UiIntent::Publish { .. }
+                    UiIntent::PublishSeries { .. }
+                        | UiIntent::Publish { .. }
                         | UiIntent::Land { .. }
                         | UiIntent::Ship { .. }
                         | UiIntent::TakeOver { .. }

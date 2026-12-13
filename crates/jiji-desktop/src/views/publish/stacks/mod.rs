@@ -43,6 +43,7 @@ impl PublishView {
         };
         self.selected = Some(stack.key.clone());
         self.through = None;
+        self.through_change = None;
         self.plan_selected(stack, cx);
     }
 
@@ -50,11 +51,13 @@ impl PublishView {
         if self.executing() {
             return;
         }
+        let previous_change = self.through_change.take();
         let previous = std::mem::replace(&mut self.through, through);
         if let Some(stack) = self.selected_stack().map(std::borrow::Cow::into_owned) {
             self.plan_selected(stack, cx);
         } else {
             self.through = previous;
+            self.through_change = previous_change;
         }
     }
 
@@ -76,6 +79,7 @@ impl PublishView {
         self.land_method = None;
         self.land_bypass = false;
         self.submit_options = SubmitOptions::default();
+        self.series.reset();
         self.more.reset();
         // A question about a pull request belongs to the stack it was
         // asked on. What a take-over did stays on its card until it has
@@ -131,6 +135,15 @@ impl PublishView {
         };
         self.mode = Mode::Publish;
         self.plan_head = Some(head.clone());
+        self.series.editing = None;
+        if self.submit_options.per_change {
+            self.refresh_series(cx);
+        }
+        if !self.connected(cx) || self.series.preview_error.is_some() {
+            self.submit.clear();
+            cx.notify();
+            return;
+        }
         // What this card was told wins; untouched, the setting decides.
         let options = self
             .submit_options
@@ -216,6 +229,9 @@ impl PublishView {
     }
 
     pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
+        if self.series.editing.is_some() || !self.connected(cx) {
+            return;
+        }
         let (Some(plan), Some(head)) = (self.submit.plan.clone(), self.plan_head.clone()) else {
             return;
         };
@@ -235,6 +251,7 @@ impl PublishView {
         let Some(repo) = self.repo_path(cx) else {
             return;
         };
+        self.series.editing = None;
         self.mode = Mode::Land;
         self.land_for = Some(head_bookmark.clone());
         let options = self.land_options();
@@ -270,6 +287,7 @@ impl PublishView {
         let Some(repo) = self.repo_path(cx) else {
             return;
         };
+        self.series.editing = None;
         self.mode = Mode::Ship;
         self.more.reset();
         let planned = self
@@ -423,7 +441,7 @@ impl PublishView {
                     .text_color(t.text1)
                     .child(truncated(stack.title.clone())),
             );
-        if self.through.is_some() {
+        if self.through.is_some() || self.through_change.is_some() {
             bar = bar.child(self.text_button(
                 "stack-full",
                 "Show full stack",
@@ -497,7 +515,12 @@ impl PublishView {
                 );
             }
             if stack.submit_head.is_none() {
-                facts = fact(facts, div().child("on GitHub only").into_any_element());
+                facts = fact(
+                    facts,
+                    div()
+                        .child(format!("on {} only", self.provider(cx).name()))
+                        .into_any_element(),
+                );
             }
             bar = bar.child(facts);
         }
@@ -593,6 +616,22 @@ impl PublishView {
                     }))
                 };
                 let mut menu = popover(cx).min_w(px(220.)).p(px(4.)).child(ship);
+                if !executing && !self.job_active(cx) {
+                    let enabled = self.submit_options.per_change && self.mode == Mode::Publish;
+                    let label = if enabled {
+                        "Group by bookmark"
+                    } else {
+                        "One request per change"
+                    };
+                    menu = menu.child(
+                        menu_row("stack-series", Some(IconName::Publish), label, cx).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.more.close(window, cx);
+                                this.set_series(!enabled, cx);
+                            }),
+                        ),
+                    );
+                }
                 if connected && !executing && !self.job_active(cx) {
                     for (id, target, label) in [
                         (
@@ -640,6 +679,7 @@ impl PublishView {
         snapshot: &RepoSnapshot,
         jobs: &[AutoLandStatus],
         width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -734,9 +774,10 @@ impl PublishView {
             words: width >= 860.,
             round: round.filter(|_| width >= 620.),
         };
+        let projected = self.series_layout(stack);
         let (head, rows) = self.render_line(
             Line {
-                stack,
+                stack: projected.as_ref().unwrap_or(stack),
                 snapshot,
                 landing: &landing,
                 notes: notes.as_ref(),
@@ -752,7 +793,12 @@ impl PublishView {
             .min_w_0()
             .min_h_0()
             .child(self.render_header(stack, snapshot, width, hue, cx))
-            .child(self.render_verdict(stack, snapshot, job, cx))
+            .when(self.series.editing.is_none(), |el| {
+                el.child(self.render_verdict(stack, snapshot, job, cx))
+            })
+            .when(self.series_active(), |el| {
+                el.child(self.series_bar(window, cx))
+            })
             .child(head)
             .child(self.chain_body(div().children(rows).children(details)))
             .into_any_element()
@@ -789,7 +835,7 @@ impl PublishView {
             self.selected_stack().map(std::borrow::Cow::into_owned),
             self.finished(),
         ) {
-            (Some(stack), _) => self.render_detail(&stack, snapshot, jobs, width, cx),
+            (Some(stack), _) => self.render_detail(&stack, snapshot, jobs, width, window, cx),
             (None, Some((action, failed))) => self.finished_stack(action, failed, cx),
             (None, None) => div()
                 .flex_1()

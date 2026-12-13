@@ -28,6 +28,19 @@ jiji auth --host gitlab.com login --with-token < /path/to/token-file
 jiji auth --host gitlab.com logout
 ```
 
+## One request for each change
+
+Right-click a change in Workbench and choose **Preview a Request per Change**.
+That change is the tip, even if the local stack continues above it. In
+Publish you can also choose **More → One request per change**. The proposed
+branch names come from each change’s first line. Select **Edit branch** to
+change one, or **Group by bookmark** to return to the default grouping.
+Existing bookmarks keep their names. A local preview is available while
+signed out. Connect and check the plan before publishing.
+
+The equivalent CLI command is `jiji publish topic --per-change --dry-run`.
+See [CLI publishing](cli.md) for branch overrides and replay.
+
 ## Check the plan first
 
 ```sh
