@@ -7,11 +7,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::{FutureExt as _, Shared};
-use gpui::{Context, Priority, Task};
+use gpui::{BackgroundExecutor, Context, Priority, Task};
+use jiji_core::snapshot::RepoSnapshot;
 
 use super::AppModel;
 use crate::diff::model::Prepared;
-use crate::host::{CommandError, HostResult};
+use crate::host::{CommandError, Host, HostResult};
 
 /// Which diff: a repo at one operation, a change, and what it is measured
 /// from (`None` is its parent).
@@ -25,6 +26,56 @@ pub struct DiffKey {
 }
 
 impl DiffKey {
+    /// Match the exact subject selected on the first open. A hidden
+    /// or divergent working copy opens to the overview instead.
+    pub(super) fn working_copy(snapshot: &RepoSnapshot) -> Option<Self> {
+        super::find_node(snapshot, &snapshot.working_copy)?;
+        let head = snapshot
+            .operations
+            .iter()
+            .find(|op| op.is_current)
+            .or_else(|| snapshot.operations.first())?;
+        Some(Self {
+            repo: snapshot.repo_path.clone(),
+            op: head.id.clone(),
+            id: snapshot.working_copy.clone(),
+            from: None,
+            ignore_whitespace: false,
+        })
+    }
+
+    pub(super) fn read(
+        &self,
+        host: Arc<Host>,
+        executor: &BackgroundExecutor,
+        priority: Priority,
+    ) -> PendingDiff {
+        crate::headless::timing("read", &self.id, 0);
+        let read = self.clone();
+        executor
+            .spawn_with_priority(priority, async move {
+                let path = Path::new(&read.repo);
+                if let Some(reader) = host.backend_for(path).paged_diff(
+                    path,
+                    &read.op,
+                    read.from.as_deref(),
+                    &read.id,
+                    read.ignore_whitespace,
+                )? {
+                    return Ok(crate::diff::page::Page::first(reader)?);
+                }
+                let diff = host.backend_for(path).diff_at_operation(
+                    path,
+                    &read.op,
+                    read.from.as_deref(),
+                    &read.id,
+                    read.ignore_whitespace,
+                )?;
+                Ok::<_, CommandError>(Prepared::new(Arc::new(diff)))
+            })
+            .shared()
+    }
+
     pub fn editable(&self) -> bool {
         self.from.is_none() && !self.ignore_whitespace
     }
@@ -108,7 +159,17 @@ impl AppModel {
     pub fn fetch_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) -> DiffRead {
         match self.diffs.get(&key) {
             Some(prepared) => DiffRead::Ready(prepared),
-            None => DiffRead::Pending(self.read_diff(key, Priority::High, cx)),
+            None => {
+                // A prefetch can finish while the window is opening.
+                // Poll once without waiting so the first frame includes
+                // the diff even before the cache task runs.
+                if let Some(pending) = self.diffs.inflight.get(&key) {
+                    if let Some(Ok(prepared)) = pending.clone().now_or_never() {
+                        return DiffRead::Ready(prepared);
+                    }
+                }
+                DiffRead::Pending(self.read_diff(key, Priority::High, cx))
+            }
         }
     }
 
@@ -131,50 +192,36 @@ impl AppModel {
         if let Some(pending) = self.diffs.inflight.get(&key) {
             return pending.clone();
         }
-        crate::headless::timing("read", &key.id, 0);
-        let host = self.host.clone();
-        let read = key.clone();
-        let pending = cx
-            .background_executor()
-            .spawn_with_priority(priority, async move {
-                let path = Path::new(&read.repo);
-                if let Some(reader) = host.backend_for(path).paged_diff(
-                    path,
-                    &read.op,
-                    read.from.as_deref(),
-                    &read.id,
-                    read.ignore_whitespace,
-                )? {
-                    return Ok(crate::diff::page::Page::first(reader)?);
-                }
-                let diff = host.backend_for(path).diff_at_operation(
-                    path,
-                    &read.op,
-                    read.from.as_deref(),
-                    &read.id,
-                    read.ignore_whitespace,
-                )?;
-                Ok::<_, CommandError>(Prepared::new(Arc::new(diff)))
-            })
-            .shared();
+        let pending = key.read(self.host.clone(), cx.background_executor(), priority);
+        self.track_diff(key, pending.clone(), cx);
+        pending
+    }
+
+    /// An early read can race the recorded preview, or the snapshot
+    /// event of a restored tab. Keep whichever got to the cache first.
+    pub(super) fn track_diff(
+        &mut self,
+        key: DiffKey,
+        pending: PendingDiff,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diffs.contains(&key) || self.diffs.inflight.contains_key(&key) {
+            return;
+        }
         self.diffs.inflight.insert(key.clone(), pending.clone());
-        cx.spawn({
-            let pending = pending.clone();
-            async move |this, cx| {
-                let read = pending.await;
-                let _ = this.update(cx, |this, _| {
-                    this.diffs.inflight.remove(&key);
-                    if let Ok(prepared) = read {
-                        // A fast follow-up page may already have replaced the preview.
-                        if !this.diffs.contains(&key) {
-                            this.diffs.insert(key, prepared);
-                        }
+        cx.spawn(async move |this, cx| {
+            let read = pending.await;
+            let _ = this.update(cx, |this, _| {
+                this.diffs.inflight.remove(&key);
+                if let Ok(prepared) = read {
+                    // A fast follow-up page may already have replaced the preview.
+                    if !this.diffs.contains(&key) {
+                        this.diffs.insert(key, prepared);
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
-        pending
     }
 }
 
@@ -186,6 +233,39 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::{DiffKey, DiffRead};
+
+    #[gpui::test]
+    fn a_launch_read_is_ready_before_its_cache_task_runs(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("diff-launch");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let mut snapshot = jiji_core::mock::mock_snapshot(Path::new(&repo));
+        let key = DiffKey::working_copy(&snapshot).unwrap();
+        assert_eq!(key.id, snapshot.working_copy);
+        snapshot.operations.reverse();
+        assert_eq!(DiffKey::working_copy(&snapshot).unwrap(), key);
+        let host = model.read_with(cx, |model, _| model.host.clone());
+        let pending = key.read(host, &cx.executor(), gpui::Priority::High);
+        cx.run_until_parked();
+
+        model.update(cx, |model, cx| {
+            model.track_diff(key.clone(), pending.clone(), cx);
+            let DiffRead::Ready(opened) = model.fetch_diff(key.clone(), cx) else {
+                panic!("a completed worker should not cost another frame");
+            };
+            assert!(same(&opened, pending.peek().unwrap().as_ref().unwrap()));
+            assert!(model.diffs.get(&key).is_none());
+        });
+        cx.run_until_parked();
+        model.update(cx, |model, _| {
+            assert!(model.diffs.inflight.is_empty());
+            assert!(model.diffs.get(&key).is_some());
+            let mut next = key.clone();
+            next.op = "rewritten".into();
+            assert!(model.diffs.get(&next).is_none());
+        });
+        snapshot.nodes.retain(|node| node.id != key.id);
+        assert!(DiffKey::working_copy(&snapshot).is_none());
+    }
 
     #[gpui::test]
     fn a_prefetch_and_a_selection_of_one_diff_share_its_read(cx: &mut TestAppContext) {

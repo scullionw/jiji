@@ -391,18 +391,40 @@ impl AppModel {
         if !is_remote(&path) {
             self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
         }
+        // During launch the main thread can still be constructing the
+        // window when the graph arrives. Start the visible read on the
+        // worker without holding up publication of the graph.
+        let launching = self.window.is_none() && self.active_id == tab_id && !is_remote(&path);
         let opened = self.bg(cx, {
             let path = path.clone();
+            let executor = cx.background_executor().clone();
             move |host| {
                 crate::headless::timing("open", "-", tab_id as usize);
                 let result = host.open_repo_with(&path, view.as_ref());
                 crate::headless::timing("opened", "-", tab_id as usize);
-                result
+                let preview = if launching {
+                    result
+                        .as_deref()
+                        .ok()
+                        .and_then(super::DiffKey::working_copy)
+                        .map(|key| {
+                            let read = key.read(host.clone(), &executor, gpui::Priority::High);
+                            (key, read)
+                        })
+                } else {
+                    None
+                };
+                (result, preview)
             }
         });
         cx.spawn(async move |this, cx| {
-            let result = opened.await;
+            let (result, preview) = opened.await;
             let _ = this.update(cx, |this, cx| {
+                if let Some((key, read)) = preview {
+                    if this.active_id == tab_id && this.tab().opening.as_ref() == Some(&path) {
+                        this.track_diff(key, read, cx);
+                    }
+                }
                 if result.is_err() && is_remote(&path) {
                     this.bg(cx, move |host| host.close_repo(&path)).detach();
                 }
@@ -468,17 +490,8 @@ impl AppModel {
         tab.opening_preview = Some(preview.clone());
         // The full comparison key includes the recorded operation. Unsaved
         // edits found by refresh will request a different key.
-        if let Some(head) = preview.operations.first() {
-            self.prefetch_diff(
-                super::DiffKey {
-                    repo: preview.repo_path.clone(),
-                    op: head.id.clone(),
-                    id: preview.working_copy.clone(),
-                    from: None,
-                    ignore_whitespace: false,
-                },
-                cx,
-            );
+        if let Some(key) = super::DiffKey::working_copy(&preview) {
+            self.prefetch_diff(key, cx);
         }
         cx.notify();
     }
