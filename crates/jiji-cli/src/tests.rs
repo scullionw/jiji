@@ -831,6 +831,7 @@ fn a_taken_over_pull_request_is_marked_wherever_it_is_listed_or_pushed() {
         taken_over,
     };
     let plan = SubmitPlan {
+        guard: None,
         head_bookmark: "ws/tu3-emission".into(),
         remote: "origin".into(),
         base_branch: "develop".into(),

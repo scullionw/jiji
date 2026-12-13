@@ -1632,6 +1632,32 @@ fn execute_stops_at_the_first_failure() {
 }
 
 #[test]
+fn publish_destination_is_private_and_a_serialized_plan_cannot_be_replayed() {
+    let snap = unbookmarked_snapshot();
+    let mut plan = plan_submit(
+        &snap,
+        &pr_state(vec![], false),
+        &forge_repo(),
+        &by_change("c2"),
+        &NoComments,
+        None,
+        &SubmitOptions::default(),
+    )
+    .unwrap();
+    plan.guard.as_mut().unwrap().destination.push_url = Some("secret-destination".into());
+    let json = serde_json::to_string(&plan).unwrap();
+    assert!(!json.contains("secret-destination"));
+    assert!(!format!("{plan:?}").contains("secret-destination"));
+    let loaded = serde_json::from_str(&json).unwrap();
+    let vcs = StubVcs::default();
+    let forge = StubForge::default();
+    assert!(execute_submit(&loaded, &vcs, &forge).is_err());
+    assert!(vcs.created.borrow().is_empty());
+    assert!(vcs.calls.borrow().is_empty());
+    assert!(forge.log.borrow().is_empty());
+}
+
+#[test]
 fn execute_creates_the_derived_bookmark_before_the_push() {
     let snap = unbookmarked_snapshot();
     let prs = pr_state(vec![], false);

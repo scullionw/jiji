@@ -1143,6 +1143,7 @@ mod tests {
             taken_over: None,
         };
         let plan = SubmitPlan {
+            guard: None,
             head_bookmark: "b".into(),
             remote: "origin".into(),
             base_branch: "main".into(),

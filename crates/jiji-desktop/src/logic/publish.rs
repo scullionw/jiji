@@ -490,6 +490,7 @@ mod tests {
     #[test]
     fn the_stack_box_reads_the_plan_and_a_click_holds_against_the_setting() {
         let plan = |stack: StackLink, links: bool| SubmitPlan {
+            guard: None,
             head_bookmark: "profile".into(),
             remote: "origin".into(),
             base_branch: "main".into(),
@@ -997,6 +998,7 @@ mod tests {
             taken_over,
         };
         let plan = SubmitPlan {
+            guard: None,
             head_bookmark: "kim/fix".into(),
             remote: "origin".into(),
             base_branch: "main".into(),

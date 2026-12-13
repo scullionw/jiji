@@ -25,6 +25,36 @@ pub trait WorkflowRepo {
 }
 
 impl<R: WorkflowRepo> SubmitVcs for R {
+    fn push_confirmed(
+        &self,
+        bookmarks: &[String],
+        remote: &jiji_core::snapshot::GitRemote,
+        expected: Option<&str>,
+    ) -> Result<String, BackendError> {
+        self.run(|backend, path| {
+            backend.push_checked(
+                path,
+                bookmarks,
+                Some(&remote.name),
+                Some((remote, expected)),
+            )
+        })
+    }
+
+    fn create_batch(
+        &self,
+        targets: &[(String, String)],
+        expected: Option<&str>,
+    ) -> Result<(String, Option<String>), BackendError> {
+        let mut op = None;
+        let summary = self.run(|backend, path| {
+            let outcome = backend.create_publish_bookmarks(path, targets, expected)?;
+            op = outcome.operation_id.clone();
+            Ok(outcome)
+        })?;
+        Ok((summary, op))
+    }
+
     fn push_bookmarks(&self, bookmarks: &[String], remote: &str) -> Result<String, BackendError> {
         self.run(|backend, path| backend.push_bookmarks(path, bookmarks, Some(remote)))
     }

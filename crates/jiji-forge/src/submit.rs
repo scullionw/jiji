@@ -41,7 +41,7 @@
 mod stack;
 pub(crate) use stack::on_top_of;
 
-use jiji_core::snapshot::{GraphNode, RepoSnapshot, SyncState, TakenOver};
+use jiji_core::snapshot::{GitRemote, GraphNode, RepoSnapshot, SyncState, TakenOver};
 use jiji_core::BackendError;
 use serde::{Deserialize, Serialize};
 
@@ -236,10 +236,28 @@ pub enum SubmitAction {
     },
 }
 
+/// Repository state tied to a live plan. Git URLs can contain credentials,
+/// so neither JSON output nor diagnostic logs include them.
+#[derive(Clone, PartialEq)]
+pub struct SubmitGuard {
+    destination: GitRemote,
+    operation: Option<String>,
+}
+
+impl std::fmt::Debug for SubmitGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmitGuard")
+            .field("operation", &self.operation)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What submitting a stack will do, derived before anything runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitPlan {
+    #[serde(skip)]
+    pub guard: Option<SubmitGuard>,
     /// The bookmark the plan publishes up to: the stack's top bookmark,
     /// or — planning from an unbookmarked head — the derived name the
     /// plan's `CreateBookmark` action brings into being.
@@ -304,6 +322,29 @@ pub struct SubmitOutcome {
 /// a plan's bookmarks as one operation, exactly like `jj git push -b a -b
 /// b`; the returned string is the outcome summary.
 pub trait SubmitVcs {
+    fn push_confirmed(
+        &self,
+        bookmarks: &[String],
+        remote: &GitRemote,
+        _expected: Option<&str>,
+    ) -> Result<String, BackendError> {
+        self.push_bookmarks(bookmarks, &remote.name)
+    }
+    /// Return the operation to use for the push. Only a backend that
+    /// creates the entire batch atomically can support multiple names.
+    fn create_batch(
+        &self,
+        targets: &[(String, String)],
+        _expected: Option<&str>,
+    ) -> Result<(String, Option<String>), BackendError> {
+        let [(name, change)] = targets else {
+            return Err(BackendError::MutationFailed(
+                "This backend cannot create a batch of bookmarks.".into(),
+            ));
+        };
+        self.create_bookmark(name, change)
+            .map(|summary| (summary, None))
+    }
     fn push_bookmarks(&self, bookmarks: &[String], remote: &str) -> Result<String, BackendError>;
     /// `jj bookmark create <name> -r <change>` for a derived head
     /// bookmark, run before the pushes so the branch exists to push; the
@@ -819,6 +860,14 @@ pub fn plan_submit(
         segments.push(segment);
     }
     let mut plan = SubmitPlan {
+        guard: snapshot
+            .git_remotes
+            .iter()
+            .find(|r| r.name == repo.remote)
+            .map(|r| SubmitGuard {
+                destination: r.clone(),
+                operation: snapshot.operations.first().map(|op| op.id.clone()),
+            }),
         head_bookmark,
         remote: repo.remote.clone(),
         base_branch: base_branch.to_owned(),
@@ -912,6 +961,14 @@ pub fn execute_submit(
             plan.blockers.join("; ")
         )));
     }
+    let guard = plan
+        .guard
+        .as_ref()
+        .filter(|g| g.destination.name == plan.remote)
+        .ok_or_else(|| {
+            ForgeError::Plan("Refresh the publish plan to confirm the destination.".into())
+        })?;
+    let mut operation = guard.operation.clone();
     let mut steps: Vec<SubmitStep> = plan
         .actions
         .iter()
@@ -929,6 +986,33 @@ pub fn execute_submit(
 
     let mut index = 0;
     while index < steps.len() && !failed {
+        if matches!(steps[index].action, SubmitAction::CreateBookmark { .. }) {
+            let targets: Vec<_> = steps[index..]
+                .iter()
+                .map_while(|step| match &step.action {
+                    SubmitAction::CreateBookmark { bookmark, change } => {
+                        Some((bookmark.clone(), change.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let (status, detail) = match vcs.create_batch(&targets, operation.as_deref()) {
+                Ok((summary, next)) => {
+                    operation = next;
+                    (SubmitStepStatus::Done, summary)
+                }
+                Err(err) => {
+                    failed = true;
+                    (SubmitStepStatus::Failed, err.to_string())
+                }
+            };
+            for step in &mut steps[index..index + targets.len()] {
+                step.status = status;
+                step.detail = Some(detail.clone());
+            }
+            index += targets.len();
+            continue;
+        }
         // The batched push: every push action succeeds or fails as one
         // operation, exactly like `jj git push -b a -b b`. The plan lists
         // its pushes together.
@@ -944,29 +1028,30 @@ pub fn execute_submit(
                     _ => unreachable!(),
                 })
                 .collect();
-            let (status, detail) = match vcs.push_bookmarks(&names, &plan.remote) {
-                Ok(summary) => (SubmitStepStatus::Done, summary),
-                Err(err) => {
-                    failed = true;
-                    // The lease held: when the branch that had moved is one
-                    // that was taken over, its author pushed to it again.
-                    let taken: Vec<TakenOver> = plan
-                        .segments
-                        .iter()
-                        .filter_map(|segment| segment.taken_over.clone())
-                        .collect();
-                    let refusal = err.to_string();
-                    let detail = match crate::takeover::pushed_to_again(
-                        &refusal,
-                        &taken,
-                        "publish again",
-                    ) {
-                        Some(story) => format!("{refusal}. {story}"),
-                        None => refusal,
-                    };
-                    (SubmitStepStatus::Failed, detail)
-                }
-            };
+            let (status, detail) =
+                match vcs.push_confirmed(&names, &guard.destination, operation.as_deref()) {
+                    Ok(summary) => (SubmitStepStatus::Done, summary),
+                    Err(err) => {
+                        failed = true;
+                        // The lease held: when the branch that had moved is one
+                        // that was taken over, its author pushed to it again.
+                        let taken: Vec<TakenOver> = plan
+                            .segments
+                            .iter()
+                            .filter_map(|segment| segment.taken_over.clone())
+                            .collect();
+                        let refusal = err.to_string();
+                        let detail = match crate::takeover::pushed_to_again(
+                            &refusal,
+                            &taken,
+                            "publish again",
+                        ) {
+                            Some(story) => format!("{refusal}. {story}"),
+                            None => refusal,
+                        };
+                        (SubmitStepStatus::Failed, detail)
+                    }
+                };
             for step in &mut steps[index..index + run] {
                 step.status = status;
                 step.detail = Some(detail.clone());
@@ -978,10 +1063,7 @@ pub fn execute_submit(
         let step = &mut steps[index];
         let result: Result<(String, Option<PrSummary>), ForgeError> = match &step.action {
             SubmitAction::Push { .. } => unreachable!("pushes run as one batch above"),
-            SubmitAction::CreateBookmark { bookmark, change } => vcs
-                .create_bookmark(bookmark, change)
-                .map(|summary| (summary, None))
-                .map_err(|err| ForgeError::Plan(err.to_string())),
+            SubmitAction::CreateBookmark { .. } => unreachable!("bookmarks run as one batch above"),
             SubmitAction::CreatePr {
                 bookmark,
                 base,
@@ -1065,15 +1147,7 @@ pub fn execute_submit(
             }
             Err(err) => {
                 step.status = SubmitStepStatus::Failed;
-                step.detail = Some(match err {
-                    // A bookmark step's error is the backend's own story.
-                    ForgeError::Plan(message)
-                        if matches!(step.action, SubmitAction::CreateBookmark { .. }) =>
-                    {
-                        message
-                    }
-                    other => other.to_string(),
-                });
+                step.detail = Some(err.to_string());
                 failed = true;
             }
         }
