@@ -5,6 +5,32 @@
 use super::*;
 use std::sync::Weak;
 
+/// Keep long, unwrapped fixed-pitch lines in small overlapping windows.
+/// The byte and column indices coincide only for ASCII after tab expansion.
+/// GPUI shapes wrapped and multi-byte text as before, with its own glyph
+/// widths and cluster boundaries. Overscan keeps ligatures at a window
+/// edge outside the viewport and shares shapes during short pans.
+pub(super) fn visible_span(
+    line: &crate::diff::model::Line,
+    span: Range<usize>,
+    pan: f32,
+    width: f32,
+    ch: f32,
+) -> (Range<usize>, f32) {
+    const STEP: usize = 128;
+    if span.len() <= 2048
+        || span.len() != line.text.len()
+        || line.text.len() != line.cols as usize
+        || ch <= 0.
+    {
+        return (span, -pan);
+    }
+    let from = ((pan / ch) as usize / STEP).saturating_sub(1) * STEP;
+    let until = (((pan + width) / ch).ceil() as usize).next_multiple_of(STEP) + STEP;
+    let from = from.min(span.end);
+    (from..until.min(span.end), from as f32 * ch - pan)
+}
+
 type Fragment = (LineId, usize, usize, bool);
 struct Shape {
     line: ShapedLine,

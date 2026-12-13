@@ -378,7 +378,8 @@ pub struct DiffSurface {
     scroll_y: f32,
     /// Horizontal offset per file: long lines pan sideways within their
     /// own file, so one wide file never leaves the others scrolled blank.
-    pan: Vec<f32>,
+    /// With no explicit offset a single giant replacement opens at the edit.
+    pan: Vec<Option<f32>>,
     selection: Option<Selection>,
     drag: Drag,
     thumb_hover: bool,
@@ -540,7 +541,7 @@ impl DiffSurface {
         if keep_position {
             // Same comparison: keep which files are folded and how far
             // each is panned, by path.
-            let kept: HashMap<&str, (bool, f32)> = self
+            let kept: HashMap<&str, (bool, Option<f32>)> = self
                 .doc
                 .files
                 .iter()
@@ -554,7 +555,7 @@ impl DiffSurface {
                 .unzip();
         } else {
             self.collapsed = vec![false; files];
-            self.pan = vec![0.; files];
+            self.pan = vec![None; files];
             self.scroll_y = 0.;
             self.reading_y = None;
             self.active_file = 0;
@@ -747,7 +748,7 @@ impl DiffSurface {
         self.wrap = wrap;
         self.font_size = size;
         self.metrics = None;
-        self.pan.fill(0.);
+        self.pan.fill(None);
         self.shaped.clear();
         self.refold(cx);
         self.scroll_y = self.layout().tops[row];
@@ -1068,15 +1069,45 @@ impl DiffSurface {
     /// A file's pan offset, held inside its current range (the range
     /// moves with the window width and the layout).
     fn pan_of(&self, file: usize) -> f32 {
-        self.pan
-            .get(file)
-            .map_or(0., |pan| pan.clamp(0., self.max_pan(file)))
+        let max = self.max_pan(file);
+        if max <= 0. {
+            return 0.;
+        }
+        if let Some(Some(pan)) = self.pan.get(file) {
+            return pan.clamp(0., max);
+        }
+        let (Some(geo), Some(metrics), Some(model)) =
+            (self.geo, self.metrics.as_ref(), self.doc.files.get(file))
+        else {
+            return 0.;
+        };
+        if model.max_cols > 2048 && model.lines.len() == 2 && model.added == 1 && model.removed == 1
+        {
+            // A minified file may have hundreds of thousands of identical
+            // columns before its only edit. Leave short lines at the left
+            // edge and respect any manual pan, including a return to zero.
+            for id in model.lines.clone() {
+                let line = &self.doc.lines[id as usize];
+                if let Some(change) = line
+                    .changed
+                    .first()
+                    .filter(|_| line.text.len() == line.cols as usize)
+                {
+                    let x = change.start as f32 * metrics.ch;
+                    let width = self.code_width(&geo, file);
+                    if x > width - THUMB_ZONE - CODE_PAD_L - CODE_PAD_R {
+                        return (x - width / 3.).clamp(0., max);
+                    }
+                }
+            }
+        }
+        0.
     }
 
     fn set_pan(&mut self, file: usize, pan: f32) {
         let max = self.max_pan(file);
         if let Some(slot) = self.pan.get_mut(file) {
-            *slot = pan.clamp(0., max);
+            *slot = Some(pan.clamp(0., max));
         }
     }
 
@@ -1545,6 +1576,14 @@ impl DiffSurface {
                 let range =
                     self.layout()
                         .fragment(id, part, self.doc.lines[id as usize].text.len());
+                let file = self.layout().file_of(row);
+                let (range, dx) = shaping::visible_span(
+                    &self.doc.lines[id as usize],
+                    range,
+                    self.pan_of(file),
+                    self.code_width(&geo, file),
+                    metrics.ch,
+                );
                 if range.is_empty() {
                     return (
                         Pos {
@@ -1554,12 +1593,11 @@ impl DiffSurface {
                         side,
                     );
                 }
-                let pan = self.pan_of(self.layout().file_of(row));
                 let start = range.start;
                 let line = self
                     .shaped
                     .code(&self.doc, id, range, metrics, &theme, window);
-                start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L - pan)))
+                start + line.closest_index_for_x(px(x - (code_x + CODE_PAD_L + dx)))
             }
             _ => 0,
         };
@@ -2197,7 +2235,7 @@ impl DiffSurface {
                         _ => continue,
                     };
                     let top = row_y(row);
-                    let origin_x = code_x + CODE_PAD_L - pans[layout.file_of(row) - first_file];
+                    let pan = pans[layout.file_of(row) - first_file];
                     let line = &lines[id as usize];
                     let matches = matches_at(find, layout.file_of(row), Some(id));
                     let first_part = ((geo.top - top) / layout.line_h) as usize;
@@ -2206,6 +2244,9 @@ impl DiffSurface {
                     for part in first_part..last_part {
                         let y = top + part as f32 * layout.line_h;
                         let span = layout.fragment(id, part, line.text.len());
+                        let (span, dx) =
+                            shaping::visible_span(line, span, pan, end - code_x, metrics.ch);
+                        let origin_x = code_x + CODE_PAD_L + dx;
                         let text = (!span.is_empty())
                             .then(|| shaped.code(doc, id, span.clone(), metrics, theme, window));
                         let x_at = |index: usize| {
@@ -2245,8 +2286,18 @@ impl DiffSurface {
                         for range in &line.changed {
                             highlight(range, word);
                         }
-                        for index in matches.clone() {
+                        // A one-character search can match nearly every
+                        // column in a bundle. Visit only intersecting hits.
+                        let skip = find[matches.clone()].partition_point(|m| {
+                            m.line
+                                .as_ref()
+                                .is_some_and(|(_, range)| range.end as usize <= span.start)
+                        });
+                        for index in matches.start + skip..matches.end {
                             if let Some((_, range)) = &find[index].line {
+                                if range.start as usize >= span.end {
+                                    break;
+                                }
                                 highlight(
                                     range,
                                     Theme::fade(
@@ -3463,6 +3514,77 @@ mod tests {
             let row = s.layout().row_of_line(0, 130).unwrap();
             let y = s.layout().tops[row] - s.scroll_y;
             assert!((0.0..s.geo.unwrap().height()).contains(&y));
+        });
+    }
+
+    #[gpui::test]
+    fn giant_line_opens_at_the_edit_and_hits_and_copies_source_columns(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use jiji_core::snapshot::{
+            DiffLineKind::{Added, Removed},
+            FileDiffContent,
+        };
+        let dir = crate::testing::scratch("diff-minified");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let half = "a,".repeat(32_768);
+        let old = format!("\t{half}3{half}last");
+        let new = format!("\t{half}4{half}last");
+        let changed = half.len() + 4; // displayed tab
+        let mut diff = diff_of(&[("bundle.js", None, &[])]);
+        diff.files[0].status = FileStatus::Modified;
+        let FileDiffContent::Text { hunks, .. } = &mut diff.files[0].content else {
+            unreachable!()
+        };
+        hunks[0].old_start = 1;
+        hunks[0].lines =
+            jiji_core::intraline::refine_lines(&[(Removed, old), (Added, new.clone())]);
+        let doc = Prepared::new(Arc::new(diff));
+        surface.update(cx, |s, cx| s.set_doc(&doc, false, cx));
+        for split in [false, true] {
+            surface.update(cx, |s, cx| s.set_split(split, cx));
+            cx.run_until_parked();
+            let at = surface.read_with(cx, |s, _| {
+                let geo = s.geo.unwrap();
+                let metrics = s.metrics.as_ref().unwrap();
+                let width = s.code_width(&geo, 0);
+                let pan = s.pan_of(0);
+                assert!(pan > 1000.);
+                let dx = changed as f32 * metrics.ch - pan;
+                assert!(dx > 0. && dx < width);
+                let row = s.layout().row_of_line(0, 1).unwrap();
+                let start = if split { geo.right_code } else { geo.full_code };
+                point(
+                    px(start + CODE_PAD_L + dx),
+                    px(geo.top + s.layout().tops[row] + 3.),
+                )
+            });
+            cx.simulate_click(at, gpui::Modifiers::none());
+            surface.update(cx, |s, _| {
+                let mut selection = s.selection.unwrap();
+                assert_eq!(selection.anchor.col, changed);
+                selection.head.col += 1;
+                s.selection = Some(selection);
+                assert_eq!(s.selected_text().as_deref(), Some("4"));
+            });
+        }
+        surface.update(cx, |s, cx| {
+            s.set_pan(0, 0.);
+            assert_eq!(s.pan_of(0), 0.);
+            assert_eq!(s.set_find("last", cx), 2);
+            s.reveal_match(cx);
+            assert!(s.pan_of(0) > 0.);
+            let line = &s.doc.lines[1];
+            let (range, _) = shaping::visible_span(
+                line,
+                0..line.text.len(),
+                s.pan_of(0),
+                s.code_width(&s.geo.unwrap(), 0),
+                s.metrics.as_ref().unwrap().ch,
+            );
+            assert!(range.len() <= 1024 && range.end == line.text.len());
+            assert_eq!(line.source_slice(0..line.text.len()), new);
         });
     }
 
