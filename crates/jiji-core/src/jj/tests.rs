@@ -5139,24 +5139,21 @@ fn publish_bookmarks_share_one_undo_and_check_the_whole_batch_before_writing() {
     let before = backend.open(path).unwrap();
     let wc = &before.working_copy;
     let parent = &node_by_description(&before, "release: cut 1.0").id;
-    let expected = Some(before.operations[0].id.as_str());
+    let expected = before.operations[0].id.as_str();
     let first = ("feature".to_owned(), parent.clone());
     for bad in ["feature", "feature/x", "HEAD", "x..y", "bad@name", "-v"] {
         let targets = [first.clone(), (bad.into(), wc.clone())];
         assert!(
             backend
-                .create_publish_bookmarks(path, &targets, expected)
+                .create_publish_bookmarks(path, &targets, Some(expected))
                 .is_err(),
             "{bad}"
         );
-        assert_eq!(
-            backend.open(path).unwrap().operations[0].id,
-            expected.unwrap()
-        );
+        assert_eq!(backend.open(path).unwrap().operations[0].id, expected);
     }
     let good = [first, ("review/final".into(), wc.clone())];
     let outcome = backend
-        .create_publish_bookmarks(path, &good, expected)
+        .create_publish_bookmarks(path, &good, Some(expected))
         .unwrap();
     let after = backend.open(path).unwrap();
     assert_eq!(outcome.operation_id.as_ref(), Some(&after.operations[0].id));
@@ -5184,7 +5181,7 @@ fn publish_bookmarks_share_one_undo_and_check_the_whole_batch_before_writing() {
         .iter()
         .any(|b| good.iter().any(|(name, _)| *name == b.name)));
     assert!(backend
-        .create_publish_bookmarks(path, &good, expected)
+        .create_publish_bookmarks(path, &good, Some(expected))
         .is_err());
 }
 

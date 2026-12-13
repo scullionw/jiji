@@ -44,7 +44,7 @@ impl AppModel {
         let ids = ui
             .selected_range
             .as_deref()
-            .unwrap_or_else(|| ui.selected_node.as_slice());
+            .unwrap_or(ui.selected_node.as_slice());
         ids.iter()
             .map(|id| find_node(snapshot, id).map(|n| n.commit_id.clone()))
             .collect::<Option<Vec<_>>>()
