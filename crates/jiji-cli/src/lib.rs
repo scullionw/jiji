@@ -5,6 +5,7 @@ mod file;
 mod gerrit;
 mod mcp;
 mod output;
+mod remote;
 mod review;
 mod skill;
 mod vcs;
@@ -155,6 +156,9 @@ pub fn run_with_tool(
 
 fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     let command = cli.command.unwrap_or(Command::Open { path: None });
+    if let Command::Remote(action) = command {
+        return remote::execute(action, out);
+    }
     if let Command::Skill { install_to } = command {
         return skill::run(install_to.as_deref(), out);
     }
@@ -464,6 +468,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         | Command::Clone { .. }
         | Command::Open { .. }
         | Command::Auth { .. }
+        | Command::Remote(_)
         | Command::Tool(_) => {
             unreachable!()
         }

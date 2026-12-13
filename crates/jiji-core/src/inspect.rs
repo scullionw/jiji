@@ -26,7 +26,7 @@ pub struct History {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Version {
     pub key: FileKey,
     pub bytes: Vec<u8>,

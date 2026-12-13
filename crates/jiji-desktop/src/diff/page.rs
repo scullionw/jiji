@@ -10,7 +10,6 @@ use jiji_core::BackendError;
 
 use super::model::{Expansion, Prepared};
 
-const INLINE_FILES: usize = 8;
 const WINDOW: usize = 128;
 const BEFORE: usize = 24;
 
@@ -26,14 +25,8 @@ impl Page {
     /// the first header and hunk are useful before the rest of the page.
     pub fn first(reader: Arc<dyn Reader>) -> Result<Prepared, BackendError> {
         let count = reader.file_count();
-        let preview = reader.renames_pending() || count > INLINE_FILES;
-        let end = if reader.renames_pending() {
-            0
-        } else if preview {
-            1
-        } else {
-            count
-        };
+        let end = jiji_core::reader::initial_end(count, reader.renames_pending());
+        let preview = reader.renames_pending() || end < count;
         let diff = reader
             .page(0..end, false, &AtomicBool::new(false))?
             .expect("the initial shared read is never cancelled");

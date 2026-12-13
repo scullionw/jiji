@@ -132,7 +132,7 @@ fn drain(mut stream: impl Read + Send + 'static, limit: usize) -> mpsc::Receiver
     receive
 }
 
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
     #[cfg(unix)]
     {
         use rustix::process::{kill_process_group, Pid, Signal};
@@ -149,6 +149,19 @@ fn stop(child: &mut Child) {
     let _ = child.kill();
 }
 
+pub(crate) fn isolate(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+}
+
 /// Capture at most limit bytes per stream. Dropping the caller's UI
 /// should set cancel if leaving a running command behind is undesirable.
 pub fn run(
@@ -161,16 +174,7 @@ pub fn run(
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "Cancelled"));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    isolate(command);
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()

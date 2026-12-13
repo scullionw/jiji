@@ -26,6 +26,7 @@ pub mod overview;
 pub mod gerrit;
 pub mod process;
 pub mod reader;
+pub mod remote;
 pub mod request;
 pub mod review;
 pub mod settings;

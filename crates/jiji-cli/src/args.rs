@@ -24,6 +24,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run the SSH workspace helper on standard input and output
+    #[command(subcommand)]
+    Remote(crate::remote::Remote),
     /// List recorded workstreams, bases, workspaces and changes needing attention
     Overview {
         /// Include this many more mutable changes beyond the first 500

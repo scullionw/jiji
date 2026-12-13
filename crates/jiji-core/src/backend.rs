@@ -121,7 +121,7 @@ pub fn git_root_for(path: &Path) -> Option<std::path::PathBuf> {
 pub const LANDED_LEFT_IN_PLACE: &str = "Left ";
 
 /// A graph selection (never a revset) or a saved entry's full ID.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArchiveAction {
     Hide { change: String, stack: bool },
     Unhide(String),

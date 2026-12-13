@@ -14,6 +14,7 @@ pub struct Completion {
     pub caret: usize,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Candidate {
     key: String,
     label: String,
@@ -22,7 +23,7 @@ struct Candidate {
     arguments: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct RevsetIndex {
     entries: Vec<Candidate>,
     pub configured: Option<String>,

@@ -169,7 +169,7 @@ pub struct Document {
     pub(crate) files: Vec<Patch>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Patch {
     pub path: String,
     pub identity: String,

@@ -194,6 +194,9 @@ pub struct JjBackend {
     /// Where user-level jj config comes from. The default discovers it like
     /// the jj CLI; tests pin it so they never read the developer's machine.
     user_config: UserConfigSource,
+    // A remote client may have spent time on a stale graph before this
+    // request arrived. Match under the write lock, including after sync.
+    required_operation: Option<String>,
     operations: operations::Cache,
     diff_reads: diff::ReadCache,
 }
@@ -208,9 +211,43 @@ impl JjBackend {
     pub fn with_user_config(user_config: UserConfigSource) -> Self {
         Self {
             user_config,
+            required_operation: None,
             operations: operations::Cache::default(),
             diff_reads: diff::ReadCache::default(),
         }
+    }
+
+    pub(crate) fn for_remote_write(&self, expected: String) -> Self {
+        Self {
+            required_operation: Some(expected),
+            ..Self::with_user_config(self.user_config.clone())
+        }
+    }
+
+    pub(crate) fn init_remote(&self, root: &Path) -> Result<(), BackendError> {
+        if root.join(".git").is_dir() {
+            return self.init_colocated(root);
+        }
+        if root.ancestors().any(|dir| {
+            [".git", ".jj"]
+                .iter()
+                .any(|name| dir.join(name).symlink_metadata().is_ok())
+        }) {
+            return Err(BackendError::MutationFailed(
+                "Choose an existing Git root or a folder outside another checkout.".into(),
+            ));
+        }
+        let settings = load_user_settings(&self.user_config)?;
+        Workspace::init_colocated_git(
+            &settings,
+            root,
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .block_on()
+        .map_err(mutation_err)?;
+        std::fs::write(root.join(".jj/.gitignore"), "/*\n").map_err(mutation_err)?;
+        Ok(())
     }
 
     fn load_workspace(&self, path: &Path) -> Result<Workspace, BackendError> {
@@ -243,6 +280,7 @@ impl JjBackend {
         let workspace = self.load_workspace(path)?;
         let guard = RepoWriteLock::acquire(workspace.repo_path());
         let repo = load_head(&workspace)?;
+        check_operation(&repo, self.required_operation.as_deref())?;
         Ok((guard, workspace, repo))
     }
 
@@ -257,6 +295,7 @@ impl JjBackend {
         let (guard, mut workspace, repo) = self.load_repo_for_write(path)?;
         let repo = sync_workspace(&mut workspace, repo)?;
         check_operation(&repo, expected)?;
+        check_operation(&repo, self.required_operation.as_deref())?;
         Ok((guard, workspace, repo))
     }
 

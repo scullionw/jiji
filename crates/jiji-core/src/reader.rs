@@ -10,6 +10,18 @@ use crate::review::Document;
 use crate::snapshot::{ChangeDiff, FileDiff};
 use crate::BackendError;
 
+/// Read small changes in full. Above eight paths a single file is enough
+/// to start reading while the desktop schedules the surrounding window.
+pub fn initial_end(count: usize, provisional: bool) -> usize {
+    if provisional {
+        0
+    } else if count > 8 {
+        1
+    } else {
+        count
+    }
+}
+
 pub trait Reader: Send + Sync {
     fn file_count(&self) -> usize;
     fn path(&self, index: usize) -> Option<&str>;

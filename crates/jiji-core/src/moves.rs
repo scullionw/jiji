@@ -12,21 +12,23 @@ const MAX_LINES: usize = 100_000;
 const MAX_TEXT: usize = 12 << 20;
 const MAX_BLOCKS: usize = 2048;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub struct Location {
     pub file: usize,
     pub added: bool,
     pub line: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Link {
     pub start: Location,
     pub other: Location,
     pub lines: u32,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MovedBlocks {
     links: Vec<Link>,
 }

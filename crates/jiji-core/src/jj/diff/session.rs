@@ -63,7 +63,7 @@ impl ReadCache {
 
 /// Counts refer to complete text changes. A binary contributes no lines.
 /// A conflict has no single text result to count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiffStat {
     Text { added: u32, removed: u32 },
     Binary,

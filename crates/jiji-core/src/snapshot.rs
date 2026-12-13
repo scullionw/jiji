@@ -159,7 +159,7 @@ pub struct TakeOverRequest<'a> {
 }
 
 /// jj may send distinct hunks of the same file to several ancestors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AbsorbTarget {
     pub id: String,
     pub summary: String,
@@ -168,7 +168,7 @@ pub struct AbsorbTarget {
     pub more: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AbsorbPreview {
     pub operation: String,
     pub targets: Vec<AbsorbTarget>,
@@ -180,7 +180,7 @@ pub struct AbsorbPreview {
 
 /// One metadata rewrite. Separating a divergent copy is pinned to the
 /// operation in which the user compared the copies.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum MetadataEdit<'a> {
     Describe(&'a str),
     /// A draft based on an exact version of the change.
@@ -194,7 +194,7 @@ pub enum MetadataEdit<'a> {
 }
 
 /// Rebase a stack, move just the selection, or insert it into another stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RebaseMode {
     Stack,
     Only,
@@ -217,7 +217,7 @@ impl RebaseMode {
 }
 
 /// One request supplies both the preview and its operation-pinned execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RebaseRequest {
     /// A linear run, newest first. Only its oldest member may be a merge.
     pub sources: Vec<String>,
@@ -240,7 +240,7 @@ impl RebaseRequest {
 }
 
 /// Changes affected by the rebase, including those outside the visible graph.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct RebasePreview {
     /// Dependent changes outside the selection, including the insertion point.
     pub descendants: usize,
@@ -568,7 +568,7 @@ pub enum ConflictSide {
 }
 
 /// A choice for one region in file order. Side indices are zero-based.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RegionChoice {
     Side(usize),
     Both,
