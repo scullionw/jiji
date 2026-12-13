@@ -132,8 +132,12 @@ two small descendant changes are added after the repack.
   counts and move detection on a separate reader. `after_count` opens
   the larger preview on that reader and verifies the result against the
   immediate expansion. It reuses exact jj line ranges when available.
-- **Desktop.** Each process starts with an empty profile. `first_draw`
-  begins at process entry. Cached returns require a prepared cache hit,
+- **Desktop.** Each process starts with an empty profile. `first_paint`
+  and `first_text_paint` run from process entry to painting the requested
+  revision and its first text respectively. Startup can paint outside
+  the synthetic frame pump. `first_draw` and `first_content` include
+  completion of those frames only when the pump timed them. Check the
+  sample counts. Cached returns require a prepared cache hit,
   installation of the selected revision and a matching GPUI window draw.
   `cached_draw` times just that draw. `cached_input` includes dispatch,
   installation and waiting for the synthetic frame pump. Each of the
@@ -160,13 +164,20 @@ two small descendant changes are added after the repack.
   The exception is `repeated`, a generated line with 4,194,341 copies of
   `a`. It explicitly expands the file, searches for `A`, requires the
   full count and checks that Shift-Enter reaches the last match and
-  triggers another draw. The background search can continue. The macOS
-  `peak_MiB` is the process high-water mark reported by `time -l`.
+  triggers another draw. Both this case and `unicode` (299,000 bytes of
+  mixed ASCII, CJK and emoji before the search term) toggle wrapping
+  before resize. `wrap_layout` and `resize_layout` time line breaking.
+  `wrap_draw` and `wrap_input` include the matching draw. Background
+  search can continue. `peak_MiB` is the macOS process high-water mark
+  reported by `time -l`.
 - **Interpretation.** `--hz` paces an offscreen frame pump. The numbers
   exclude physical input, composition and scanout. The p95 is nearest
   rank, so it is the slowest sample for groups of fewer than 20. CI
   checks correctness and the 50 ms warm backend budget, and uploads the
   traces. The other budgets are opt-in for comparable hardware.
+  `--frame-budget` checks cached and scrolling draws. `--input-budget`
+  checks each interaction separately, including expansion, wrapping,
+  resizing and Find. Neither covers process startup.
   Headless timing requires both `JIJI_HEADLESS=1` and `JIJI_TIMINGS=1`.
 
 ### Results after paging, virtual lists and cache limits

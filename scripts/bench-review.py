@@ -12,12 +12,13 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("tiny", "wide", "dense", "beyond", "single", "large", "rename", "stack",
-         "media", "conflict", "minified", "repeated", "history", "clean")
+         "media", "conflict", "minified", "repeated", "unicode", "history", "clean")
 # The pinned source fixture is opt-in. CI and release archives can lack history.
 ALL_CASES = (*CASES, "real")
-JUMP_CASES = ("tiny", "wide", "dense", "beyond", "single", "rename", "minified", "history")
+JUMP_CASES = ("tiny", "wide", "dense", "beyond", "single", "rename", "minified", "unicode", "history")
 SCROLLABLE = {"wide", "dense", "beyond", "single", "rename", "media", "real"}
 EXPANDED = {"large", "repeated"}
+WRAPPED = {"repeated", "unicode"}
 REPEATED = 4 * 1024 * 1024 + 37
 QUERY = "VALUE"
 
@@ -90,7 +91,8 @@ def check_jump(stderr, case, targets, timings):
     target, initial = targets
     events, draws = read_trace(stderr, timings)
     clicks = [e.at for e in events if e.name == "release"]
-    if len(clicks) != 1 or not any(d.at < clicks[0] and d.rev == initial and d.lines for d in draws):
+    if len(clicks) != 1 or not any(e.at < clicks[0] and e.name == "paint"
+                                   and e.rev == initial and e.value for e in events):
         raise RuntimeError(f"{case} needs a visible starting revision and one click")
     click = clicks[0]
     change = [e for e in events if e.rev == target]
@@ -111,7 +113,7 @@ def check_jump(stderr, case, targets, timings):
 
 def check_trace(stderr, case, targets, timings):
     events, draws = read_trace(stderr, timings)
-    inputs = [e for e in events if e.name in ("down", "up", "expand", "scroll", "resize", "type")]
+    inputs = [e for e in events if e.name in ("down", "up", "expand", "scroll", "wrap", "resize", "type")]
     stack = case == "stack"
     arrows = ["down"] * 17 + ["up"] * 8 if stack else ["down", "up"] * 6
     actions = [*arrows]
@@ -120,25 +122,49 @@ def check_trace(stderr, case, targets, timings):
             actions.append("expand")
         if case in SCROLLABLE:
             actions.extend(["scroll", "scroll"])
+        if case in WRAPPED:
+            actions.append("wrap")
         actions.extend(["resize", "type"])
     if [e.name for e in inputs] != actions:
         raise RuntimeError(f"{case} did not receive the expected input sequence")
 
-    def presented(rev, after, before, text=True):
+    def presented(rev, after, before, text=True, laid_out=0):
         for draw in draws:
-            if after <= draw.start and draw.at < before and draw.rev == rev and (draw.lines or not text):
+            if (after <= draw.start and laid_out <= draw.at < before
+                    and draw.rev == rev and (draw.lines or not text)):
                 return draw
         raise RuntimeError(f"{case} never painted {rev} between {after} and {before} µs")
 
     working = targets[0]
-    append(timings, "first_draw", presented(working, 0, inputs[0].at, False).at)
-    if case not in EXPANDED:
-        append(timings, "first_content", presented(working, 0, inputs[0].at).at)
+    # macOS sometimes draws the first content on its own before the next
+    # pump tick. Record that paint without inventing a draw duration.
+    for text, paint_key, draw_key in [(False, "first_paint", "first_draw"),
+                                      (True, "first_text_paint", "first_content")]:
+        if text and case in EXPANDED:
+            continue
+        first = next((e for e in events if e.at < inputs[0].at and e.name == "paint"
+                      and e.rev == working and (e.value or not text)), None)
+        if not first:
+            raise RuntimeError(f"{case} never painted {working} before the first input")
+        append(timings, paint_key, first.at)
+        pumped = next((d for d in draws if d.start <= first.at <= d.at < inputs[0].at
+                       and d.rev == working and (d.lines or not text)), None)
+        if pumped:
+            append(timings, draw_key, pumped.at)
     row = 0
     scroll_y = 0
     for i, key in enumerate(inputs):
         end = inputs[i + 1].at if i + 1 < len(inputs) else math.inf
         during = [e for e in events if key.at <= e.at < end]
+        laid_out = 0
+        if case in WRAPPED and key.name in ("wrap", "resize"):
+            measured = next((e for e in during if e.name == "wrap-start" and e.rev == working), None)
+            wrapped = next((e for e in during if measured and e.at > measured.at
+                            and e.name == "wrap-end" and e.rev == working and e.value > 1000), None)
+            if not wrapped:
+                raise RuntimeError(f"{case} didn't lay out continuation rows on {key.name}")
+            laid_out = wrapped.at
+            append(timings, key.name + "_layout", wrapped.at - measured.at)
         if key.name in ("down", "up"):
             row += 1 if key.name == "down" else -1
             selected = [e for e in during if e.name == "select"]
@@ -170,7 +196,7 @@ def check_trace(stderr, case, targets, timings):
             # Stop on the actual resize, before the script restores the
             # pointer and potentially causes an unrelated redraw.
             render = next((e for e in during if e.name == "render" and e.value == key.value), None)
-            paint = next((e for e in during if render and e.at >= render.at
+            paint = next((e for e in during if render and e.at >= max(laid_out, render.at)
                           and e.name == "paint" and e.rev == working), None)
             if not paint:
                 raise RuntimeError(f"{case} did not paint the resized viewport")
@@ -186,6 +212,8 @@ def check_trace(stderr, case, targets, timings):
                 if not finished:
                     raise RuntimeError(f"{case} didn't search for the complete query")
                 after = finished.at
+                if case == "unicode" and finished.value != 1:
+                    raise RuntimeError("Find missed the final word on the Unicode line")
                 if case == "repeated":
                     if finished.value != REPEATED:
                         raise RuntimeError(f"Find counted {finished.value} of {REPEATED} matches")
@@ -195,7 +223,7 @@ def check_trace(stderr, case, targets, timings):
                         raise RuntimeError("Shift-Enter did not reach the final match")
                     presented(working, last.at, end)
                     end = last.at
-            draw = presented(working, after, end)
+            draw = presented(working, after, end, laid_out=laid_out)
             if key.name == "scroll":
                 if draw.y <= scroll_y:
                     raise RuntimeError(f"{case} did not advance after scrolling")
@@ -221,6 +249,8 @@ def frames(app, repo, data, env, timings, targets, hz, traces, jump):
             script.extend(["click=708,783", "wait=600"])
         if repo.name in SCROLLABLE:
             script.extend(["scroll=900,540,0,-150", "scroll=900,540,0,-210"])
+        if repo.name in WRAPPED:
+            script.extend(["click=1163,85", "wait=400"])
         script.extend(["resize=1220,760", "key=cmd-f", f"type={query(repo.name)}", "wait=900"])
         if repo.name == "repeated":
             script.extend(["key=shift-enter", "wait=400"])
@@ -249,7 +279,7 @@ def main():
     parser.add_argument("--fresh", type=int, default=1, help="fresh backends per case")
     parser.add_argument("--hz", type=int, choices=(60, 120), help="pace the headless frame pump")
     parser.add_argument("--frame-budget", type=float, help="maximum cached draw and scroll p95 in ms")
-    parser.add_argument("--input-budget", type=float, help="maximum cached input, jump and burst p95 in ms")
+    parser.add_argument("--input-budget", type=float, help="maximum p95 per scripted interaction in ms")
     parser.add_argument("--packed", action="store_true", help="pack the fixture objects before measurement")
     parser.add_argument("--jump", action="store_true", help="click an uncached change instead of testing returns")
     parser.add_argument("--desktop", type=int, default=0, help="headless processes per case")
@@ -338,7 +368,9 @@ def main():
             for stage, row in summary.items():
                 print(f"{case:8} {stage:21} {row['n']:6d}  {row['median']:11.3f}  {row['p95']:9.3f}", flush=True)
             for limit, stages in [(args.frame_budget, ("cached_draw", "scroll_draw")),
-                                  (args.input_budget, ("cached_input", "burst_last", "jump_input"))]:
+                                  (args.input_budget, ("cached_input", "burst_last", "jump_input",
+                                                       "expand_input", "scroll_input", "wrap_input",
+                                                       "resize_input", "type_input"))]:
                 for stage in stages:
                     if limit and stage in summary and summary[stage]["p95"] > limit:
                         failures.append(f"{case} exceeded {limit} ms p95 for {stage}")

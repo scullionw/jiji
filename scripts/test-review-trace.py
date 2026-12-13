@@ -33,8 +33,12 @@ class Trace(unittest.TestCase):
         BENCH["check_trace"]("\n".join(self.rows), "stack", self.targets, result)
         return result
 
-    def tiny(self, skip_finish=False, skip_paint=False, repeated=None, back=True):
-        self.draw("c0")
+    def tiny(self, skip_finish=False, skip_paint=False, repeated=None, back=True, initial=None):
+        if initial is None:
+            self.draw("c0")
+        else:
+            self.event("paint", initial, 4)
+            self.event("scroll-y", initial)
         for _ in range(6):
             for name, i in [("down", 1), ("up", 0)]:
                 self.event(name)
@@ -45,8 +49,15 @@ class Trace(unittest.TestCase):
         if repeated is not None:
             self.event("expand")
             self.draw("c0")
+            self.event("wrap")
+            self.event("wrap-start", "c0")
+            self.event("wrap-end", "c0", 1200)
+            self.draw("c0")
         self.event("resize", "-", 1220)
         self.event("render", "-", 1220)
+        if repeated is not None:
+            self.event("wrap-start", "c0")
+            self.event("wrap-end", "c0", 1550)
         self.draw("c0")
         self.event("type")
         self.event("find-start", "-", 1)
@@ -69,12 +80,31 @@ class Trace(unittest.TestCase):
             BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
         return result
 
+    def test_native_startup_accounts_for_a_paint_without_claiming_a_pumped_draw(self):
+        timings = self.tiny(initial="c0")
+        self.assertEqual(timings["first_text_paint"], [0])
+        self.assertNotIn("first_content", timings)
+        self.assertNotIn("first_draw", timings)
+        self.assertEqual(len(timings["cached_draw"]), 6)
+        self.rows.clear()
+        with self.assertRaisesRegex(RuntimeError, "never painted c0"):
+            self.tiny(initial="c1")
+
+    def test_wrap_and_resize_need_new_layouts_on_the_right_revision(self):
+        timings = self.tiny(repeated=BENCH["REPEATED"])
+        self.assertEqual(timings["wrap_layout"], [100])
+        self.assertEqual(timings["resize_layout"], [100])
+        for height in (1200, 1550):
+            trace = "\n".join(self.rows).replace(f"wrap-end,c0,{height}", f"wrap-end,c1,{height}")
+            with self.assertRaisesRegex(RuntimeError, "continuation rows"):
+                BENCH["check_trace"](trace, "repeated", self.targets, {})
+
     def test_common_find_needs_every_hit_and_can_step_to_the_end(self):
         hits = BENCH["REPEATED"]
         self.assertEqual(self.tiny(repeated=hits)["type_input"], [600])
         self.rows.clear()
         with self.assertRaisesRegex(RuntimeError, "counted"):
-            self.tiny(repeated=hits-1)
+            self.tiny(repeated=hits - 1)
         self.rows.clear()
         with self.assertRaisesRegex(RuntimeError, "final match"):
             self.tiny(repeated=hits, back=False)

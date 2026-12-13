@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (files, lines, edits) = match case {
         "tiny" | "history" => (1, 120, 4),
         "real" => (37, 0, 0),
-        "minified" | "repeated" => (1, 1, 1),
+        "minified" | "repeated" | "unicode" => (1, 1, 1),
         "wide" => (500, 500, 1),
         "dense" => (500, 150, 7),
         "beyond" => (1200, 30, 1),
@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match case {
         "real" => fixtures::historical(root, false)?,
         "minified" => fixtures::minified(root, false)?,
-        "repeated" => fs::write(root.join("bundle.txt"), "old\n")?,
+        "repeated" | "unicode" => fs::write(root.join("bundle.txt"), "old\n")?,
         _ => {
             for i in 0..text_files {
                 edit(root, i, lines, 0, false);
@@ -147,6 +147,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match case {
         "real" => fixtures::historical(root, true)?,
         "minified" => fixtures::minified(root, true)?,
+        "unicode" => {
+            let mut text = "abcdefghi中👩‍💻".repeat(13_000);
+            text.push_str(" VALUE\n");
+            fs::write(root.join("bundle.txt"), text)?;
+        }
         "repeated" => {
             let mut text = "a".repeat(4 * 1024 * 1024 + 37);
             text.push('\n');
