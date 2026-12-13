@@ -24,6 +24,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Serve review, diff and workspace tools over MCP stdio for this repository
+    Mcp(crate::mcp::Args),
     /// Open a blocking comparison or editor from jj or Git
     #[command(subcommand)]
     Tool(Tool),

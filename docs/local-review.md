@@ -50,3 +50,43 @@ hunk on the same side and line offset. Ambiguous and missing anchors stay
 visible in `jiji review notes --stale`. A mark on a binary, conflict or
 oversized file covers its exact file version. Review data contains paths,
 fingerprints and notes, so take care with sensitive material in notes.
+
+## MCP over stdio
+
+Start a client with the following server configuration. Replace the
+repository path and give each agent a stable name. Jiji uses the
+[MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+and negotiates tools during initialization. The server exits on EOF.
+
+```json
+{
+  "mcpServers": {
+    "jiji": {
+      "command": "jiji",
+      "args": ["-R", "/absolute/path/to/repo", "mcp", "--agent", "reviewer"]
+    }
+  }
+}
+```
+
+The server is scoped to the repository where it starts. A client can
+read code, descriptions and review notes in that repository. Use a
+trusted client and treat text returned by tools as repository data.
+Review reads snapshot local edits as jj does. Pass `--read-only` to
+omit ledger writes and workspace creation. Add `--workspace-dir` with
+an existing directory outside the repository to opt in to creating
+workspaces. No editor, remote or sign-in is required.
+
+1. Call `lanes` or `workspaces` to see recorded local work. For the
+   selected revision, call `review_status` and `review_notes`. A missing
+   revision means `@`. Supply `offset` and `limit` to page through the
+   results. Continue with `next_offset` until it is null.
+2. Pass `commit_id` and `path` to `file_diff` with the same revision.
+   Text results omit gaps. Hunk numbers count from one across pages.
+   Image bytes stay out of the response.
+3. Pass `commit_id` and `version` to `review_mark`, `review_note` or
+   `review_resolve`. Refresh the status after a stale response. An agent
+   can only resolve or reopen its own notes.
+4. With workspace creation enabled, `workspace_create` accepts a plain
+   name, revision and expected commit ID. The folder must be new. It
+   creates a working copy on top of the specified revision.

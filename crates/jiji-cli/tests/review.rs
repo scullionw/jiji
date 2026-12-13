@@ -95,3 +95,159 @@ fn reviews_are_shared_across_processes_and_split_uses_the_reviewed_commit() {
     assert_eq!(read(&["status"])["files"][0]["path"], "two");
     assert!(!root.join("with spaces/reviews").exists());
 }
+
+fn mcp(dir: &tempfile::TempDir, options: &[&str], messages: &[Value]) -> Vec<Value> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let root = dir.path();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jiji"))
+        .arg("-R")
+        .arg(root.join("with spaces"))
+        .args(["mcp", "--agent", "audit"])
+        .args(options)
+        .env("JJ_CONFIG", root.join("config.toml"))
+        .env("JIJI_DATA_DIR", root.join("data"))
+        .env("JIJI_OFFLINE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", serde_json::json!({"jsonrpc":"2.0","id":"start","method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}})).unwrap();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    for (i, msg) in messages.iter().enumerate() {
+        let mut request = msg.clone();
+        request["jsonrpc"] = "2.0".into();
+        request["id"] = i.into();
+        writeln!(input, "{request}").unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), messages.len() + 1);
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2025-11-25");
+    for (i, reply) in lines[1..].iter().enumerate() {
+        assert_eq!(reply["id"], i);
+    }
+    lines.into_iter().skip(1).collect()
+}
+
+#[test]
+fn mcp_uses_the_cli_ledger_and_checks_attribution_versions_and_destinations() {
+    use serde_json::json;
+    let dir = fixture();
+    let root = dir.path();
+    let call = |name: &str, args: Value| json!({"method":"tools/call","params":{"name":name,"arguments":args}});
+    let list = json!({"method":"tools/list"});
+    let status = call("review_status", json!({"limit":1}));
+    let responses = mcp(
+        &dir,
+        &["--read-only"],
+        &[
+            list.clone(),
+            status.clone(),
+            call("review_mark", json!({})),
+            call("review_notes", json!({"repo":"/tmp"})),
+            call("workspaces", json!({})),
+            call("lanes", json!({"revset":"@"})),
+        ],
+    );
+    assert!(responses[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    let initial = &responses[1]["result"]["structuredContent"];
+    assert_eq!(initial["total"], 2);
+    assert_eq!(initial["next_offset"], 1);
+    assert_eq!(initial["actor"], "agent:audit");
+    assert_eq!(responses[2]["error"]["code"], -32602);
+    assert_eq!(responses[3]["error"]["code"], -32602);
+    assert_eq!(
+        responses[4]["result"]["structuredContent"]["workspaces"][0]["isCurrent"],
+        true
+    );
+    let graph = &responses[5]["result"]["structuredContent"];
+    assert!(graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["id"] == graph["working_copy"]));
+    let id = &initial["commit_id"];
+    let mark = call(
+        "review_mark",
+        json!({"commit_id":id,"version":0,"path":"two","reviewed":true}),
+    );
+    let args = json!({"commit_id":id,"path":"two"});
+    let dest = root.join("workspaces");
+    std::fs::create_dir(&dest).unwrap();
+    let answers = mcp(
+        &dir,
+        &["--workspace-dir", dest.to_str().unwrap()],
+        &[
+            call("file_diff", args),
+            mark.clone(),
+            mark,
+            call(
+                "review_note",
+                json!({"commit_id":id,"version":1,"path":"two","hunk":1,"line":1,"body":"why?"}),
+            ),
+            call("review_notes", json!({"open":true})),
+            call(
+                "review_resolve",
+                json!({"commit_id":id,"version":2,"id":2,"resolved":true}),
+            ),
+            call(
+                "workspace_create",
+                json!({"commit_id":id,"name":"../outside"}),
+            ),
+            call("workspace_create", json!({"commit_id":id,"name":"feature"})),
+        ],
+    );
+    assert_eq!(
+        answers[0]["result"]["structuredContent"]["file"]["path"],
+        "two"
+    );
+    assert_eq!(answers[1]["result"]["structuredContent"]["version"], 1);
+    assert_eq!(answers[2]["result"]["isError"], true);
+    assert!(answers[2].to_string().contains("plan_stale"));
+    assert_eq!(answers[3]["result"]["structuredContent"]["version"], 2);
+    assert_eq!(
+        answers[4]["result"]["structuredContent"]["notes"][0]["author"],
+        "agent:audit"
+    );
+    assert_eq!(answers[5]["result"]["structuredContent"]["version"], 3);
+    assert_eq!(answers[6]["result"]["isError"], true);
+    assert!(!root.join("outside").exists());
+    assert_eq!(answers[7]["result"]["isError"], false, "{}", answers[7]);
+    assert_eq!(std::fs::read(dest.join("feature/two")).unwrap(), b"next\n");
+    let report: Value = serde_json::from_slice(&run(root, &[]).stdout).unwrap();
+    assert_eq!(report["notes"][0]["resolved"], true);
+    assert_eq!(report["files"][1]["owners"][0], "agent:audit");
+    std::fs::write(root.join("with spaces/two"), b"revised\n").unwrap();
+    let stale = mcp(
+        &dir,
+        &[],
+        &[call(
+            "review_mark",
+            json!({"commit_id":id,"version":3,"path":"two","reviewed":true}),
+        )],
+    );
+    assert!(stale[0].to_string().contains("plan_stale"));
+}

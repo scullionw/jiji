@@ -1,5 +1,6 @@
 //! First-class terminal host for Jiji's shared workflow engine.
 mod args;
+mod mcp;
 mod output;
 mod review;
 mod vcs;
@@ -134,6 +135,7 @@ pub fn run_with_tool(
     if let Some(Command::Tool(request)) = cli.command {
         return tool(request, &args[1..]);
     }
+    // All stdout belongs to the protocol, even on setup failure.
     let mut output = Output { json: cli.json };
     match execute(cli, &mut output) {
         Ok(exit) => exit,
@@ -166,6 +168,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         path,
     };
     match command {
+        Command::Mcp(args) => mcp::serve(&vcs, args),
         Command::Review(args) => review::execute(&vcs, args, out),
         Command::Hide {
             revision,
