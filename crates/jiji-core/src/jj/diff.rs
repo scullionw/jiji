@@ -450,3 +450,59 @@ fn unrenderable_conflict_content(file: &MaterializedFileConflictValue) -> FileDi
         truncated: false,
     }
 }
+
+/// Compare two exact file versions including across a rename. This is a
+/// read-only comparison. It must never be used as an editable selection.
+pub fn compare_files(
+    a: &crate::inspect::Version,
+    b: &crate::inspect::Version,
+) -> Result<ChangeDiff, BackendError> {
+    let part = |side: &crate::inspect::Version| GitDiffPart {
+        mode: (!side.absent).then_some(if side.executable { "100755" } else { "100644" }),
+        hash: String::new(),
+        content: jj_lib::diff_presentation::FileContent {
+            is_binary: !side.absent && side.text().is_none(),
+            contents: side.bytes.as_slice().into(),
+        },
+    };
+    let renamed_from = (a.key.path != b.key.path).then(|| a.key.path.clone());
+    let status = if a.absent {
+        FileStatus::Added
+    } else if b.absent {
+        FileStatus::Removed
+    } else if renamed_from.is_some() {
+        FileStatus::Renamed
+    } else {
+        FileStatus::Modified
+    };
+    let path = RepoPath::from_internal_string(&b.key.path).map_err(snapshot_err)?;
+    let files = if a.bytes == b.bytes
+        && a.absent == b.absent
+        && a.executable == b.executable
+        && renamed_from.is_none()
+    {
+        vec![]
+    } else {
+        let content = diff_parts(
+            path,
+            renamed_from.as_deref(),
+            part(a),
+            part(b),
+            LineCompareMode::Exact,
+            &mut DiffBudget::new(true),
+        )?;
+        vec![FileDiff {
+            path: b.key.path.clone(),
+            status,
+            renamed_from,
+            has_conflict: false,
+            content,
+        }]
+    };
+    Ok(ChangeDiff {
+        id: b.key.commit_id.clone(),
+        from: Some(a.key.commit_id.clone()),
+        files,
+        truncated: false,
+    })
+}

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use super::*;
 
 mod diff_session;
+mod inspection;
 mod review;
 
 /// A backend that ignores this machine's `~/.config/jj`, so tests only

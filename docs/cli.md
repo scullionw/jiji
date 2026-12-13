@@ -1164,3 +1164,18 @@ is mixed into JSON stdout.
 `status` is an inspection command: a successful inspection returns 0 even when
 its displayed landing plan is blocked. `land --dry-run` returns 3 for such a
 plan, making it useful for scripting readiness checks.
+
+## Inspect a file
+
+```sh
+jiji file history src/main.rs --limit 50
+jiji file history -r 'main' src/main.rs --json
+jiji file compare --from @- src/main.rs
+jiji file compare --from @- --from-path old.rs src/new.rs
+```
+
+Both commands snapshot local edits before reading. The history follows
+single-parent copies and renames when the backend finds an unambiguous
+source. Use the full commit IDs from JSON to pin the two sides even
+after a change is rewritten. Each side can contain up to 16 MiB.
+MCP clients can call `file_history` to page through recorded revisions.

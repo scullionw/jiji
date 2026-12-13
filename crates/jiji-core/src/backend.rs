@@ -845,6 +845,44 @@ pub trait RepoBackend: Send + Sync {
         commit_id: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Read this path from an exact tree. A missing entry is a valid side
+    /// of a comparison. A full commit ID can pin a pre-rewrite version.
+    fn file_version(
+        &self,
+        _root: &Path,
+        _revision: &str,
+        _path: &str,
+    ) -> Result<crate::inspect::Version, BackendError> {
+        Err(BackendError::SnapshotFailed(
+            "File inspection is unavailable here".into(),
+        ))
+    }
+
+    fn file_history(
+        &self,
+        _root: &Path,
+        _revision: &str,
+        _path: &str,
+        _limit: usize,
+    ) -> Result<crate::inspect::History, BackendError> {
+        Err(BackendError::SnapshotFailed(
+            "File history is unavailable here".into(),
+        ))
+    }
+
+    /// Rewrite a regular working-copy file or resolve a text conflict.
+    /// Saving requires the exact visible commit that supplied the draft.
+    fn edit_file(
+        &self,
+        _root: &Path,
+        _key: &crate::inspect::FileKey,
+        _text: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "File editing is unavailable here".into(),
+        ))
+    }
+
     /// Annotate one file line by line (`jj file annotate` semantics):
     /// which change introduced each line of `file_path` as the file stands
     /// in `change_id`'s tree. Read-only. Attribution follows jj's

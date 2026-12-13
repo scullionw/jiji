@@ -82,6 +82,8 @@ fn tool(name: &str, description: &str, required: &[&str], optional: &[&str], rea
 
 fn tools(args: &Args) -> Vec<Value> {
     let mut list = vec![
+        tool("file_history","Follow a path through up to 10,000 recorded revisions. An offset skips newer matches.",
+            &["path"],&["revision","offset","limit"],true),
         tool(
             "lanes",
             "Read the recorded local workstreams and graph. Optionally filter nodes with a jj revset.",
@@ -184,6 +186,21 @@ impl Server<'_> {
         let limit = args["limit"].as_u64().unwrap_or(30) as usize;
         let path = string("path");
         let vcs = self.vcs;
+        if name == "file_history" {
+            if offset >= 10_000 {
+                return Err(Error::usage("Start from an older revision"));
+            }
+            let mut history = vcs
+                .backend
+                .file_history(&vcs.path, rev, path, offset + limit)?;
+            history
+                .revisions
+                .drain(..offset.min(history.revisions.len()));
+            let next = (history.truncated && offset + limit < 10_000).then_some(offset + limit);
+            return Ok(
+                json!({"revisions":history.revisions,"truncated":history.truncated,"next_offset":next}),
+            );
+        }
         if matches!(name, "lanes" | "workspaces") {
             let mut snap = if let Some(revset) = args["revset"].as_str() {
                 vcs.backend.open_with(

@@ -24,6 +24,9 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Follow file history or compare a path across revisions
+    #[command(subcommand)]
+    File(crate::file::File),
     /// Serve review, diff and workspace tools over MCP stdio for this repository
     Mcp(crate::mcp::Args),
     /// Open a blocking comparison or editor from jj or Git

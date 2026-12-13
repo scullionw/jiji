@@ -10,6 +10,7 @@
 
 pub mod backend;
 pub mod funcname;
+pub mod inspect;
 pub mod intraline;
 pub mod jj;
 pub(crate) mod merge_tool;

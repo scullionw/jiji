@@ -78,6 +78,8 @@ pub use diff::{tool, DiffSession, DiffStat};
 mod graph;
 pub mod hidden;
 mod history;
+mod inspect;
+pub use diff::compare_files;
 mod hunks;
 mod operations;
 mod rebase;
@@ -919,6 +921,37 @@ impl RepoBackend for JjBackend {
     fn change_evolog(&self, path: &Path, change_id: &str) -> Result<ChangeEvolog, BackendError> {
         let (_workspace, repo) = self.load_repo_at_head(path)?;
         build_change_evolog(&repo, change_id)
+    }
+
+    fn file_version(
+        &self,
+        root: &Path,
+        revision: &str,
+        path: &str,
+    ) -> Result<crate::inspect::Version, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(root)?;
+        inspect::version(&workspace, &repo, revision, path)
+    }
+
+    fn file_history(
+        &self,
+        root: &Path,
+        revision: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<crate::inspect::History, BackendError> {
+        let (workspace, repo) = self.load_repo_at_head(root)?;
+        inspect::history(&workspace, &repo, revision, path, limit)
+    }
+
+    fn edit_file(
+        &self,
+        root: &Path,
+        key: &crate::inspect::FileKey,
+        text: &str,
+    ) -> Result<MutationOutcome, BackendError> {
+        let (_guard, mut workspace, repo) = self.begin_mutation(root, None)?;
+        inspect::save(&mut workspace, &repo, key, text)
     }
 
     fn file_annotate(
