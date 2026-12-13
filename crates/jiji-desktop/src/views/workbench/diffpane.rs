@@ -211,6 +211,14 @@ impl DiffState {
         self.travel = Some((now, id.to_owned(), rapid));
     }
 
+    pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<jiji_core::jj::DiffSession>)> {
+        let (key, diff) = self.loaded.as_ref()?;
+        if !self.fresh() || !key.editable() || diff.files.is_empty() {
+            return None;
+        }
+        Some((key.clone(), self.loading.reader()?))
+    }
+
     pub(super) fn expanded_file(&self) -> Option<usize> {
         self.loading.expanded()
     }
@@ -307,6 +315,9 @@ impl WorkbenchView {
                 }
             }
             DiffEvent::FindProgress => cx.notify(),
+            DiffEvent::Review { file, hunk, note } => {
+                self.review_part(*file, *hunk, *note, window, cx)
+            }
             DiffEvent::ActiveFile(file) => {
                 self.diff.active_file = *file;
                 self.ensure_file(*file, cx);
@@ -526,6 +537,7 @@ impl WorkbenchView {
         });
         self.diff.loaded = Some((key, diff));
         self.diff.loading = loading::Loading::new(prepared.page().cloned());
+        self.sync_review(cx);
         self.select_dropped_files();
         self.rebuild_tree(cx);
         self.refind(cx);
@@ -606,7 +618,19 @@ impl WorkbenchView {
         });
     }
 
-    fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reveal_pending_tree(&mut self, cx: &mut Context<Self>) {
+        if self.app.read(cx).graph_collapsed {
+            self.diff.tree_only = true;
+        } else {
+            self.diff.tree_on = true;
+        }
+        self.diff.tree_collapsed.clear();
+        self.diff.tree_cursor = None;
+        self.diff.tree_revealed = None;
+        self.next_pending(cx);
+    }
+
+    pub(super) fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let surface = self.surface.read(cx);
         let files: Vec<TreeFile> = surface
             .files()
@@ -627,7 +651,30 @@ impl WorkbenchView {
                 let (a, r) = f.counts()?;
                 Some((added.checked_add(a)?, removed.checked_add(r)?))
             });
-        self.diff.tree_rows = Rc::new(build_tree_rows(&files));
+        if let Some(status) = self.review_status().filter(|_| self.review.only_pending) {
+            let indices: Vec<_> = status
+                .files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, file)| (!file.reviewed_by(jiji_core::review::HUMAN)).then_some(i))
+                .collect();
+            let shown: Vec<_> = files
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, f)| indices.binary_search(&i).is_ok().then_some(f))
+                .collect();
+            let mut rows = build_tree_rows(&shown);
+            for row in &mut rows {
+                if let TreeRow::File(file) = row {
+                    file.index = indices[file.index];
+                }
+            }
+            self.diff.tree_rows = Rc::new(rows);
+            self.diff.tree_revealed = None;
+            self.diff.tree_cursor = None;
+        } else {
+            self.diff.tree_rows = Rc::new(build_tree_rows(&files));
+        }
     }
 
     /// Resolve on conflicted file headers: only on the change's own diff —
@@ -1039,8 +1086,21 @@ impl WorkbenchView {
                 this.app
                     .update(cx, |m, _| m.store.set_pref("diff.wrap", &!wrap));
             }));
+        let active = self.review.open;
+        let review = icon_btn("review-open", IconName::BadgeCheck)
+            .label("Local review")
+            .size(24., 15.)
+            .on(active)
+            .pressed(active)
+            .disabled(
+                self.diff.review_reader().is_none()
+                    || self.header.tray != super::header::Tray::None,
+            )
+            .tooltip("Local review · Mark hunks and leave notes (⌘⇧R)")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)));
         h_flex()
             .gap(px(2.))
+            .child(review)
             .child(spaces)
             .child(wrapping)
             .child(tree)
@@ -1504,6 +1564,15 @@ impl WorkbenchView {
                                         el.font_weight(FontWeight::MEDIUM)
                                     }),
                             );
+                        if let Some(status) = self.review_status() {
+                            if let Some(mark) = status.files.get(file.index) {
+                                if mark.reviewed_by(jiji_core::review::HUMAN) {
+                                    el = el.child(icon(IconName::Check, 13., t.ok));
+                                } else if !mark.outdated.is_empty() {
+                                    el = el.child(icon(IconName::CircleAlert, 13., t.warn));
+                                }
+                            }
+                        }
                         if file.has_conflict {
                             el = el.child(div().ml(px(6.)).child(crate::ui::dot(t.danger, 5.)));
                         }
@@ -1759,8 +1828,13 @@ impl WorkbenchView {
             return (self.render_inspector(window, cx).into_any_element(), None);
         };
         let picks = self.split_picks();
-        self.surface
-            .update(cx, |surface, cx| surface.set_picks(picks, cx));
+        let review = self
+            .review_status()
+            .filter(|_| self.header.tray == super::header::Tray::None);
+        self.surface.update(cx, |surface, cx| {
+            surface.set_review(review, cx);
+            surface.set_picks(picks, cx);
+        });
         let root = range
             .as_ref()
             .and_then(|ids| ids.last())
@@ -1840,6 +1914,7 @@ impl WorkbenchView {
             Some(diff) => {
                 let mut el = v_flex()
                     .size_full()
+                    .children(self.render_review(cx))
                     .child(div().flex_1().min_h_0().child(self.surface.clone()));
                 if let Some(bar) = self.page_status(diff, cx) {
                     el = el.child(bar);

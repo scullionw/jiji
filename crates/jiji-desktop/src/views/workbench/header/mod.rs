@@ -102,6 +102,10 @@ pub(super) struct HeaderState {
     filter: Entity<TextInput>,
     pub(super) split: Rc<Selection>,
     split_desc: Entity<TextInput>,
+    review_plan: Option<(
+        Rc<jiji_core::review::Status>,
+        std::sync::Arc<jiji_core::review::Document>,
+    )>,
     pub(super) split_into: bool,
     select_all_files: bool,
     pub(super) merge: merge_tray::MergeState,
@@ -183,6 +187,7 @@ impl HeaderState {
                     .label("Filter changes")
             }),
             split: Rc::default(),
+            review_plan: None,
             split_desc: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .multiline(2, 6)
@@ -266,6 +271,7 @@ impl WorkbenchView {
         header.multi = false;
         header.parents.clear();
         header.split = Rc::default();
+        header.review_plan = None;
         header.select_all_files = false;
         header.split_into = false;
         header.diverge_confirm = None;
@@ -278,7 +284,7 @@ impl WorkbenchView {
         }
     }
 
-    fn header_node(&self) -> Option<&GraphNode> {
+    pub(super) fn header_node(&self) -> Option<&GraphNode> {
         find_node(&self.snapshot, self.header.node.as_deref()?)
     }
 
@@ -366,6 +372,7 @@ impl WorkbenchView {
             return;
         }
         self.header.split = Rc::default();
+        self.header.review_plan = None;
         self.header.select_all_files = false;
         if !self.header.acting {
             self.header.error = Some("This change was edited. Select the files or lines again.".into());
@@ -447,6 +454,7 @@ impl WorkbenchView {
         header.rebase_check = None;
         header.absorb = None;
         header.split = Rc::default();
+        header.review_plan = None;
         header.select_all_files = false;
         header.filter.update(cx, |input, cx| input.set_text("", cx));
         self.header.dest_scroll = UniformListScrollHandle::new();
@@ -869,6 +877,24 @@ impl WorkbenchView {
         selection_ready(summary, self.header.split_into.then_some(dest.as_deref()))
     }
 
+    pub(super) fn open_review_split(
+        &mut self,
+        picks: Selection,
+        status: Rc<jiji_core::review::Status>,
+        document: std::sync::Arc<jiji_core::review::Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.split_diff().is_none() {
+            return;
+        }
+        self.toggle_tray(Tray::Split, window, cx);
+        self.header.split_into = false;
+        self.header.split = Rc::new(picks);
+        self.header.review_plan = Some((status, document));
+        cx.notify();
+    }
+
     pub(super) fn submit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(diff), Some(node)) = (self.split_diff(), self.header_node()) else {
             return;
@@ -878,16 +904,60 @@ impl WorkbenchView {
             return;
         }
         let source = node.commit_id.clone();
-        let selection = split_payload(&diff.files, &self.header.split);
+        let mut selection = split_payload(&diff.files, &self.header.split);
+        // A reviewed selection can include hunks on a page that was never
+        // opened. The pinned review carries their exact split coordinates.
+        if let Some((review, _)) = &self.header.review_plan {
+            for file in &mut selection {
+                if !file.hunks.as_ref().is_some_and(|h| h.is_empty()) {
+                    continue;
+                }
+                let Some(split::SplitPick::Hunks(picks)) = self.header.split.get(&file.path) else {
+                    return;
+                };
+                let Some(mark) = review.files.iter().find(|f| f.path == file.path) else {
+                    return;
+                };
+                let Some(hunks) = picks
+                    .iter()
+                    .map(|(&index, pick)| {
+                        let mut range = mark.hunks.get(index)?.range.clone();
+                        if let split::HunkPick::Lines(lines) = pick {
+                            range.lines = Some(lines.iter().copied().collect());
+                        }
+                        Some(range)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return;
+                };
+                file.hunks = Some(hunks);
+            }
+        }
         let dest = self
             .current_dest(cx)
             .and_then(|id| find_node(&self.snapshot, &id))
             .filter(|_| self.header.split_into)
             .map(|n| n.commit_id.clone());
         let description = self.header.split_desc.read(cx).text().to_owned();
-        self.mutate_node(window, cx, move |backend, path, _| match &dest {
-            Some(dest) => backend.squash_into(path, &source, &selection, dest),
-            None => backend.split_change(path, &source, &selection, &description),
+        let plan = self.header.review_plan.as_ref().map(|(status, doc)| {
+            (
+                jiji_core::review::ReviewStore::new(self.app.read(cx).store.dir()),
+                status.version,
+                doc.clone(),
+                status.commit_id.clone(),
+            )
+        });
+        self.mutate_node(window, cx, move |backend, path, _| {
+            let apply = |id: &str| match &dest {
+                Some(dest) => backend.squash_into(path, id, &selection, dest),
+                None => backend.split_change(path, id, &selection, &description),
+            };
+            if let Some((store, version, doc, id)) = &plan {
+                store.with_version(doc, *version, || apply(id))
+            } else {
+                apply(&source)
+            }
         });
     }
 

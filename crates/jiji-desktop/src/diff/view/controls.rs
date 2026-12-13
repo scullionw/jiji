@@ -346,6 +346,60 @@ impl DiffSurface {
                 .tooltip(tooltip(label))
                 .block_mouse_except_scroll()
             };
+            let review = self
+                .review
+                .as_ref()
+                .filter(|_| self.picks.is_none())
+                .and_then(|state| state.files.get(file))
+                .filter(|f| f.path == model.path.as_ref());
+            let feedback =
+                |cx: &Context<Self>, hunk: Option<usize>, state: Option<bool>, label: String| {
+                    let mut title = format!("Review {label} in {}", model.path);
+                    if let Some(f) = review {
+                        let owners = hunk
+                            .and_then(|n| f.hunks.get(n - 1))
+                            .map_or(&f.owners, |h| &h.owners);
+                        let agents = owners
+                            .iter()
+                            .filter_map(|s| s.strip_prefix("agent:"))
+                            .collect::<Vec<_>>();
+                        if !agents.is_empty() {
+                            title.push_str(&format!(" · Reviewed by {}", agents.join(", ")));
+                        }
+                    }
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            checkbox(
+                                SharedString::from(format!("review-{file}-{hunk:?}")),
+                                title.clone(),
+                                state,
+                                cx,
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.emit(DiffEvent::Review {
+                                        file,
+                                        hunk,
+                                        note: false,
+                                    })
+                                }),
+                            )
+                            .tooltip(tooltip(title)),
+                        )
+                        .child(label)
+                        .child(
+                            btn(("add-note", row), "Note")
+                                .ghost()
+                                .small()
+                                .tooltip(format!("Leave a local note on {}", model.path))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(DiffEvent::Review {
+                                        file,
+                                        hunk,
+                                        note: true,
+                                    })
+                                })),
+                        )
+                };
             if self.picks.is_some() && model.pickable {
                 for cell in layout.rows[row].cells().filter(|c| c.kind != Kind::Context) {
                     let id = cell.line;
@@ -442,8 +496,18 @@ impl DiffSurface {
                         .text_size(px(XS))
                         .font_family(t.mono.clone())
                         .text_color(t.text2)
-                        .child(check(cx, Part::Hunk(*i), label.clone()))
-                        .child(label);
+                        .when_some(review, |group, f| {
+                            let Some(h) = f.hunks.get(*i) else {
+                                return group.child(label.clone());
+                            };
+                            let done = h.owners.iter().any(|s| s == jiji_core::review::HUMAN);
+                            group.child(feedback(cx, Some(*i + 1), Some(done), label.clone()))
+                        })
+                        .when(review.is_none(), |group| {
+                            group
+                                .child(check(cx, Part::Hunk(*i), label.clone()))
+                                .child(label)
+                        });
                     (y, GAP_H)
                 }
                 (Row::FileHeader { .. }, _) if self.picks.is_some() => {
@@ -452,6 +516,19 @@ impl DiffSurface {
                         .text_color(theme(cx).text2)
                         .child("File")
                         .child(check(cx, Part::File, format!("Select {}", model.path)));
+                    (y, HEADER_H)
+                }
+                (Row::FileHeader { .. }, None) if review.is_some() => {
+                    let f = review.unwrap();
+                    let done = f.reviewed_by(jiji_core::review::HUMAN);
+                    let mixed = !done
+                        && f.hunks
+                            .iter()
+                            .any(|h| h.owners.iter().any(|s| s == jiji_core::review::HUMAN));
+                    group = group
+                        .text_size(px(SMALL))
+                        .text_color(theme(cx).text2)
+                        .child(feedback(cx, None, (!mixed).then_some(done), "File".into()));
                     (y, HEADER_H)
                 }
                 (Row::FileHeader { .. }, Some(offer)) => {

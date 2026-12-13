@@ -9,6 +9,7 @@ mod graph;
 mod header;
 mod inspector;
 mod motion;
+mod review;
 
 pub use graph::VIEW_PRESETS;
 
@@ -40,6 +41,8 @@ use crate::ui::{bounds_probe, v_flex, PopoverState, TextInput};
 actions!(
     workbench,
     [
+        ToggleReview,
+        NextUnreviewed,
         SelectNext,
         SelectPrevious,
         PageNext,
@@ -80,6 +83,8 @@ pub fn bind_keys(cx: &mut App) {
     // anywhere else they keep scrolling the diff.
     let graph = Some("GraphPane && !TextInput");
     cx.bind_keys([
+        KeyBinding::new("cmd-shift-r", ToggleReview, bare),
+        KeyBinding::new("cmd-shift-u", NextUnreviewed, bare),
         KeyBinding::new("down", SelectNext, bare),
         KeyBinding::new("up", SelectPrevious, bare),
         KeyBinding::new("j", SelectNext, bare),
@@ -174,6 +179,7 @@ pub struct WorkbenchView {
     compare: CompareMode,
     surface: Entity<crate::diff::view::DiffSurface>,
     diff: diffpane::DiffState,
+    review: review::Review,
     header: header::HeaderState,
     inspector: inspector::InspectorState,
     annotate: annotate::AnnotateState,
@@ -296,6 +302,7 @@ impl WorkbenchView {
             evolution,
             inspector,
             surface,
+            review: review::Review::new(window, cx),
             diff: diffpane::DiffState::new(
                 layout,
                 find_input,
@@ -681,6 +688,7 @@ impl WorkbenchView {
             || self.dismiss_inspector(cx)
             || self.dismiss_header(window, cx)
             || self.dismiss_find(window, cx)
+            || self.dismiss_review(window, cx)
         {
             return;
         }
@@ -872,6 +880,8 @@ impl Render for WorkbenchView {
                 .on_action(cx.listener(|this, _: &LargerDiffText, _, cx| this.zoom(1, cx)))
                 .on_action(cx.listener(|this, _: &SmallerDiffText, _, cx| this.zoom(-1, cx)))
                 .on_action(cx.listener(|this, _: &ResetDiffText, _, cx| this.zoom(0, cx)))
+                .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
+                .on_action(cx.listener(|this, _: &NextUnreviewed, _, cx| this.next_pending(cx)))
                 .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
                 .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
                 .on_action(cx.listener(|this, _: &PageNext, _, cx| {
@@ -2651,6 +2661,73 @@ mod tests {
         assert_eq!(top("nzpwlxvr", &mut cx), Some(after));
         assert!(moving > after);
         assert_eq!(frame(16, &mut cx), 0);
+    }
+
+    #[gpui::test]
+    fn local_review_can_split_an_unloaded_hunk(cx: &mut TestAppContext) {
+        use jiji_core::{RepoBackend as _, snapshot::FileDiffContent};
+        let dir = crate::testing::scratch("review-split");
+        let repo = crate::testing::jj_repo(&dir, "review");
+        let root = Path::new(&repo);
+        let backend = jiji_core::JjBackend::default();
+        let path = "z-last.txt";
+        let original = (0..30).map(|i| format!("line {i}\n")).collect::<String>();
+        std::fs::write(root.join(path), &original).unwrap();
+        let base = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &base).unwrap();
+        std::fs::write(
+            root.join(path),
+            original
+                .replace("line 5\n", "first edit\n")
+                .replace("line 25\n", "second edit\n"),
+        )
+        .unwrap();
+        for n in 0..140 {
+            std::fs::write(root.join(format!("f{n}")), "sample").unwrap();
+        }
+        let snap = backend.refresh(root).unwrap();
+        let wc = snap.working_copy.clone();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(snap, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        crate::testing::press(window.into(), "cmd-shift-r", cx);
+        let surface = view.read_with(cx, |v, _| v.surface.clone());
+        view.read_with(cx, |v, _| {
+            let status = v.review_status().expect("review loaded");
+            assert_eq!(status.files[140].hunks.len(), 2);
+            assert_eq!(status.files[140].path, path);
+        });
+        surface.update(cx, |_, cx| {
+            cx.emit(DiffEvent::Review {
+                file: 140,
+                hunk: Some(2),
+                note: false,
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            let status = v.review_status().unwrap();
+            assert_eq!(status.files[140].hunks[1].owners, ["human"]);
+            assert!(matches!(
+                v.diff.current().unwrap().files[140].content,
+                FileDiffContent::Omitted
+            ));
+        });
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.review_split(true, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        crate::testing::press(window.into(), "cmd-enter", cx);
+        let carved = backend.change_diff(root, &wc).unwrap();
+        assert_eq!(carved.files.len(), 1);
+        assert_eq!(carved.files[0].path, path);
+        let hunks = crate::logic::split::file_hunks(&carved.files[0]);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_start, 23);
     }
 
     #[gpui::test]

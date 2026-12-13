@@ -34,6 +34,10 @@ impl Loading {
         }
     }
 
+    pub(super) fn reader(&self) -> Option<Arc<jiji_core::jj::DiffSession>> {
+        self.page.as_ref().map(|page| page.reader.clone())
+    }
+
     pub(super) fn expanded(&self) -> Option<usize> {
         self.page.as_ref().and_then(|p| p.expanded)
     }
@@ -109,7 +113,15 @@ impl WorkbenchView {
             .iter()
             .enumerate()
             .filter_map(|(i, f)| {
-                matches!(picks.get(&f.path), Some(SplitPick::Hunks(_))).then_some(i)
+                (matches!(picks.get(&f.path), Some(SplitPick::Hunks(_)))
+                    && matches!(
+                        f.content,
+                        FileDiffContent::Text {
+                            truncated: false,
+                            ..
+                        }
+                    ))
+                .then_some(i)
             })
             .collect()
     }
@@ -150,10 +162,17 @@ impl WorkbenchView {
                 let diff = prepared.diff().clone();
                 // A hunk may have been picked or a gap opened while the worker ran.
                 if this.surface.read(cx).expansion() != &expansion
-                    || this
-                        .keep_picked_files(&diff)
-                        .iter()
-                        .any(|&i| matches!(diff.files[i].content, FileDiffContent::Omitted))
+                    || this.diff.current().is_some_and(|old| {
+                        this.keep_picked_files(old).iter().any(|&i| {
+                            !matches!(
+                                diff.files[i].content,
+                                FileDiffContent::Text {
+                                    truncated: false,
+                                    ..
+                                }
+                            )
+                        })
+                    })
                 {
                     this.load_page(index, expand, cx);
                     return;
@@ -192,6 +211,7 @@ impl WorkbenchView {
                 this.select_dropped_files();
                 this.rebuild_tree(cx);
                 this.sync_resolve_offer(cx);
+                this.sync_review(cx);
                 this.count_diff(cx);
                 if pairing
                     || this.diff.current().is_some_and(|d| {

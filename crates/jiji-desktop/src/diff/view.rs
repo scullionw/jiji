@@ -129,6 +129,11 @@ pub enum DiffEvent {
     /// The file under the reading line (the surface's top edge) changed.
     ActiveFile(usize),
     FindProgress,
+    Review {
+        file: usize,
+        hunk: Option<usize>,
+        note: bool,
+    },
     Pick(usize, Part),
     ConfirmSplit,
     Context {
@@ -347,6 +352,8 @@ pub struct DiffSurface {
     page: Option<super::page::Page>,
     expansion: Expansion,
     picks: Option<Rc<split::Selection>>,
+    review: Option<Rc<jiji_core::review::Status>>,
+    requested_hunk: Option<(usize, usize)>,
     query: String,
     /// Non-default layout for folding, inline controls, wrapping or zoom.
     folded: Option<Layout>,
@@ -413,6 +420,8 @@ impl DiffSurface {
             page: None,
             expansion: Expansion::new(),
             picks: None,
+            review: None,
+            requested_hunk: None,
             query: String::new(),
             folded: None,
             wrap: false,
@@ -460,6 +469,8 @@ impl DiffSurface {
         self.page = prepared.page().cloned();
         self.expansion.clear();
         self.query.clear();
+        self.requested_hunk = None;
+        self.review = None;
         self.search = search::Search::default();
         self.install_doc(prepared, keep_position, cx);
     }
@@ -546,6 +557,9 @@ impl DiffSurface {
         self.tip = None;
         self.shaped.clear();
         self.refreshed_matches(cx);
+        if let Some((file, hunk)) = self.requested_hunk.take() {
+            self.scroll_to_hunk(file, hunk, cx);
+        }
         cx.notify();
     }
 
@@ -582,7 +596,8 @@ impl DiffSurface {
     fn display_layout(&self) -> Layout {
         self.base_layout().displayed(
             &self.collapsed,
-            self.picks.as_ref().map(|_| self.doc.files.as_slice()),
+            (self.picks.is_some() || self.review.is_some()).then_some(self.doc.files.as_slice()),
+            self.review.is_some() && self.picks.is_none(),
             self.font_size,
         )
     }
@@ -650,9 +665,42 @@ impl DiffSurface {
         self.folded = wrapped.or_else(|| {
             (self.font_size != CODE_SIZE
                 || self.picks.is_some()
+                || self.review.is_some()
                 || self.collapsed.iter().any(|&c| c))
             .then(|| self.display_layout())
         });
+    }
+
+    pub fn set_review(
+        &mut self,
+        review: Option<Rc<jiji_core::review::Status>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(a), Some(b)) = (&self.review, &review) {
+            if !Rc::ptr_eq(a, b) {
+                self.review = review;
+                cx.notify();
+            }
+        } else if self.review.is_some() != review.is_some() {
+            self.relayout(cx, |s| s.review = review);
+            cx.notify();
+        }
+    }
+
+    /// The hunk number is one-based, matching the CLI and review ledger.
+    pub fn scroll_to_hunk(&mut self, file: usize, number: usize, cx: &mut Context<Self>) {
+        self.scroll_to_file(file, cx);
+        let Some(f) = self.doc.files.get(file) else {
+            return;
+        };
+        let Some(hunk) = number.checked_sub(1).and_then(|i| f.hunks.get(i)) else {
+            self.requested_hunk = Some((file, number));
+            return;
+        };
+        if let Some(row) = self.layout().row_of_line(file, hunk.start) {
+            let y = (self.layout().tops[row] - HEADER_H - GAP_H).max(self.layout().file_top(file));
+            self.go_to(y, y, cx);
+        }
     }
 
     pub fn set_picks(&mut self, picks: Option<Rc<split::Selection>>, cx: &mut Context<Self>) {
@@ -759,6 +807,7 @@ impl DiffSurface {
 
     /// Bring a file's header to the top of the surface, unfolding it.
     pub fn scroll_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
+        self.requested_hunk = None;
         if file >= self.doc.files.len() {
             return;
         }

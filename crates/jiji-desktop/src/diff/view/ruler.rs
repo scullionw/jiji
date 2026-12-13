@@ -116,7 +116,7 @@ mod tests {
             assert_eq!(matches.hits.0.len(), 2);
             assert!(matches.hits.0[0].start > 0);
             let folded = [true, false];
-            let layout = layout.displayed(&folded, None, CODE_SIZE);
+            let layout = layout.displayed(&folded, None, false, CODE_SIZE);
             let matches = Ruler::build(&layout, &found, &folded);
             assert_eq!(matches.hits.0.len(), 2);
             assert_eq!(matches.hits.0[0].start, 0);

@@ -331,6 +331,7 @@ impl Layout {
         &self,
         collapsed: &[bool],
         picking: Option<&[FileModel]>,
+        reviewing: bool,
         size: u8,
     ) -> Layout {
         let mut out = Layout::new();
@@ -352,9 +353,13 @@ impl Layout {
             for row in start..end {
                 if self.hunk_rows.get(first + index) == Some(&row) {
                     out.hunk_rows.push(out.rows.len());
-                    if picking
-                        .is_some_and(|files| files[file].pickable && files[file].hunks.len() > 1)
-                    {
+                    if picking.is_some_and(|files| {
+                        if reviewing {
+                            files[file].hunks.len() > index && !files[file].incomplete
+                        } else {
+                            files[file].pickable && files[file].hunks.len() > 1
+                        }
+                    }) {
                         out.push(Row::PickHunk(index));
                     }
                     index += 1;
@@ -1720,7 +1725,9 @@ mod tests {
             assert_eq!(layout.jump(second, true, false), Some(first));
             assert_eq!(layout.jump(second, true, true), None);
             assert_eq!(
-                layout.displayed(&[true], None, CODE_SIZE).jump(0., true, true),
+                layout
+                    .displayed(&[true], None, false, CODE_SIZE)
+                    .jump(0., true, true),
                 None
             );
         }

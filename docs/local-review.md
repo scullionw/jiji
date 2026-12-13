@@ -6,6 +6,13 @@ across restarts and workspaces that use the same jj repository. The
 store uses the canonical location of the shared repository and the full
 change ID. Moving that repository changes its storage key.
 
+In the desktop, select a change against its parent with whitespace
+visible. Choose the check badge above the diff or press `⌘⇧R`. Check
+a file or hunk, or choose **Note** beside it. **Unreviewed** filters the
+file tree. **Next** (`⌘⇧U`) visits the next pending file. The two split
+actions open an editable selection for confirmation. Reload the panel
+to see decisions made from another process.
+
 Run `jiji review` to see the current change. Pass `-r <revset>` for
 another single visible revision and `-R <path>` for another workspace.
 Paths are relative to the repository root. Hunk numbers and source lines
