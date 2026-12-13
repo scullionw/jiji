@@ -992,6 +992,16 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         if snapshot.backend == "jj-lib" {
             items.push(
                 item(
+                    "change.format",
+                    "Change",
+                    "Run formatters…",
+                    IconName::Terminal,
+                    PaletteAction::Intent(UiIntent::Show(crate::app::Overlay::Formatters)),
+                )
+                .keywords("jj fix tools format code files lint selection descendants"),
+            );
+            items.push(
+                item(
                     "repo.tags",
                     "Repository",
                     "Manage tags…",

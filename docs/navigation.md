@@ -108,3 +108,31 @@ tracked destination and checks its expected commit. Untracked copies stay
 in place. If only some remotes succeed the local tag stays and the dialog
 reloads. Check each remote before retrying. Undo cannot reverse a push or
 guarantee recovery of a Git signature or annotation.
+
+## Running jj formatters
+
+Select a change or extend the selection with Shift. Use **Run formatters**
+in the palette, the change menu or the range toolbar. Check the root,
+commands, patterns and descendant count. Click Run formatters or use
+Command-Return to execute. Only run tools you trust in projects you trust.
+Jiji runs each program with your permissions in the workspace root.
+
+For instance, in a jj config on a machine with rustfmt on the app’s PATH,
+this passes each changed Rust file through rustfmt on standard input.
+
+```toml
+[fix.tools.rustfmt]
+command = ["rustfmt", "--emit", "stdout", "--edition", "2024"]
+patterns = ["glob:'**/*.rs'"]
+```
+
+Jiji uses jj-lib to propagate fixes through descendants. Tools run in name
+order and support `enabled`, `$path`, `$root`, `line-range-args`, the older
+`line-range-arg` and `run-tool-if-zero-line-ranges`. A failed command leaves
+that file version unchanged and appears in the report. Up to four files
+run concurrently, with a minute per tool and a 16 MiB limit per stream.
+Stop or close the dialog to cancel an ongoing run. Successful changes make
+one undo step. A clean run writes no formatter operation. If files, the
+operation or the tool definitions change during preview or execution,
+reopen the dialog and check the new inputs. Undo cannot roll back a program’s
+own side effects.

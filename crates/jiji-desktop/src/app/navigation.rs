@@ -30,6 +30,23 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Freeze the exact heads visible when a command opens. A range is
+    /// in graph order (head first), whether extended up or down.
+    pub fn selected_commits(&self) -> Vec<String> {
+        let Some(snapshot) = self.snapshot() else {
+            return Vec::new();
+        };
+        let ui = self.ui();
+        let ids = ui
+            .selected_range
+            .as_deref()
+            .unwrap_or_else(|| ui.selected_node.as_slice());
+        ids.iter()
+            .map(|id| find_node(snapshot, id).map(|n| n.commit_id.clone()))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
+    }
+
     pub fn show_tags(&mut self, id: Option<String>, name: String, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot() else {
             return;

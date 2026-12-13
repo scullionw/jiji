@@ -110,6 +110,25 @@ impl WorkbenchView {
                 )
             })
             .child(div().flex_1())
+            .when(
+                self.snapshot.backend == "jj-lib" && self.diff_width > 480.,
+                |row| {
+                    row.child(
+                        icon_btn("range-format", IconName::Terminal)
+                            .size(24., 14.)
+                            .disabled(!enabled)
+                            .tooltip("Run formatters on selection and descendants")
+                            .on_click(|_, _, cx| {
+                                crate::app::app(cx).update(cx, |m, cx| {
+                                    m.send_intent(
+                                        crate::app::UiIntent::Show(crate::app::Overlay::Formatters),
+                                        cx,
+                                    )
+                                })
+                            }),
+                    )
+                },
+            )
             .child(
                 btn("range-rebase", "Rebase")
                     .small()

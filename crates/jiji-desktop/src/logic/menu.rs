@@ -551,6 +551,14 @@ pub fn change_actions(snapshot: &RepoSnapshot, node: &GraphNode) -> MenuSection 
         intent(UiIntent::Bookmark),
     ));
     if snapshot.backend == "jj-lib" {
+        if avail.rebase {
+            change.push(MenuItem::new(
+                "change.format",
+                "Run Formatters…",
+                IconName::Terminal,
+                intent(UiIntent::Show(crate::app::Overlay::Formatters)),
+            ));
+        }
         change.push(MenuItem::new(
             "change.tags",
             "Manage Tags…",

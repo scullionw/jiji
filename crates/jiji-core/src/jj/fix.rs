@@ -166,13 +166,19 @@ pub(super) fn apply(
     let checked = result.num_checked_commits as usize;
     let fixed = result.num_fixed_commits as usize;
     let failed = fixer.failed;
+    let noun = if checked == 1 { "commit" } else { "commits" };
     let mut summary = if fixed == 0 {
-        format!("Checked {checked} commits. No files changed.")
+        format!("Checked {checked} {noun}. No files changed.")
     } else {
-        format!("Formatted {fixed} of {checked} commits")
+        format!("Formatted {fixed} of {checked} {noun}")
     };
     if failed > 0 {
-        summary.push_str(&format!("  ·  {failed} file versions failed"));
+        let noun = if failed == 1 {
+            "file version"
+        } else {
+            "file versions"
+        };
+        summary.push_str(&format!("  ·  {failed} {noun} failed"));
     }
     // The second load checks the live operation under the write lock.
     // Checkout must use the original store shared by the transaction,
