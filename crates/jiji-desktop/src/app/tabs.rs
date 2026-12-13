@@ -393,7 +393,12 @@ impl AppModel {
         }
         let opened = self.bg(cx, {
             let path = path.clone();
-            move |host| host.open_repo_with(&path, view.as_ref())
+            move |host| {
+                crate::headless::timing("open", "-", tab_id as usize);
+                let result = host.open_repo_with(&path, view.as_ref());
+                crate::headless::timing("opened", "-", tab_id as usize);
+                result
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = opened.await;

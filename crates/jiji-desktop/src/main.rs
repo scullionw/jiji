@@ -156,6 +156,7 @@ fn main() {
         }
     }
 
+    headless::timing("platform", "-", 0);
     let application = gpui_platform::application().with_assets(ui::icon::Assets);
     // No Dock icon and no menu bar for a run nobody is meant to see.
     let application = if headless {
@@ -175,7 +176,9 @@ fn main() {
             PENDING_OPEN.lock().unwrap().extend(paths);
         }
     });
+    headless::timing("run", "-", 0);
     application.run(move |cx: &mut App| {
+        headless::timing("setup", "-", 0);
         ui::tooltip::init(cx);
         shortcuts::bind_all(cx);
         shell::register_app_actions(cx);
@@ -189,6 +192,7 @@ fn main() {
             ui::motion::hold(cx);
         }
 
+        headless::timing("profile", "-", 0);
         let store = Store::open();
         // What the Tauri app left, before anything reads the store: an
         // upstream interval of Off must hold from the first open.
@@ -202,17 +206,23 @@ fn main() {
         // screenshots should not depend on where a window was last left.
         let options = windows::options(store.window(), !headless, headless, cx);
         let siblings = store.additional_windows();
-        let model = AppModel::install(store, mono_font(cx), cx);
+        headless::timing("font", "-", 0);
+        let mono = mono_font(cx);
+        headless::timing("model", "-", 0);
+        let model = AppModel::install(store, mono, cx);
         if !open_at_launch.is_empty() {
             model.update(cx, |model, cx| model.open_paths(open_at_launch, cx));
         }
 
         // The window opens on the next turn of the main thread, not here.
+        headless::timing("window", "-", 0);
         let opening = cx.open_window(options, |window, cx| {
+            headless::timing("shell", "-", 0);
             cx.new(|cx| shell::Shell::new(window, cx))
         });
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the main window opens");
+            headless::timing("window-ready", "-", 0);
             cx.update(|cx| {
                 model.update(cx, |m, cx| m.start_navigation(cx));
                 windows::sync_dock(&model.read(cx).recent_repos, cx);
