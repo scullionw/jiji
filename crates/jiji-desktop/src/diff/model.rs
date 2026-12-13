@@ -444,7 +444,7 @@ impl Layout {
 
 pub struct FileModel {
     /// The reader can fill these counts independently of the display budget.
-    reader: Option<(Arc<jiji_core::jj::DiffSession>, usize)>,
+    reader: Option<(Arc<dyn jiji_core::reader::Reader>, usize)>,
     incomplete: bool,
     /// Repo-relative path, `/`-separated.
     pub path: SharedString,

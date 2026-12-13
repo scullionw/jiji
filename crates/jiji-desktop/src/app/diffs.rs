@@ -131,7 +131,7 @@ impl AppModel {
         let pending = cx
             .background_spawn(async move {
                 let path = Path::new(&read.repo);
-                if let Some(reader) = host.backend().diff_session(
+                if let Some(reader) = host.backend().paged_diff(
                     path,
                     &read.op,
                     read.from.as_deref(),

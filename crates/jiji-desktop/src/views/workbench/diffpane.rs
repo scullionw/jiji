@@ -213,7 +213,7 @@ impl DiffState {
         self.travel = Some((now, id.to_owned(), rapid));
     }
 
-    pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<jiji_core::jj::DiffSession>)> {
+    pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<dyn jiji_core::reader::Reader>)> {
         let (key, diff) = self.loaded.as_ref()?;
         if !self.fresh() || !key.editable() || diff.files.is_empty() {
             return None;

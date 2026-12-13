@@ -283,6 +283,30 @@ pub trait RepoBackend: Send + Sync {
         Ok(None)
     }
 
+    /// The desktop can also page a remote reader without a local workspace.
+    fn paged_diff(
+        &self,
+        path: &Path,
+        operation: &str,
+        from: Option<&str>,
+        to: &str,
+        ignore_whitespace: bool,
+    ) -> Result<Option<std::sync::Arc<dyn crate::reader::Reader>>, BackendError> {
+        Ok(self
+            .diff_session(path, operation, from, to, ignore_whitespace)?
+            .map(|reader| reader as std::sync::Arc<dyn crate::reader::Reader>))
+    }
+
+    /// A stale-write check needs the two identities, never the note text.
+    fn review_identity(
+        &self,
+        root: &Path,
+        revision: &str,
+    ) -> Result<(String, String), BackendError> {
+        let current = self.review_reader(root, revision)?;
+        Ok((current.commit_id(), current.change_id()))
+    }
+
     /// Read the diff for the snapshot that requested it. Backends with
     /// static diff fixtures can use their ordinary reads. Divergent versions
     /// of the same change are compared as edits on the selected base.

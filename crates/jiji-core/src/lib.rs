@@ -25,6 +25,7 @@ pub mod moves;
 pub mod overview;
 pub mod gerrit;
 pub mod process;
+pub mod reader;
 pub mod request;
 pub mod review;
 pub mod settings;

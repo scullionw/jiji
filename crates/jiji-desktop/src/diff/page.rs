@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use jiji_core::jj::DiffSession;
+use jiji_core::reader::Reader;
 use jiji_core::snapshot::{ChangeDiff, FileDiffContent};
 use jiji_core::BackendError;
 
@@ -16,7 +16,7 @@ const BEFORE: usize = 24;
 
 #[derive(Clone)]
 pub struct Page {
-    pub reader: Arc<DiffSession>,
+    pub reader: Arc<dyn Reader>,
     pub preview: bool,
     pub expanded: Option<usize>,
 }
@@ -24,7 +24,7 @@ pub struct Page {
 impl Page {
     /// Preloads for neighboring changes stop here. In a file-heavy change
     /// the first header and hunk are useful before the rest of the page.
-    pub fn first(reader: Arc<DiffSession>) -> Result<Prepared, BackendError> {
+    pub fn first(reader: Arc<dyn Reader>) -> Result<Prepared, BackendError> {
         let count = reader.file_count();
         let preview = reader.renames_pending() || count > INLINE_FILES;
         let end = if reader.renames_pending() {
@@ -61,7 +61,7 @@ impl Page {
         expansion: &Expansion,
         cancelled: &AtomicBool,
     ) -> Result<Option<Prepared>, BackendError> {
-        let reader = self.reader.resolve_renames()?;
+        let reader = self.reader.clone().resolve_renames()?;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }

@@ -34,7 +34,7 @@ impl Loading {
         }
     }
 
-    pub(super) fn reader(&self) -> Option<Arc<jiji_core::jj::DiffSession>> {
+    pub(super) fn reader(&self) -> Option<Arc<dyn jiji_core::reader::Reader>> {
         self.page.as_ref().map(|page| page.reader.clone())
     }
 

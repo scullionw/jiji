@@ -607,8 +607,8 @@ impl ReviewStore {
         let mut ledger = self.read(doc)?;
         let before = ledger.version;
         ledger.apply(doc, edits)?;
-        let current = backend.review_reader(&doc.workspace, revision)?;
-        if current.commit_id() != doc.commit_id || current.change_id() != doc.change_id {
+        let (commit, change) = backend.review_identity(&doc.workspace, revision)?;
+        if commit != doc.commit_id || change != doc.change_id {
             return Err(BackendError::StalePreview);
         }
         if dry_run || before == ledger.version {
