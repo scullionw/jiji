@@ -1,6 +1,7 @@
 //! First-class terminal host for Jiji's shared workflow engine.
 mod args;
 mod output;
+mod review;
 mod vcs;
 mod watch;
 
@@ -122,6 +123,7 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         path,
     };
     match command {
+        Command::Review(args) => review::execute(&vcs, args, out),
         Command::Hide {
             revision,
             stack,

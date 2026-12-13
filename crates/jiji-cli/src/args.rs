@@ -24,6 +24,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Review local files and hunks across rewrites, offline
+    Review(crate::review::Args),
     /// Put a change aside, out of ordinary jj and Git history
     #[command(
         after_help = "Operation history and reflogs still permit explicit recovery. After jj util gc,\nrepeat hide with the saved ID to remove any regenerated Git retention refs."

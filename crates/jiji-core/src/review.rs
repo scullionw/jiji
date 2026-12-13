@@ -524,6 +524,36 @@ impl ReviewStore {
         self.read(doc).map(|l| l.status(doc))
     }
 
+    fn lock(&self, doc: &Document) -> Result<fs::File, BackendError> {
+        let dest = self.location(doc);
+        let dir = dest.parent().unwrap();
+        fs::create_dir_all(dir).map_err(storage)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dest.with_extension("lock"))
+            .map_err(storage)?;
+        lock.lock().map_err(storage)?;
+        Ok(lock)
+    }
+
+    /// Keep a plan based on review state valid until the split transaction
+    /// has checked the full commit and finished.
+    pub fn with_version<T>(
+        &self,
+        doc: &Document,
+        version: u64,
+        apply: impl FnOnce() -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let _lock = self.lock(doc)?;
+        if self.read(doc)?.version != version {
+            return Err(BackendError::StalePreview);
+        }
+        apply()
+    }
+
     /// Serialize read/modify/write between desktop, CLI and agent hosts. While
     /// holding the lock, sync the revision again and require the full commit.
     pub fn edit(
@@ -538,15 +568,7 @@ impl ReviewStore {
         }
         let dest = self.location(doc);
         let dir = dest.parent().unwrap();
-        fs::create_dir_all(dir).map_err(storage)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dest.with_extension("lock"))
-            .map_err(storage)?;
-        lock.lock().map_err(storage)?;
+        let _lock = self.lock(doc)?;
         let mut ledger = self.read(doc)?;
         ledger.apply(doc, edit)?;
         let current = backend.review_reader(&doc.workspace, revision)?;

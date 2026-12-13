@@ -1,0 +1,45 @@
+# Reviewing a local change
+
+A review stays in Jiji's application data on this machine. No account,
+remote or pull request is needed. The CLI and desktop share decisions
+across restarts and workspaces that use the same jj repository. The
+store uses the canonical location of the shared repository and the full
+change ID. Moving that repository changes its storage key.
+
+Run `jiji review` to see the current change. Pass `-r <revset>` for
+another single visible revision and `-R <path>` for another workspace.
+Paths are relative to the repository root. Hunk numbers and source lines
+start at one. A note without a hunk refers to the entire file.
+
+```sh
+jiji review status --json
+jiji review mark src/main.rs
+jiji review unmark src/main.rs --hunk 2
+jiji review note src/main.rs --hunk 2 --line 43 --side new -m 'Check empty input'
+jiji review notes --open
+jiji review next --after src/main.rs
+jiji review status --unreviewed
+jiji review split --dry-run
+jiji review split -m 'Reviewed changes'
+```
+
+A split keeps reviewed edits in the original change and puts the rest on
+top. Pass `--unreviewed` to reverse the selection. Both halves need some
+content. The dry run lists the exact selection. Like jj, review commands
+snapshot working-copy edits before reading the change. The dry run does
+not split history. Resolve a note with `jiji review resolve ID` and undo
+that decision with `jiji review reopen ID`.
+
+For tools, use `--agent NAME` on every call and pass the full
+`--commit ID --if-version N` from the previous JSON result. A mismatched
+commit or version returns `plan_stale`. Read the new status before
+retrying. Agents have their own marks. An agent can only change its own
+notes. These are attribution labels within a shared local account.
+
+After a rewrite, a hunk must match exactly including context and final
+newlines, with no other candidate on either side. A changed file mode or
+copy source also invalidates a match. An unchanged note follows a shifted
+hunk on the same side and line offset. Ambiguous and missing anchors stay
+visible in `jiji review notes --stale`. A mark on a binary, conflict or
+oversized file covers its exact file version. Review data contains paths,
+fingerprints and notes, so take care with sensitive material in notes.
