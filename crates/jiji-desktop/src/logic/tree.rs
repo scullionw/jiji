@@ -197,21 +197,29 @@ fn walk(node: &DirNode, depth: usize, out: &mut Vec<TreeRow>) -> (usize, u32, u3
 /// The rows on screen: a collapsed directory keeps its own row and drops
 /// everything underneath.
 pub fn visible_tree_rows<'a>(rows: &'a [TreeRow], collapsed: &HashSet<String>) -> Vec<&'a TreeRow> {
-    let mut out = Vec::new();
+    visible_tree_indices(rows, collapsed)
+        .map(|ix| &rows[ix])
+        .collect()
+}
+
+/// Indices keep the windowed list tied to the same snapshot used to measure it.
+pub fn visible_tree_indices<'a>(
+    rows: &'a [TreeRow],
+    collapsed: &'a HashSet<String>,
+) -> impl Iterator<Item = usize> + 'a {
     // Depth of the shallowest collapsed row whose subtree we are inside;
     // rows at or below it are hidden until the walk surfaces again.
     let mut hide_below = usize::MAX;
-    for row in rows {
+    rows.iter().enumerate().filter_map(move |(ix, row)| {
         if row.depth() >= hide_below {
-            continue;
+            return None;
         }
-        out.push(row);
         hide_below = match row {
             TreeRow::Dir(dir) if collapsed.contains(&dir.path) => dir.depth + 1,
             _ => usize::MAX,
         };
-    }
-    out
+        Some(ix)
+    })
 }
 
 /// Which row highlights for the file the diff is scrolled to: the file
@@ -222,6 +230,9 @@ pub fn active_row_key<'a>(
     collapsed: &HashSet<String>,
     path: &'a str,
 ) -> &'a str {
+    if collapsed.is_empty() {
+        return path;
+    }
     for row in rows {
         if let TreeRow::Dir(dir) = row {
             if collapsed.contains(&dir.path)

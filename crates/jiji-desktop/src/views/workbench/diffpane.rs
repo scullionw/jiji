@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, UniformListScrollHandle,
+    Window,
 };
 use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode, NodeKind, RegionChoice};
 
@@ -26,7 +27,7 @@ use crate::logic::text::short_id;
 use crate::logic::tree::{active_row_key, build_tree_rows, visible_tree_rows, TreeFile, TreeRow};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::splitter::{moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
-use crate::ui::ScrollY as _;
+use crate::ui::vertical_only;
 use crate::ui::{
     all_clear, bounds_probe, btn, empty_state, file_name, h_flex, icon, icon_btn, keyboard_on,
     lead_bar, ring, scrollbar, segmented, tooltip, tree_stat, truncated, v_flex, IconName,
@@ -36,8 +37,8 @@ use crate::ui::{
 pub(super) const TREE_MIN: f32 = 160.;
 pub(super) const TREE_MAX: f32 = 400.;
 const TREE_INITIAL: f32 = 220.;
-const TREE_ROW_H: f32 = 25.;
-const TREE_PADDING: f32 = 4.;
+pub(super) const TREE_ROW_H: f32 = 25.;
+pub(super) const TREE_PADDING: f32 = 4.;
 const TREE_MIN_H: f32 = HEADER_H + TREE_PADDING * 2. + TREE_ROW_H * 3.;
 /// Five five-point blocks and their four gaps (`ui::tree_stat`).
 const DIFFSTAT_W: f32 = 29.;
@@ -104,6 +105,13 @@ pub(super) enum TreeKey {
     Activate,
 }
 
+struct TreeViewport {
+    rows: Rc<Vec<TreeRow>>,
+    visible: Vec<usize>,
+    active: String,
+    width: f32,
+}
+
 pub(super) struct DiffState {
     /// The comparison the selection asks for.
     want: Option<DiffKey>,
@@ -125,7 +133,7 @@ pub(super) struct DiffState {
     tree_viewport: f32,
     pub(super) tree_rows: Rc<Vec<TreeRow>>,
     pub(super) tree_collapsed: HashSet<String>,
-    pub(super) tree_scroll: ScrollHandle,
+    pub(super) tree_scroll: UniformListScrollHandle,
     pub(super) tree_focus: gpui::FocusHandle,
     pub(super) tree_divider: gpui::FocusHandle,
     /// The row keyboard travel is on (a directory's or a file's path).
@@ -176,7 +184,7 @@ impl DiffState {
             tree_viewport: 0.,
             tree_rows: Rc::default(),
             tree_collapsed: HashSet::new(),
-            tree_scroll: ScrollHandle::new(),
+            tree_scroll: UniformListScrollHandle::new(),
             active_file: 0,
             find_open: false,
             find_input,
@@ -463,7 +471,8 @@ impl WorkbenchView {
             // Another comparison is another tree: folds and place start
             // over.
             self.diff.tree_collapsed.clear();
-            self.diff.tree_scroll.set_offset(gpui::Point::default());
+            self.diff.tree_scroll = UniformListScrollHandle::new();
+            self.diff.tree_cursor = None;
             self.diff.tree_revealed = None;
             self.diff.active_file = 0;
         }
@@ -1069,7 +1078,9 @@ impl WorkbenchView {
             },
         };
         self.diff.tree_cursor = Some(visible[target].path().to_owned());
-        self.diff.tree_scroll.scroll_to_item(target);
+        self.diff
+            .tree_scroll
+            .scroll_to_item(target, ScrollStrategy::Nearest);
         cx.notify();
     }
 
@@ -1177,26 +1188,83 @@ impl WorkbenchView {
             .map(|file| file.path.to_string())
             .unwrap_or_default();
         let active = active_row_key(&rows, &self.diff.tree_collapsed, &active_path).to_owned();
-        let visible = visible_tree_rows(&rows, &self.diff.tree_collapsed);
+        let visible: Vec<_> =
+            crate::logic::tree::visible_tree_indices(&rows, &self.diff.tree_collapsed).collect();
         // The row standing for the file being read comes into view whenever
         // it changes: the diff scrolled on, or a fold made a directory
         // stand in for it. The scroller places it once this frame is laid
         // out.
         if self.diff.tree_revealed.as_deref() != Some(active.as_str()) {
-            if let Some(ix) = visible.iter().position(|row| row.path() == active) {
-                self.diff.tree_scroll.scroll_to_item(ix);
+            if let Some(ix) = visible.iter().position(|&ix| rows[ix].path() == active) {
+                self.diff
+                    .tree_scroll
+                    .scroll_to_item(ix, ScrollStrategy::Nearest);
             }
             self.diff.tree_revealed = Some(active.clone());
         }
+        let count = visible.len();
+        let viewport = TreeViewport {
+            rows,
+            visible,
+            active,
+            width,
+        };
+        let list = vertical_only(gpui::uniform_list(
+            "file-tree-rows",
+            count,
+            cx.processor(move |this, range, window, cx| {
+                this.tree_items(&viewport, range, window, cx)
+            }),
+        ))
+        .size_full()
+        .py(px(TREE_PADDING))
+        .track_scroll(&self.diff.tree_scroll);
+        let tree = div()
+            .id("file-tree")
+            .debug_selector(|| "file-tree".into())
+            .role(gpui::Role::Tree)
+            .aria_label("Changed files")
+            .key_context("FileTree")
+            .track_focus(&self.diff.tree_focus)
+            .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.tree_key(TreeKey::Down, cx)))
+            .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.tree_key(TreeKey::Up, cx)))
+            .on_action(cx.listener(|this, _: &TreeHome, _, cx| this.tree_key(TreeKey::Home, cx)))
+            .on_action(cx.listener(|this, _: &TreeEnd, _, cx| this.tree_key(TreeKey::End, cx)))
+            .on_action(cx.listener(|this, _: &TreeLeft, _, cx| this.tree_key(TreeKey::Left, cx)))
+            .on_action(cx.listener(|this, _: &TreeRight, _, cx| this.tree_key(TreeKey::Right, cx)))
+            .on_action(
+                cx.listener(|this, _: &TreeActivate, _, cx| this.tree_key(TreeKey::Activate, cx)),
+            )
+            .size_full()
+            .child(list);
+        v_flex().size_full().bg(t.gutter_surface).child(head).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(tree)
+                .child(scrollbar(
+                    "file-tree-scrollbar",
+                    &self.diff.tree_scroll.0.borrow().base_handle,
+                )),
+        )
+    }
+
+    fn tree_items(
+        &self,
+        viewport: &TreeViewport,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<impl IntoElement> {
+        let t = theme(cx);
+        let width = viewport.width;
+        let active = viewport.active.as_str();
         // The keyboard's place: where travel starts, the cursor or else the
         // file being read. It wears the ring while the keyboard drives the
         // tree, and is what assistive technology reads as focused.
         let focused = self.diff.tree_focus.is_focused(window);
-        let cursor = self
-            .diff
-            .tree_cursor
-            .clone()
-            .unwrap_or_else(|| active.clone());
+        let cursor = self.diff.tree_cursor.as_deref().unwrap_or(active);
         let ringed = keyboard_on(&self.diff.tree_focus, window);
         // Keep a fixed right edge for the five-block diffstat, with exact
         // counts where they leave enough room for a useful filename.
@@ -1220,200 +1288,181 @@ impl WorkbenchView {
                         }),
                 )
         };
-        let mut tree = div()
-            .id("file-tree")
-            .debug_selector(|| "file-tree".into())
-            .role(gpui::Role::Tree)
-            .aria_label("Changed files")
-            .key_context("FileTree")
-            .track_focus(&self.diff.tree_focus)
-            .on_action(cx.listener(|this, _: &TreeDown, _, cx| this.tree_key(TreeKey::Down, cx)))
-            .on_action(cx.listener(|this, _: &TreeUp, _, cx| this.tree_key(TreeKey::Up, cx)))
-            .on_action(cx.listener(|this, _: &TreeHome, _, cx| this.tree_key(TreeKey::Home, cx)))
-            .on_action(cx.listener(|this, _: &TreeEnd, _, cx| this.tree_key(TreeKey::End, cx)))
-            .on_action(cx.listener(|this, _: &TreeLeft, _, cx| this.tree_key(TreeKey::Left, cx)))
-            .on_action(cx.listener(|this, _: &TreeRight, _, cx| this.tree_key(TreeKey::Right, cx)))
-            .on_action(
-                cx.listener(|this, _: &TreeActivate, _, cx| this.tree_key(TreeKey::Activate, cx)),
-            )
-            .size_full()
-            .py(px(TREE_PADDING))
-            .scroll_y()
-            .track_scroll(&self.diff.tree_scroll);
-        for (ix, row) in visible.into_iter().enumerate() {
-            // Leave room for a name even in deep directories on a narrow tree.
-            let depth = row
-                .depth()
-                .min(((width - if counts { 206. } else { 136. }) / 14.) as usize);
-            let mut guides = h_flex().flex_shrink_0().h_full();
-            for _ in 0..depth {
-                // One cell per ancestor level, each threading a hairline
-                // under its parent's chevron.
-                guides = guides.child(
-                    div()
-                        .w(px(14.))
-                        .h_full()
-                        .flex()
-                        .justify_center()
-                        .child(div().w(px(1.)).h_full().bg(t.border2)),
-                );
-            }
-            // Rows run edge to edge, like the graph's: the one on screen
-            // takes the selection fill and the leading bar. Each is a child
-            // of the scroller, which is what lets it scroll a row into view.
-            let here = cursor == row.path();
-            let base = h_flex()
-                .id(("tree-row", ix))
-                .role(gpui::Role::TreeItem)
-                .aria_level(row.depth() + 1)
-                .aria_selected(active == row.path())
-                .when(focused && here, |el| el.aria_active_descendant())
-                .when(ringed && here, |el| el.shadow(ring(t.accent)))
-                .relative()
-                .w_full()
-                .h(px(TREE_ROW_H))
-                .pl(px(8.))
-                .pr(px(12.))
-                .text_size(px(TEXT_S))
-                .cursor_pointer()
-                .child(guides);
-            let el = match row {
-                TreeRow::Dir(dir) => {
-                    let open = !self.diff.tree_collapsed.contains(&dir.path);
-                    let path = dir.path.clone();
-                    let mut el = base
-                        .aria_label(dir.label.clone())
-                        .aria_expanded(open)
-                        .aria_description(format!(
-                            "{}, {}",
-                            dir.path,
-                            crate::logic::text::counted(dir.file_count, "file")
-                        ))
-                        .tooltip(tooltip(dir.path.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.diff.tree_collapsed.remove(&path) {
-                                this.diff.tree_collapsed.insert(path.clone());
+        range
+            .map(|ix| {
+                let row = &viewport.rows[viewport.visible[ix]];
+                // Leave room for a name even in deep directories on a narrow tree.
+                let depth = row
+                    .depth()
+                    .min(((width - if counts { 206. } else { 136. }) / 14.) as usize);
+                let mut guides = h_flex().flex_shrink_0().h_full();
+                for _ in 0..depth {
+                    // One cell per ancestor level, each threading a hairline
+                    // under its parent's chevron.
+                    guides = guides.child(
+                        div()
+                            .w(px(14.))
+                            .h_full()
+                            .flex()
+                            .justify_center()
+                            .child(div().w(px(1.)).h_full().bg(t.border2)),
+                    );
+                }
+                // Rows run edge to edge, like the graph's: the one on screen
+                // takes the selection fill and the leading bar.
+                let here = cursor == row.path();
+                let base = h_flex()
+                    .id(("tree-row", ix))
+                    .role(gpui::Role::TreeItem)
+                    .aria_level(row.depth() + 1)
+                    .when(ix + 1 == viewport.visible.len(), |el| {
+                        el.debug_selector(|| "tree-last".into())
+                    })
+                    .aria_selected(active == row.path())
+                    .when(focused && here, |el| el.aria_active_descendant())
+                    .when(ringed && here, |el| el.shadow(ring(t.accent)))
+                    .relative()
+                    .w_full()
+                    .h(px(TREE_ROW_H))
+                    .pl(px(8.))
+                    .pr(px(12.))
+                    .text_size(px(TEXT_S))
+                    .cursor_pointer()
+                    .child(guides);
+                let el = match row {
+                    TreeRow::Dir(dir) => {
+                        let open = !self.diff.tree_collapsed.contains(&dir.path);
+                        let path = dir.path.clone();
+                        let mut el = base
+                            .aria_label(dir.label.clone())
+                            .aria_expanded(open)
+                            .aria_description(format!(
+                                "{}, {}",
+                                dir.path,
+                                crate::logic::text::counted(dir.file_count, "file")
+                            ))
+                            .tooltip(tooltip(dir.path.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.diff.tree_collapsed.remove(&path) {
+                                    this.diff.tree_collapsed.insert(path.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().w(px(14.)).flex().justify_center().child(icon(
+                                if open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                                11.,
+                                t.text3,
+                            )))
+                            .child(
+                                div()
+                                    .ml(px(5.))
+                                    .min_w_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text2)
+                                    .child(truncated(dir.label.clone())),
+                            );
+                        if !open {
+                            if dir.has_conflict {
+                                el = el.child(div().ml(px(6.)).child(crate::ui::dot(t.danger, 5.)));
                             }
-                            cx.notify();
-                        }))
-                        .child(div().w(px(14.)).flex().justify_center().child(icon(
-                            if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                            11.,
-                            t.text3,
-                        )))
-                        .child(
-                            div()
-                                .ml(px(5.))
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.text2)
-                                .child(truncated(dir.label.clone())),
-                        );
-                    if !open {
-                        if dir.has_conflict {
+                            el = el.child(div().flex_1()).child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .pl(px(8.))
+                                    .gap(px(8.))
+                                    .font_family(t.mono.clone())
+                                    .text_size(px(TEXT_XS))
+                                    .text_color(t.text3)
+                                    .child(dir.file_count.to_string())
+                                    .child(stat(dir.added, dir.removed)),
+                            );
+                        }
+                        if active == dir.path {
+                            el.bg(t.accent_dim).child(lead_bar(cx))
+                        } else {
+                            el.hover(|style| style.bg(t.bg_hover))
+                        }
+                    }
+                    TreeRow::File(file) => {
+                        let (glyph, hue) = status_glyph(file.status, &t);
+                        let index = file.index;
+                        let gone = file.status == FileStatus::Removed;
+                        let mut el = base
+                            .aria_label(file.name.clone())
+                            .aria_description(file.title())
+                            .tooltip(tooltip(file.title()))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.jump_to_file(index, cx)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tree_menu(index, event.position, window, cx);
+                                }),
+                            )
+                            .child(
+                                // The file's kind in its language's hue, in the
+                                // chevron's cell so names align with folders.
+                                div()
+                                    .w(px(14.))
+                                    .flex()
+                                    .justify_center()
+                                    .child(crate::ui::file_icon(&file.name, 14., cx)),
+                            )
+                            .child(
+                                file_name(&file.name)
+                                    .ml(px(5.))
+                                    .text_color(if gone { t.text3 } else { t.text1 })
+                                    .when(gone, |el| el.line_through())
+                                    .when(active == file.path, |el| {
+                                        el.font_weight(FontWeight::MEDIUM)
+                                    }),
+                            );
+                        if file.has_conflict {
                             el = el.child(div().ml(px(6.)).child(crate::ui::dot(t.danger, 5.)));
                         }
+                        // What came, went or moved says so before the counts;
+                        // the usual modified file carries no mark.
+                        let mark = (file.status != FileStatus::Modified).then(|| {
+                            div()
+                                .font_family(t.mono.clone())
+                                .text_size(px(TEXT_XS))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hue)
+                                .child(glyph)
+                        });
                         el = el.child(div().flex_1()).child(
                             h_flex()
                                 .flex_shrink_0()
                                 .pl(px(8.))
                                 .gap(px(8.))
-                                .font_family(t.mono.clone())
-                                .text_size(px(TEXT_XS))
-                                .text_color(t.text3)
-                                .child(dir.file_count.to_string())
-                                .child(stat(dir.added, dir.removed)),
+                                .children(mark)
+                                .child(stat(file.added, file.removed)),
                         );
+                        if active == file.path {
+                            el.bg(t.accent_dim).child(lead_bar(cx))
+                        } else {
+                            el.hover(|style| style.bg(t.bg_hover))
+                        }
                     }
-                    if active == dir.path {
-                        el.bg(t.accent_dim).child(lead_bar(cx))
-                    } else {
-                        el.hover(|style| style.bg(t.bg_hover))
-                    }
-                }
-                TreeRow::File(file) => {
-                    let (glyph, hue) = status_glyph(file.status, &t);
-                    let index = file.index;
-                    let gone = file.status == FileStatus::Removed;
-                    let mut el = base
-                        .aria_label(file.name.clone())
-                        .aria_description(file.title())
-                        .tooltip(tooltip(file.title()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.jump_to_file(index, cx)))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.open_tree_menu(index, event.position, window, cx);
-                            }),
-                        )
-                        .child(
-                            // The file's kind in its language's hue, in the
-                            // chevron's cell so names align with folders.
-                            div()
-                                .w(px(14.))
-                                .flex()
-                                .justify_center()
-                                .child(crate::ui::file_icon(&file.name, 14., cx)),
-                        )
-                        .child(
-                            file_name(&file.name)
-                                .ml(px(5.))
-                                .text_color(if gone { t.text3 } else { t.text1 })
-                                .when(gone, |el| el.line_through())
-                                .when(active == file.path, |el| el.font_weight(FontWeight::MEDIUM)),
-                        );
-                    if file.has_conflict {
-                        el = el.child(div().ml(px(6.)).child(crate::ui::dot(t.danger, 5.)));
-                    }
-                    // What came, went or moved says so before the counts;
-                    // the usual modified file carries no mark.
-                    let mark = (file.status != FileStatus::Modified).then(|| {
-                        div()
-                            .font_family(t.mono.clone())
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hue)
-                            .child(glyph)
-                    });
-                    el = el.child(div().flex_1()).child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .pl(px(8.))
-                            .gap(px(8.))
-                            .children(mark)
-                            .child(stat(file.added, file.removed)),
-                    );
-                    if active == file.path {
-                        el.bg(t.accent_dim).child(lead_bar(cx))
-                    } else {
-                        el.hover(|style| style.bg(t.bg_hover))
-                    }
-                }
-            };
-            // A press anywhere on a row hands the tree the keys.
-            let (focus, key) = (self.diff.tree_focus.clone(), row.path().to_owned());
-            tree = tree.child(el.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    window.focus(&focus, cx);
-                    this.diff.tree_cursor = Some(key.clone());
-                    cx.notify();
-                }),
-            ));
-        }
-        v_flex().size_full().bg(t.gutter_surface).child(head).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(tree)
-                .child(scrollbar("file-tree-scrollbar", &self.diff.tree_scroll)),
-        )
+                };
+                // A press anywhere on a row hands the tree the keys.
+                let (focus, key) = (self.diff.tree_focus.clone(), row.path().to_owned());
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.focus(&focus, cx);
+                        this.diff.tree_cursor = Some(key.clone());
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect()
     }
 
     /// The find controls occupy the header's existing space. Enter and

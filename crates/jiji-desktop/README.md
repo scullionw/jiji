@@ -357,7 +357,7 @@ Things this code works around, so the next change does not rediscover them:
 - **`ScrollHandle::scroll_to_item` places the scroller's own children.**
   Rows inside a list inside the scroller cannot be placed, and a request
   for an index past the last child stays pending for good: the file
-  tree's rows are the scroller's children.
+  tree uses a uniform list with its own scroll handle and fixed-height rows.
 - **A scripted `scroll` is one precise delta with no touch phase** — the
   smooth-mouse case, not the trackpad one. Scroll down before scrolling
   sideways in a script; a sideways scroll fresh from launch only covers a

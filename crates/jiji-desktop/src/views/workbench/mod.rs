@@ -1453,10 +1453,13 @@ mod tests {
                 .iter()
                 .position(|row| row.path() == key)
                 .unwrap_or_else(|| panic!("{key} is a visible row"));
-            let scroll = &view.diff.tree_scroll;
-            let (row, viewport) = (scroll.bounds_for_item(index).unwrap(), scroll.bounds());
-            let top = row.top() + scroll.offset().y;
-            top >= viewport.top() && top + row.size.height <= viewport.bottom()
+            let state = view.diff.tree_scroll.0.borrow();
+            let scroll = &state.base_handle;
+            let height = px(super::diffpane::TREE_ROW_H);
+            let top = height * index + scroll.offset().y;
+            top >= px(0.)
+                && top + height
+                    <= scroll.bounds().size.height - px(super::diffpane::TREE_PADDING * 2.)
         })
     }
 
@@ -1480,6 +1483,13 @@ mod tests {
         cx.run_until_parked();
         let view = workbench(window, cx);
         let surface = view.read_with(cx, |view, _| view.surface.clone());
+        let last_bounds = |cx: &mut TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx).debug_bounds("tree-last")
+        };
+        assert!(
+            last_bounds(cx).is_none(),
+            "offscreen rows should not be built"
+        );
         assert!(!tree_row_in_view(&view, "omega/file29.txt", cx));
 
         // The file being read: the diff scrolled to its end.
@@ -1509,6 +1519,7 @@ mod tests {
             cx.simulate_keystrokes(window.into(), "end");
             let last = view.read_with(cx, |view, _| view.diff.tree_cursor.clone().unwrap());
             assert!(tree_row_in_view(&view, &last, cx), "{last} after End");
+            assert!(last_bounds(cx).is_some(), "End must mount the final row");
             cx.simulate_keystrokes(window.into(), "home");
             assert!(tree_row_in_view(&view, "alpha", cx), "alpha after Home");
         };
@@ -2654,7 +2665,16 @@ mod tests {
 
         let height = |cx: &mut TestAppContext| {
             view.read_with(cx, |v, _| {
-                f32::from(v.diff.tree_scroll.bounds().size.height)
+                f32::from(
+                    v.diff
+                        .tree_scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .bounds()
+                        .size
+                        .height,
+                )
             })
         };
         let initial = height(cx);
