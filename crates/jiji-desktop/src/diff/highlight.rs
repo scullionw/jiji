@@ -56,18 +56,65 @@ pub enum Lang {
     Yaml,
     Toml,
     Svelte,
+    Go,
+    C,
+    Cpp,
+    Shell,
+    Fish,
+    Java,
+    Swift,
+    Zig,
+    Nix,
+    PowerShell,
+    Elm,
+    Elisp,
+    Scheme,
+    Racket,
+    Lua,
+    Haskell,
+    Container,
+    Just,
     Xml,
 }
 
-const LANG_COUNT: usize = 14;
+const LANG_COUNT: usize = Lang::Xml as usize + 1;
 
 pub fn lang_for_path(path: &str) -> Option<Lang> {
     let name = path.rsplit('/').next()?;
     if name == "Cargo.lock" {
         return Some(Lang::Toml);
     }
+    if name.eq_ignore_ascii_case("justfile") {
+        return Some(Lang::Just);
+    }
+    let stem = name.split('.').next()?;
+    if stem.eq_ignore_ascii_case("dockerfile") || stem.eq_ignore_ascii_case("containerfile") {
+        return Some(Lang::Container);
+    }
+    if name.ends_with(".C") || name.ends_with(".H") {
+        return Some(Lang::Cpp);
+    }
     let (_, ext) = name.rsplit_once('.')?;
     Some(match ext.to_ascii_lowercase().as_str() {
+        "go" => Lang::Go,
+        "c" | "h" => Lang::C,
+        "cpp" | "cxx" | "cc" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "inl" | "ipp" => Lang::Cpp,
+        "sh" | "zsh" | "bash" | "ksh" | "bashrc" | "zshrc" | "bash_profile" | "zprofile"
+        | "profile" => Lang::Shell,
+        "fish" => Lang::Fish,
+        "java" => Lang::Java,
+        "swift" => Lang::Swift,
+        "zig" | "zon" => Lang::Zig,
+        "nix" => Lang::Nix,
+        "ps1" | "psd1" | "psm1" => Lang::PowerShell,
+        "elm" => Lang::Elm,
+        "el" => Lang::Elisp,
+        "scm" | "ss" | "sld" => Lang::Scheme,
+        "rkt" | "rktd" | "rktl" => Lang::Racket,
+        "lua" => Lang::Lua,
+        "hs" | "hs-boot" => Lang::Haskell,
+        "dockerfile" | "containerfile" => Lang::Container,
+        "just" | "justfile" => Lang::Just,
         "rs" => Lang::Rust,
         "ts" | "mts" | "cts" => Lang::TypeScript,
         "tsx" => Lang::Tsx,
@@ -89,6 +136,24 @@ pub fn lang_for_path(path: &str) -> Option<Lang> {
 /// in Markdown), by the names their injection queries use.
 fn lang_for_injection(name: &str) -> Option<Lang> {
     Some(match name.to_ascii_lowercase().as_str() {
+        "go" | "golang" => Lang::Go,
+        "c" => Lang::C,
+        "cpp" | "c++" => Lang::Cpp,
+        "sh" | "bash" | "shell" | "zsh" | "shellscript" => Lang::Shell,
+        "fish" => Lang::Fish,
+        "java" => Lang::Java,
+        "swift" => Lang::Swift,
+        "zig" => Lang::Zig,
+        "nix" => Lang::Nix,
+        "powershell" | "pwsh" | "ps1" => Lang::PowerShell,
+        "elm" => Lang::Elm,
+        "elisp" | "emacs-lisp" => Lang::Elisp,
+        "scheme" | "scm" => Lang::Scheme,
+        "racket" | "rkt" => Lang::Racket,
+        "lua" => Lang::Lua,
+        "hs" | "haskell" => Lang::Haskell,
+        "dockerfile" | "docker" | "containerfile" => Lang::Container,
+        "just" | "justfile" => Lang::Just,
         "rust" | "rs" => Lang::Rust,
         "typescript" | "ts" => Lang::TypeScript,
         "tsx" => Lang::Tsx,
@@ -264,6 +329,121 @@ fn build(lang: Lang) -> Option<HighlightConfiguration> {
                     tree_sitter_svelte_ng::HIGHLIGHTS_QUERY.into(),
                 ],
                 SVELTE_INJECTIONS,
+            ),
+            Lang::Go => (
+                tree_sitter_go::LANGUAGE.into(),
+                "go",
+                vec![tree_sitter_go::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::C => (
+                tree_sitter_c::LANGUAGE.into(),
+                "c",
+                vec![tree_sitter_c::HIGHLIGHT_QUERY.into()],
+                "",
+            ),
+            Lang::Cpp => (
+                tree_sitter_cpp::LANGUAGE.into(),
+                "cpp",
+                vec![
+                    format!(
+                        "{}\n{}",
+                        tree_sitter_c::HIGHLIGHT_QUERY,
+                        tree_sitter_cpp::HIGHLIGHT_QUERY
+                    ),
+                    tree_sitter_cpp::HIGHLIGHT_QUERY.into(),
+                ],
+                "",
+            ),
+            Lang::Shell => (
+                tree_sitter_bash::LANGUAGE.into(),
+                "bash",
+                vec![tree_sitter_bash::HIGHLIGHT_QUERY.into()],
+                "",
+            ),
+            Lang::Fish => (
+                tree_sitter_fish::language(),
+                "fish",
+                vec![tree_sitter_fish::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Java => (
+                tree_sitter_java::LANGUAGE.into(),
+                "java",
+                vec![tree_sitter_java::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Swift => (
+                tree_sitter_swift::LANGUAGE.into(),
+                "swift",
+                vec![tree_sitter_swift::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Zig => (
+                tree_sitter_zig::LANGUAGE.into(),
+                "zig",
+                vec![tree_sitter_zig::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Nix => (
+                tree_sitter_nix::LANGUAGE.into(),
+                "nix",
+                vec![tree_sitter_nix::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::PowerShell => (
+                tree_sitter_powershell::LANGUAGE.into(),
+                "powershell",
+                vec![tree_sitter_powershell::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Elm => (
+                tree_sitter_elm::LANGUAGE.into(),
+                "elm",
+                vec![tree_sitter_elm::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Elisp => (
+                tree_sitter_elisp::LANGUAGE.into(),
+                "elisp",
+                vec![tree_sitter_elisp::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Scheme => (
+                tree_sitter_scheme::LANGUAGE.into(),
+                "scheme",
+                vec![tree_sitter_scheme::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Racket => (
+                tree_sitter_racket::LANGUAGE.into(),
+                "racket",
+                vec![tree_sitter_racket::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Lua => (
+                tree_sitter_lua::LANGUAGE.into(),
+                "lua",
+                vec![tree_sitter_lua::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Haskell => (
+                tree_sitter_haskell::LANGUAGE.into(),
+                "haskell",
+                vec![tree_sitter_haskell::HIGHLIGHTS_QUERY.into()],
+                "",
+            ),
+            Lang::Container => (
+                tree_sitter_containerfile::LANGUAGE.into(),
+                "containerfile",
+                vec![tree_sitter_containerfile::HIGHLIGHTS_QUERY.into()],
+                tree_sitter_containerfile::INJECTIONS_QUERY,
+            ),
+            Lang::Just => (
+                tree_sitter_just::LANGUAGE.into(),
+                "just",
+                vec![tree_sitter_just::HIGHLIGHTS_QUERY.into()],
+                tree_sitter_just::INJECTIONS_QUERY,
             ),
             Lang::Xml => (
                 tree_sitter_xml::LANGUAGE_XML.into(),
@@ -767,6 +947,62 @@ mod tests {
     }
 
     #[test]
+    fn source_build_and_shell_fragments_receive_styling() {
+        for (path, injection, language, text) in [
+            ("test.go", "go", Lang::Go, "package main"),
+            ("test.c", "c", Lang::C, "int main() { return 0; }"),
+            (
+                "test.cpp",
+                "cpp",
+                Lang::Cpp,
+                "class X { public: int size; };",
+            ),
+            ("test.sh", "sh", Lang::Shell, "echo \"test\""),
+            ("test.fish", "fish", Lang::Fish, "echo \"hello\""),
+            (
+                "test.java",
+                "java",
+                Lang::Java,
+                "class Main { int count = 3; }",
+            ),
+            ("test.swift", "swift", Lang::Swift, "let n = 1"),
+            ("test.zig", "zig", Lang::Zig, "const max = 7;"),
+            ("test.nix", "nix", Lang::Nix, "let n = 1; in n"),
+            (
+                "test.ps1",
+                "powershell",
+                Lang::PowerShell,
+                "Write-Host \"hello\"",
+            ),
+            ("test.elm", "elm", Lang::Elm, "value = 1"),
+            ("test.el", "elisp", Lang::Elisp, "(setq x \"hello\")"),
+            ("test.scm", "scheme", Lang::Scheme, "(define x \"hello\")"),
+            ("test.rkt", "racket", Lang::Racket, "(define x \"hello\")"),
+            ("test.lua", "lua", Lang::Lua, "local n = 42"),
+            ("test.hs", "hs", Lang::Haskell, "main = putStrLn \"hello\""),
+            (
+                "docker/Dockerfile.debug",
+                "dockerfile",
+                Lang::Container,
+                "FROM alpine:3",
+            ),
+            ("Justfile", "just", Lang::Just, "name := \"world\""),
+        ] {
+            assert_eq!(lang_for_path(path), Some(language), "{path}");
+            assert_eq!(lang_for_injection(injection), Some(language), "{injection}");
+            assert!(
+                doc_marks(language, text).is_some_and(|marks| !marks.is_empty()),
+                "{path}"
+            );
+        }
+        assert_eq!(lang_for_path("x.C"), Some(Lang::Cpp));
+        assert_eq!(lang_for_path("src/example.h"), Some(Lang::C));
+        assert_eq!(lang_for_path(".zshrc"), Some(Lang::Shell));
+        assert_eq!(lang_for_path("project/.justfile"), Some(Lang::Just));
+        assert_eq!(lang_for_path("ci.Containerfile"), Some(Lang::Container));
+    }
+
+    #[test]
     fn every_language_has_a_working_grammar() {
         for lang in [
             Lang::Rust,
@@ -782,6 +1018,24 @@ mod tests {
             Lang::Yaml,
             Lang::Toml,
             Lang::Svelte,
+            Lang::Go,
+            Lang::C,
+            Lang::Cpp,
+            Lang::Shell,
+            Lang::Fish,
+            Lang::Java,
+            Lang::Swift,
+            Lang::Zig,
+            Lang::Nix,
+            Lang::PowerShell,
+            Lang::Elm,
+            Lang::Elisp,
+            Lang::Scheme,
+            Lang::Racket,
+            Lang::Lua,
+            Lang::Haskell,
+            Lang::Container,
+            Lang::Just,
             Lang::Xml,
         ] {
             assert!(config(lang).is_some(), "{lang:?} failed to load");
