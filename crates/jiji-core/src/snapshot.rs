@@ -180,7 +180,14 @@ pub struct AbsorbPreview {
 #[derive(Clone, Copy)]
 pub enum MetadataEdit<'a> {
     Describe(&'a str),
-    SeparateCopy { operation: &'a str },
+    /// A draft based on an exact version of the change.
+    DescribeVersion {
+        text: &'a str,
+        commit: &'a str,
+    },
+    SeparateCopy {
+        operation: &'a str,
+    },
 }
 
 /// Rebase a stack, move just the selection, or insert it into another stack.

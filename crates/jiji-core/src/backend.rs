@@ -1620,9 +1620,17 @@ impl RepoBackend for MockBackend {
         use crate::mock::MockMutation;
         let id = change_id.to_owned();
         match edit {
-            MetadataEdit::Describe(text) => self.mutate(path, MockMutation::Describe { id, text: text.trim().to_owned() }),
-            MetadataEdit::SeparateCopy { operation } =>
-                self.mutate_at(path, Some(operation), MockMutation::SeparateCopy { id }),
+            MetadataEdit::Describe(text) | MetadataEdit::DescribeVersion { text, .. } => self
+                .mutate(
+                    path,
+                    MockMutation::Describe {
+                        id,
+                        text: text.trim().to_owned(),
+                    },
+                ),
+            MetadataEdit::SeparateCopy { operation } => {
+                self.mutate_at(path, Some(operation), MockMutation::SeparateCopy { id })
+            }
         }
     }
 

@@ -78,3 +78,30 @@ fn editable_conflict_text_has_the_same_guard_and_undo() {
             .conflict
     );
 }
+
+#[test]
+fn a_description_cannot_be_saved_over_a_changed_file_or_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(path, &backend);
+    let id = backend.open(path).unwrap().working_copy;
+    let version = || backend.review_reader(path, &id).unwrap().commit_id();
+    let save = |commit: &str| {
+        backend.edit_metadata(
+            path,
+            &id,
+            MetadataEdit::DescribeVersion {
+                text: "Suggested",
+                commit,
+            },
+        )
+    };
+    let old = version();
+    std::fs::write(path.join("edit.txt"), "new").unwrap();
+    assert!(matches!(save(&old), Err(BackendError::StalePreview)));
+    let open = version();
+    backend.describe(path, &id, "Already described").unwrap();
+    assert!(matches!(save(&open), Err(BackendError::StalePreview)));
+    assert!(save(&version()).unwrap().operation_id.is_some());
+}

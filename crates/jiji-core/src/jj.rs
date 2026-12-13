@@ -950,7 +950,7 @@ impl RepoBackend for JjBackend {
     ) -> Result<MutationOutcome, BackendError> {
         let expected = match edit {
             MetadataEdit::SeparateCopy { operation } => Some(operation),
-            MetadataEdit::Describe(_) => None,
+            MetadataEdit::Describe(_) | MetadataEdit::DescribeVersion { .. } => None,
         };
         let (_write, mut workspace, repo) = self.begin_mutation(path, expected)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
@@ -958,7 +958,12 @@ impl RepoBackend for JjBackend {
         let mut tx = repo.start_transaction();
         let builder = tx.repo_mut().rewrite_commit(&commit).block_on();
         let (builder, verb, summary) = match edit {
-            MetadataEdit::Describe(text) => {
+            MetadataEdit::DescribeVersion { commit: id, .. }
+                if id.is_empty() || resolve_commit_id(&repo, id)?.as_ref() != Some(commit.id()) =>
+            {
+                return Err(BackendError::StalePreview)
+            }
+            MetadataEdit::Describe(text) | MetadataEdit::DescribeVersion { text, .. } => {
                 let text = complete_newline(text.trim_end());
                 if text == commit.description() {
                     return Ok(MutationOutcome {
