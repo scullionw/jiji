@@ -854,6 +854,36 @@ pub trait RepoBackend: Send + Sync {
         bookmark: &str,
     ) -> Result<MutationOutcome, BackendError>;
 
+    /// Resolve a pasted request against this project's Git remotes. A
+    /// preview reads an advertised ref without importing any commits.
+    fn preview_request(
+        &self,
+        _path: &Path,
+        _request: &str,
+        _remote: Option<&str>,
+        _network: bool,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::request::Preview, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Review checkout needs a Git backend.".into(),
+        ))
+    }
+
+    /// Create a separate, empty working copy on the exact advertised head.
+    fn checkout_request(
+        &self,
+        _path: &Path,
+        _plan: &crate::request::Preview,
+        _name: &str,
+        _destination: &Path,
+        _network: bool,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<MutationOutcome, BackendError> {
+        Err(BackendError::MutationFailed(
+            "Review checkout needs a Git backend.".into(),
+        ))
+    }
+
     /// One change's evolution (`jj evolog`): its current commit followed
     /// by the predecessors it was rewritten from, newest first, each
     /// annotated with the operation that recorded it when the op log still

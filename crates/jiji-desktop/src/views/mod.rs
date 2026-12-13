@@ -11,6 +11,7 @@ pub mod menu;
 pub mod operations;
 pub mod palette;
 pub mod publish;
+pub mod request;
 pub mod search;
 pub mod shortcuts;
 mod welcome;

@@ -76,6 +76,7 @@ mod conflicts;
 mod demo;
 pub use demo::DemoRepo;
 mod remotes;
+mod requests;
 mod diff;
 pub use diff::{tool, DiffSession, DiffStat};
 mod graph;
@@ -3427,86 +3428,30 @@ impl RepoBackend for JjBackend {
                     .collect::<Result<_, _>>()?
             }
         };
-        // Read only where Git shares the working copy, as in the CLI, and
-        // before the folder is made, so that a bad value leaves none.
-        let settings = workspace.settings();
-        let colocate = is_colocated(&workspace, repo.store())
-            && (settings.get_bool("git.colocate"))
-                .map_err(|err| BackendError::ConfigInvalid(format!("git.colocate: {err}")))?;
-        if !destination.exists() {
-            std::fs::create_dir(destination).map_err(|err| {
-                mutation_err(format!("could not make {}: {err}", destination.display()))
-            })?;
-        } else if !jj_lib::file_util::is_empty_dir(destination).map_err(mutation_err)? {
-            return Err(mutation_err(format!(
-                "{} exists and is not an empty folder",
-                destination.display()
-            )));
-        }
-        if colocate {
-            let options = git::GitSubprocessOptions::from_settings(settings).map_err(|err| {
-                BackendError::ConfigInvalid(format!("git.executable-path: {err}"))
-            })?;
-            git::create_worktree(repo.store(), options, destination).map_err(mutation_err)?;
-        }
-        // Records "add workspace", the first of the two operations.
-        let (mut new_workspace, new_repo) =
-            pollster::block_on(Workspace::init_workspace_with_existing_repo(
-                destination,
-                workspace.repo_path(),
-                &repo,
-                &*jj_lib::default_backend_factories::default_working_copy_factory(),
-                new_name.to_owned(),
-                Some(workspace.workspace_name()),
-            ))
-            .map_err(mutation_err)?;
-        // Keeps the Git worktree from tracking jj's own files.
-        if is_colocated(&new_workspace, new_repo.store()) {
-            std::fs::write(
-                new_workspace.workspace_root().join(".jj/.gitignore"),
-                "/*\n",
-            )
-            .map_err(|err| mutation_err(format!("could not write .jj/.gitignore: {err}")))?;
-        }
-        let sparse = workspace
-            .working_copy()
-            .sparse_patterns()
-            .map_err(mutation_err)?
-            .to_vec();
-        let mut locked = pollster::block_on(new_workspace.start_working_copy_mutation())
-            .map_err(mutation_err)?;
-        pollster::block_on(locked.locked_wc().set_sparse_patterns(sparse)).map_err(mutation_err)?;
-        let op_id = locked.locked_wc().old_operation_id().clone();
-        pollster::block_on(locked.finish(op_id)).map_err(mutation_err)?;
+        create_workspace(&workspace, &repo, name, destination, parents, false)
+    }
 
-        let mut tx = new_repo.start_transaction();
-        let tree =
-            pollster::block_on(merge_commit_trees(tx.repo(), &parents)).map_err(mutation_err)?;
-        let parent_ids = parents.iter().map(|parent| parent.id().clone()).collect();
-        let wc = pollster::block_on(tx.repo_mut().new_commit(parent_ids, tree).write())
-            .map_err(mutation_err)?;
-        pollster::block_on(tx.repo_mut().edit(new_name.to_owned(), &wc)).map_err(mutation_err)?;
-        let description = format!(
-            "create initial working-copy commit in workspace {}",
-            new_name.as_symbol()
-        );
-        let new_repo = finish_mutation_by(
-            &mut new_workspace,
-            &new_repo,
-            tx,
-            description,
-            workspace.workspace_name(),
-            || {},
-        )?;
-        let on: Vec<String> = parents
-            .iter()
-            .map(|p| display_id(new_repo.as_ref(), p))
-            .collect();
-        Ok(MutationOutcome {
-            operation_id: Some(short_operation_id(new_repo.op_id())),
-            summary: format!("Created workspace {name} on {}", name_list(&on)),
-            target_change: None,
-        })
+    fn preview_request(
+        &self,
+        path: &Path,
+        request: &str,
+        remote: Option<&str>,
+        network: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::request::Preview, BackendError> {
+        requests::preview(self, path, request, remote, network, cancel)
+    }
+
+    fn checkout_request(
+        &self,
+        path: &Path,
+        plan: &crate::request::Preview,
+        name: &str,
+        destination: &Path,
+        network: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<MutationOutcome, BackendError> {
+        requests::checkout(self, path, plan, name, destination, network, cancel)
     }
 
     fn forget_workspace(&self, path: &Path, name: &str) -> Result<MutationOutcome, BackendError> {
@@ -5422,6 +5367,104 @@ fn format_timestamp(timestamp: &Timestamp) -> String {
         .to_zoned()
         .map(|zoned| zoned.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string())
         .unwrap_or_default()
+}
+
+/// Shared checkout following resolution of local parents or a verified
+/// review ref. A review always needs a brand-new directory.
+fn create_workspace(
+    workspace: &Workspace,
+    repo: &Arc<ReadonlyRepo>,
+    name: &str,
+    destination: &Path,
+    parents: Vec<Commit>,
+    new_only: bool,
+) -> Result<MutationOutcome, BackendError> {
+    let new_name = WorkspaceName::new(name);
+    // Read only where Git shares the working copy, as in the CLI, and
+    // before the folder is made, so that a bad value leaves none.
+    let settings = workspace.settings();
+    let colocate = is_colocated(workspace, repo.store())
+        && (settings.get_bool("git.colocate"))
+            .map_err(|err| BackendError::ConfigInvalid(format!("git.colocate: {err}")))?;
+    if !destination.exists() {
+        std::fs::create_dir(destination).map_err(|err| {
+            mutation_err(format!("could not make {}: {err}", destination.display()))
+        })?;
+    } else if new_only || !jj_lib::file_util::is_empty_dir(destination).map_err(mutation_err)? {
+        return Err(mutation_err(format!(
+            "{} exists and is not an empty folder",
+            destination.display()
+        )));
+    }
+    if colocate {
+        let options = git::GitSubprocessOptions::from_settings(settings)
+            .map_err(|err| BackendError::ConfigInvalid(format!("git.executable-path: {err}")))?;
+        git::create_worktree(repo.store(), options, destination).map_err(mutation_err)?;
+    }
+    // Records "add workspace", the first of the two operations.
+    let (mut new_workspace, new_repo) =
+        pollster::block_on(Workspace::init_workspace_with_existing_repo(
+            destination,
+            workspace.repo_path(),
+            repo,
+            &*jj_lib::default_backend_factories::default_working_copy_factory(),
+            new_name.to_owned(),
+            Some(workspace.workspace_name()),
+        ))
+        .map_err(mutation_err)?;
+    // Keeps the Git worktree from tracking jj's own files.
+    if is_colocated(&new_workspace, new_repo.store()) {
+        std::fs::write(
+            new_workspace.workspace_root().join(".jj/.gitignore"),
+            "/*\n",
+        )
+        .map_err(|err| mutation_err(format!("could not write .jj/.gitignore: {err}")))?;
+    }
+    let sparse = workspace
+        .working_copy()
+        .sparse_patterns()
+        .map_err(mutation_err)?
+        .to_vec();
+    let mut locked =
+        pollster::block_on(new_workspace.start_working_copy_mutation()).map_err(mutation_err)?;
+    pollster::block_on(locked.locked_wc().set_sparse_patterns(sparse)).map_err(mutation_err)?;
+    let op_id = locked.locked_wc().old_operation_id().clone();
+    pollster::block_on(locked.finish(op_id)).map_err(mutation_err)?;
+
+    let mut tx = new_repo.start_transaction();
+    // A fetched review head has arrived in the Git store but isn't
+    // indexed in jj until this operation.
+    if new_only {
+        for parent in &parents {
+            pollster::block_on(tx.repo_mut().add_head(parent)).map_err(mutation_err)?;
+        }
+    }
+    let tree = pollster::block_on(merge_commit_trees(tx.repo(), &parents)).map_err(mutation_err)?;
+    let parent_ids = parents.iter().map(|parent| parent.id().clone()).collect();
+    let wc = pollster::block_on(tx.repo_mut().new_commit(parent_ids, tree).write())
+        .map_err(mutation_err)?;
+    pollster::block_on(tx.repo_mut().edit(new_name.to_owned(), &wc)).map_err(mutation_err)?;
+    let description = format!(
+        "create initial working-copy commit in workspace {}",
+        new_name.as_symbol()
+    );
+    let new_repo = finish_mutation_by(
+        &mut new_workspace,
+        &new_repo,
+        tx,
+        description,
+        workspace.workspace_name(),
+        || {},
+    )?;
+    let on: Vec<String> = parents
+        .iter()
+        .map(|p| display_id(new_repo.as_ref(), p))
+        .collect();
+    Ok(MutationOutcome {
+        operation_id: Some(short_operation_id(new_repo.op_id())),
+        summary: format!("Created workspace {name} on {}", name_list(&on)),
+        target_change: None,
+    })
 }
 
 #[cfg(test)]

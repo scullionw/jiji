@@ -77,6 +77,13 @@ omit ledger writes and workspace creation. Add `--workspace-dir` with
 an existing directory outside the repository to opt in to creating
 workspaces. No editor, remote or sign-in is required.
 
+Only `--requests` exposes `request_preview` for URLs or numbers on configured
+Git remotes. It may contact the remote using Git credentials. Combine it
+with `--workspace-dir` to also expose `request_checkout`. Pass the exact
+`head` from the preview, the same `request` and optional `remote`, and a
+plain workspace `name`. The server refuses a moved head and chooses the
+path under the allowed folder. See [review checkout](cli.md#review-a-pr-or-mr-in-a-separate-workspace).
+
 1. Call `lanes` or `workspaces` to see recorded local work. For the
    selected revision, call `review_status` and `review_notes`. A missing
    revision means `@`. Supply `offset` and `limit` to page through the

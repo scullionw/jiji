@@ -251,3 +251,94 @@ fn mcp_uses_the_cli_ledger_and_checks_attribution_versions_and_destinations() {
     );
     assert!(stale[0].to_string().contains("plan_stale"));
 }
+
+#[test]
+fn request_import_needs_explicit_mcp_access_and_the_advertised_head() {
+    use serde_json::json;
+    let dir = fixture();
+    let root = dir.path();
+    let repo = root.join("with spaces");
+    let source = root.join("project");
+    std::fs::create_dir(&source).unwrap();
+    let git = |path: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", root.join("none"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("pr.txt"), "to review\n").unwrap();
+    git(&source, &["add", "pr.txt"]);
+    git(
+        &source,
+        &[
+            "-c",
+            "user.name=Reviewer",
+            "-c",
+            "user.email=r@example.net",
+            "commit",
+            "-qm",
+            "A request",
+        ],
+    );
+    let head = git(&source, &["rev-parse", "HEAD"]);
+    git(&source, &["update-ref", "refs/pull/7/head", &head]);
+    git(
+        &repo,
+        &["remote", "add", "origin", source.to_str().unwrap()],
+    );
+    let cli = Command::new(env!("CARGO_BIN_EXE_jiji"))
+        .arg("-R")
+        .arg(&repo)
+        .args(["pr", "checkout", "7", "--dry-run", "--json"])
+        .env("JJ_CONFIG", root.join("config.toml"))
+        .env("JIJI_DATA_DIR", root.join("data"))
+        .env("JIJI_OFFLINE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let info: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(info["plan"]["head"], head);
+    assert!(!root.join("with spaces-pr-7").exists());
+    let call = |name: &str, args: Value| json!({"method":"tools/call","params":{"name":name,"arguments":args}});
+    let preview = call("request_preview", json!({"request":"7"}));
+    let attempt = |id: &str| {
+        call(
+            "request_checkout",
+            json!({"request":"#7","name":"pr-7","head":id}),
+        )
+    };
+    let disabled = mcp(&dir, &[], std::slice::from_ref(&preview));
+    assert!(disabled[0].get("error").is_some());
+    let result = mcp(
+        &dir,
+        &["--workspace-dir", root.to_str().unwrap(), "--requests"],
+        &[preview, attempt("stale"), attempt(&head)],
+    );
+    assert_eq!(result[0]["result"]["structuredContent"]["head"], head);
+    assert_eq!(result[1]["result"]["isError"], true);
+    assert_eq!(
+        result[2]["result"]["structuredContent"]["head"], head,
+        "{:?}",
+        result[2]
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("pr-7/pr.txt")).unwrap(),
+        "to review\n"
+    );
+    assert!(!repo.join("pr.txt").exists());
+}

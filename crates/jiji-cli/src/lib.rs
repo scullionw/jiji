@@ -888,10 +888,61 @@ fn ship(vcs: &LocalVcs, args: WriteArgs, out: &mut Output) -> Result<i32> {
 }
 
 fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
+    if let PrCommand::Checkout {
+        request,
+        destination,
+        name,
+        remote,
+        head,
+        dry_run,
+    } = command
+    {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let network = std::env::var("JIJI_OFFLINE").as_deref() != Ok("1");
+        let plan = vcs.backend.preview_request(
+            &vcs.path,
+            &request,
+            remote.as_deref(),
+            network,
+            &cancel,
+        )?;
+        if head.as_ref().is_some_and(|id| id != &plan.head) {
+            return Err(jiji_core::BackendError::StalePreview.into());
+        }
+        let workspace = name.as_deref().unwrap_or(&plan.suggested_name);
+        let path = std::path::absolute(destination.as_deref().unwrap_or(&plan.destination))?;
+        let summary = if dry_run {
+            format!("Would create workspace {workspace} at {}", path.display())
+        } else {
+            let _lock = MutationLock::acquire(&vcs.path)?;
+            let result = vcs
+                .backend
+                .checkout_request(&vcs.path, &plan, workspace, &path, network, &cancel)?;
+            format!("{} at {}", result.summary, path.display())
+        };
+        let mut text = format!(
+            "{} {}\n{}\n{}\n",
+            output::clean(&plan.remote),
+            plan.reference,
+            plan.head,
+            output::clean(&summary)
+        );
+        for existing in &plan.existing {
+            text.push_str(&format!(
+                "Also checked out at {}\n",
+                output::clean(&existing.to_string_lossy())
+            ));
+        }
+        out.emit(
+            &json!({"plan":plan,"workspace":workspace,"path":path,"dry_run":dry_run}),
+            text,
+        )?;
+        return Ok(0);
+    }
     let snapshot = vcs.read_snapshot()?;
     let forge = ForgeContext::connect(&snapshot)?;
     let number = match &command {
-        PrCommand::List => None,
+        PrCommand::List | PrCommand::Checkout { .. } => None,
         PrCommand::Show { number }
         | PrCommand::Fetch { number, .. }
         | PrCommand::Rerun { number, .. } => Some(*number),
@@ -999,7 +1050,7 @@ fn pr(vcs: &LocalVcs, command: PrCommand, out: &mut Output) -> Result<i32> {
             out.emit(&json!({"pr": pr, "report": report}), text)?;
             return Ok(exit);
         }
-        PrCommand::List => unreachable!(),
+        PrCommand::List | PrCommand::Checkout { .. } => unreachable!(),
     }
     Ok(0)
 }

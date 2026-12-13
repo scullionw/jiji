@@ -191,6 +191,8 @@ pub struct TabUi {
     pub annotate: Option<(String, String)>,
     pub file_panel: Option<(String, String)>,
     pub file_pin: Option<jiji_core::inspect::FileKey>,
+    /// A tab opened to review this exact commit selects it once it has a snapshot.
+    pub opening_commit: Option<String>,
     pub file_drafts:
         std::collections::HashMap<(String, String), (jiji_core::inspect::FileKey, Arc<str>)>,
     /// The evolution pane: which change's rewrite history is on the diff
@@ -211,6 +213,7 @@ impl Default for TabUi {
             annotate: None,
             file_panel: None,
             file_pin: None,
+            opening_commit: None,
             file_drafts: Default::default(),
             evolution: None,
         }
@@ -273,6 +276,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Request,
     Clone,
     Command,
     Shortcuts,
@@ -302,6 +306,7 @@ pub struct AppModel {
     /// History search query to start with.
     pub search_seed: String,
     pub command_seed: String,
+    pub request_seed: String,
     /// The last query typed there, for the next open.
     pub search_last: String,
     /// Pending request for another surface; see [`UiIntent`].
@@ -399,6 +404,7 @@ impl AppModel {
                 preparing_demo: false,
                 overlay: None,
                 search_seed: String::new(),
+                request_seed: String::new(),
                 command_seed: String::new(),
                 search_last: String::new(),
                 intent: None,

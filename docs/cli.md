@@ -1105,6 +1105,29 @@ GitHub rate limits without counting that time against its retry budget.
 You can dismiss a finished job while another runs. External `jj` and
 `git` commands don't take this lock.
 
+## Review a PR or MR in a separate workspace
+
+Use **Workspaces → From PR or MR** or the command palette. Paste a link,
+`#17` for a pull request, or `!19` for a merge request. Review the project,
+Git remote, ref, full head ID and destination. Open an existing workspace
+on that commit or choose a name and a new folder outside the repository.
+The new tab selects the requested commit. Its working copy is a fresh child.
+
+```sh
+jiji pr checkout https://github.com/team/project/pull/17 --dry-run --json
+jiji pr checkout 17 ../project-review --remote origin --head <full-id>
+jiji pr checkout '!19' --name review-19
+```
+
+A preview reads the configured Git remote's advertisement. GitHub and
+Forgejo-style links use `refs/pull/N/head` and GitLab uses
+`refs/merge-requests/N/head`. These refs must be available on the base
+project. Use numeric input and `--remote` for a custom host alias. Git
+handles access. Jiji never clones a URL from a request or registers a fork
+remote. Checkout downloads Git objects, rechecks the head and refuses a
+moved request. It leaves branches and the original files in place. Imported
+objects can remain after a failed checkout.
+
 ## Review and authentication
 
 ```sh

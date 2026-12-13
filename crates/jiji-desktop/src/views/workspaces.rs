@@ -555,6 +555,16 @@ impl Render for WorkspacesView {
         let mark = (Section::Workspaces.glyph(), Section::Workspaces.hue(&t));
         let bar = page_bar_marked(Some(mark), "Workspaces", Some(count.to_string()), cx)
             .child(div().flex_1())
+            .when(!snapshot.git_remotes.is_empty(), |bar| {
+                bar.child(
+                    btn("workspace-request", "From PR or MR…").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.app
+                                .update(cx, |m, cx| m.show_request(String::new(), cx))
+                        },
+                    )),
+                )
+            })
             .child(div().debug_selector(|| "workspace-new".into()).child(new));
         let mut page = v_flex().size_full().child(bar);
         if let Some(revision) = self.adding.clone() {

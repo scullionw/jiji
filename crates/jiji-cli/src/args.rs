@@ -233,6 +233,22 @@ pub struct WatchArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum PrCommand {
+    /// Preview or create an isolated workspace on a PR or merge request head
+    Checkout {
+        /// A URL, PR number or !NUMBER for a merge request
+        request: String,
+        /// New folder (defaults to a sibling of the current workspace)
+        destination: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        remote: Option<String>,
+        /// Refuse a different head from the one shown by --dry-run
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// List open pull requests
     List,
     /// Show a pull request, including closed or merged PRs

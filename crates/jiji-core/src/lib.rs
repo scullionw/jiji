@@ -19,6 +19,7 @@ pub(crate) mod merge_tool;
 pub mod mock;
 pub mod moves;
 pub mod process;
+pub mod request;
 pub mod review;
 pub mod settings;
 pub mod snapshot;

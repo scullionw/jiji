@@ -194,6 +194,7 @@ impl Palette {
                 }
                 PaletteAction::Shortcuts => model.show_shortcuts(cx),
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
+                PaletteAction::Request => model.show_request(String::new(), cx),
                 PaletteAction::Clone => model.show_clone(cx),
                 PaletteAction::TryDemo => model.try_demo(cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),

@@ -257,6 +257,7 @@ impl PublishView {
             page = page.child(notice(error.clone(), true));
         }
         if let Some(pr) = self.review_for.clone() {
+            let url = pr.url.clone();
             let taken = self.review_name_taken(snapshot, cx);
             let empty = self.review_name.read(cx).text().trim().is_empty();
             let mut panel = plan_panel(cx)
@@ -312,6 +313,13 @@ impl PublishView {
                             .primary()
                             .disabled(self.review_busy || empty || taken)
                             .on_click(cx.listener(|this, _, _, cx| this.fetch_for_review(cx))),
+                        )
+                        .child(
+                            btn("review-workspace", "New workspace…")
+                                .disabled(self.review_busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.app.update(cx, |m, cx| m.show_request(url.clone(), cx))
+                                })),
                         )
                         .child(
                             btn("review-cancel", "Cancel")

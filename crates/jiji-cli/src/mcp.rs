@@ -25,6 +25,9 @@ pub struct Args {
     /// Opt in to creating new workspaces beneath this existing directory
     #[arg(long)]
     workspace_dir: Option<PathBuf>,
+    /// Allow request preview via configured remotes and, with --workspace-dir, checkout
+    #[arg(long)]
+    requests: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +79,7 @@ fn tool(name: &str, description: &str, required: &[&str], optional: &[&str], rea
     json!({
         "name":name,"description":description,
         "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false},
-        "annotations":{"readOnlyHint":read,"destructiveHint":false,"openWorldHint":false}
+        "annotations":{"readOnlyHint":read,"destructiveHint":false,"openWorldHint":name.starts_with("request_")}
     })
 }
 
@@ -120,6 +123,14 @@ fn tools(args: &Args) -> Vec<Value> {
             true,
         ),
     ];
+    if args.requests {
+        list.push(tool("request_preview","Look up the advertised head of a PR or MR by URL, #number or !number. Only configured Git remotes are used.",
+            &["request"], &["remote"], true));
+        if args.workspace_dir.is_some() && !args.read_only {
+            list.push(tool("request_checkout","Fetch an exact head from request_preview and create a review workspace inside the allowed folder.",
+                &["request","head","name"], &["remote"], false));
+        }
+    }
     if !args.read_only {
         list.extend([
             tool("review_mark","Set or clear this agent's own mark on a file or hunk.",
@@ -179,6 +190,28 @@ fn page<T>(items: &mut Vec<T>, offset: usize, limit: usize) -> Option<usize> {
 }
 
 impl Server<'_> {
+    fn destination(&self, name: &str) -> Result<PathBuf> {
+        if name.len() > 80
+            || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        {
+            return Err(Error::usage("Choose a short, plain workspace name"));
+        }
+        let root = self
+            .workspace_dir
+            .as_ref()
+            .ok_or_else(|| Error::usage("Workspace creation disabled"))?;
+        let dest = root.join(name);
+        if root.canonicalize()? != *root || dest.symlink_metadata().is_ok() {
+            return Err(Error::usage(
+                "Workspace destination changed or already exists",
+            ));
+        }
+        Ok(dest)
+    }
+
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
         let string = |key: &str| args[key].as_str().unwrap_or_default();
         let rev = args["revision"].as_str().unwrap_or("@");
@@ -186,6 +219,32 @@ impl Server<'_> {
         let limit = args["limit"].as_u64().unwrap_or(30) as usize;
         let path = string("path");
         let vcs = self.vcs;
+        if matches!(name, "request_preview" | "request_checkout") {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let network = std::env::var("JIJI_OFFLINE").as_deref() != Ok("1");
+            let plan = vcs.backend.preview_request(
+                &vcs.path,
+                string("request"),
+                args["remote"].as_str(),
+                network,
+                &cancel,
+            )?;
+            if name == "request_preview" {
+                return Ok(json!(plan));
+            }
+            if plan.head != string("head") {
+                return Err(BackendError::StalePreview.into());
+            }
+            let name = string("name");
+            let dest = self.destination(name)?;
+            let _lock = jiji_forge::MutationLock::acquire(&vcs.path)?;
+            let result = vcs
+                .backend
+                .checkout_request(&vcs.path, &plan, name, &dest, network, &cancel)?;
+            return Ok(
+                json!({"workspace":name,"path":dest,"head":plan.head,"summary":result.summary}),
+            );
+        }
         if name == "file_history" {
             if offset >= 10_000 {
                 return Err(Error::usage("Start from an older revision"));
@@ -229,24 +288,7 @@ impl Server<'_> {
             }
             if name == "workspace_create" {
                 let name = string("name");
-                if name.len() > 80
-                    || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-                {
-                    return Err(Error::usage("Choose a short, plain workspace name"));
-                }
-                let root = self
-                    .workspace_dir
-                    .as_ref()
-                    .ok_or_else(|| Error::usage("Workspace creation disabled"))?;
-                let dest = root.join(name);
-                if root.canonicalize()? != *root || dest.symlink_metadata().is_ok() {
-                    return Err(Error::usage(
-                        "Workspace destination changed or already exists",
-                    ));
-                }
+                let dest = self.destination(name)?;
                 let _lock = jiji_forge::MutationLock::acquire(&vcs.path)?;
                 let result = vcs
                     .backend

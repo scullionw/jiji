@@ -30,6 +30,15 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn show_request(&mut self, seed: String, cx: &mut Context<Self>) {
+        if self.snapshot().is_none() {
+            return;
+        }
+        self.request_seed = seed;
+        self.overlay = Some(Overlay::Request);
+        cx.notify();
+    }
+
     pub fn show_clone(&mut self, cx: &mut Context<Self>) {
         self.overlay = Some(Overlay::Clone);
         cx.notify();

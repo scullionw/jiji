@@ -27,6 +27,7 @@ pub enum PaletteAction {
     ChooseRepo,
     TryDemo,
     Clone,
+    Request,
     OpenRecent(String),
     OpenWorkspace(String),
     NewTab,
@@ -960,6 +961,17 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             .shortcut("⌘R"),
         );
         if !snapshot.git_remotes.is_empty() {
+            items.push(
+                item(
+                    "repo.request",
+                    "Repository",
+                    "New workspace from pull request…",
+                    IconName::Workspaces,
+                    PaletteAction::Request,
+                )
+                .keywords("checkout review GitHub GitLab PR MR merge request URL")
+                .secondary(true),
+            );
             items.push(
                 item(
                     "repo.connect",

@@ -101,6 +101,7 @@ impl AppModel {
         }
         self.persist_tabs();
         self.follow_repo(cx);
+        self.select_review_head(cx);
         cx.emit(AppEvent::Snapshot);
         cx.emit(AppEvent::Navigation);
         cx.notify();
@@ -266,6 +267,54 @@ impl AppModel {
         };
         let next = (ix as isize + delta).rem_euclid(count) as usize;
         self.activate_tab(self.tabs[next].id, cx);
+    }
+
+    pub fn open_review(&mut self, path: &str, commit: String, cx: &mut Context<Self>) {
+        if !std::path::Path::new(path).join(".jj").is_dir() {
+            self.set_error(format!("No workspace found at {path}"), cx);
+            return;
+        }
+        self.open_repo_at(path.to_owned(), cx);
+        self.tab_mut().ui.opening_commit = Some(commit);
+        self.select_review_head(cx);
+    }
+
+    fn select_review_head(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot().cloned() else {
+            return;
+        };
+        let Some(head) = self.tab_mut().ui.opening_commit.take() else {
+            return;
+        };
+        let find = |s: &RepoSnapshot, head: &str| {
+            s.nodes
+                .iter()
+                .find(|n| head.starts_with(&n.commit_id))
+                .map(|n| n.id.clone())
+        };
+        if let Some(id) = find(&snapshot, &head) {
+            self.jump_to_change(&id, cx);
+            return;
+        }
+        // A saved or configured filter may omit a review from a fork.
+        let view = SnapshotView::Custom {
+            revset: format!("@ | {head}"),
+        };
+        let applied = self.set_snapshot_view(view, false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = applied.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.repo_path().as_ref() != Some(&snapshot.repo_path) {
+                    return;
+                }
+                if let Err(error) = result {
+                    this.set_error(error.message, cx);
+                } else if let Some(id) = this.snapshot().and_then(|s| find(s, &head)) {
+                    this.jump_to_change(&id, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// A removed workspace must never fall back to an enclosing repository.
@@ -474,6 +523,11 @@ impl AppModel {
         }
         self.recent_repos = self.store.remember_repo(&repo_path, &snapshot.repo_name);
         cx.notify();
+
+        if self.active_id == tab_id && self.ui().opening_commit.is_some() {
+            self.select_review_head(cx);
+            return;
+        }
 
         // A subdirectory or symlink can acquire a canonical path with
         // its own preference only after the background open.
