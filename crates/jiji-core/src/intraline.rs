@@ -20,6 +20,11 @@ const SIM_THRESHOLD: f64 = 0.3;
 /// Beyond this many lines on a side, pairing falls back from optimal
 /// alignment to positional matching (still similarity-gated).
 const DP_LINES_CAP: usize = 300;
+/// Bound the work even for a block of a few hundred long lines.
+const DP_BYTES_CAP: usize = 128 * 1024;
+/// A long run of punctuation could otherwise allocate and sort a token
+/// per byte, even on the path that skips quadratic word alignment.
+const WORD_LINE_BYTES: usize = 8192;
 /// Beyond this token-count product, a pair renders flat rather than
 /// paying a quadratic word diff (minified single-line files).
 const WORD_DIFF_CAP: usize = 250_000;
@@ -158,20 +163,73 @@ fn similarity(a: &LineTokens, b: &LineTokens) -> f64 {
     2.0 * common as f64 / (a.weight + b.weight) as f64
 }
 
+/// Compare very long lines by their exact shared edges. The middle may
+/// include several edits. Never split a code point or double-count a
+/// common tail when one line is a prefix of the other.
+fn common_edges(a: &str, b: &str) -> (usize, usize) {
+    let same = |(x, y): &(u8, u8)| x == y;
+    let head = a.floor_char_boundary(a.bytes().zip(b.bytes()).take_while(same).count());
+    let suffix = a[head..]
+        .bytes()
+        .rev()
+        .zip(b[head..].bytes().rev())
+        .take_while(same)
+        .count();
+    let tail = a.len() - a.ceil_char_boundary(a.len() - suffix);
+    (head, tail)
+}
+
+fn pair_score(a: &str, b: &str, left: &Option<LineTokens>, right: &Option<LineTokens>) -> f64 {
+    if let (Some(l), Some(r)) = (left, right) {
+        return similarity(l, r);
+    }
+    let (head, tail) = common_edges(a, b);
+    if a[..head].trim().is_empty() && a[a.len() - tail..].trim().is_empty() {
+        return 0.;
+    }
+    2. * (head + tail) as f64 / (a.len() + b.len()) as f64
+}
+
+fn edge_segments(text: &str, head: usize, tail: usize) -> Vec<DiffSegment> {
+    let end = text.len() - tail;
+    [
+        (&text[..head], false),
+        (&text[head..end], true),
+        (&text[end..], false),
+    ]
+    .into_iter()
+    .filter(|(part, _)| !part.is_empty())
+    .map(|(part, changed)| DiffSegment {
+        text: part.to_owned(),
+        changed,
+    })
+    .collect()
+}
+
 /// Order-preserving pairing of a block's removed and added lines,
 /// maximizing total similarity over pairs at or above the threshold.
 fn pair_lines(removed: &[&str], added: &[&str]) -> Vec<(usize, usize)> {
     if removed.is_empty() || added.is_empty() {
         return Vec::new();
     }
-    let rt: Vec<LineTokens> = removed.iter().map(|t| line_tokens(t)).collect();
-    let at: Vec<LineTokens> = added.iter().map(|t| line_tokens(t)).collect();
-    if removed.len() > DP_LINES_CAP || added.len() > DP_LINES_CAP {
-        return (0..removed.len().min(added.len()))
-            .filter(|&k| similarity(&rt[k], &at[k]) >= SIM_THRESHOLD)
-            .map(|k| (k, k))
+    fn tokens<'a>(line: &&'a str) -> Option<LineTokens<'a>> {
+        (line.len() <= WORD_LINE_BYTES).then(|| line_tokens(line))
+    }
+    if removed.len() > DP_LINES_CAP
+        || added.len() > DP_LINES_CAP
+        || removed.iter().chain(added).map(|s| s.len()).sum::<usize>() > DP_BYTES_CAP
+    {
+        // Keep at most one pair's worth of tokens live on the linear path.
+        return removed
+            .iter()
+            .zip(added)
+            .enumerate()
+            .filter(|(_, (a, b))| pair_score(a, b, &tokens(a), &tokens(b)) >= SIM_THRESHOLD)
+            .map(|(i, _)| (i, i))
             .collect();
     }
+    let rt: Vec<_> = removed.iter().map(tokens).collect();
+    let at: Vec<_> = added.iter().map(tokens).collect();
     let (n, m) = (removed.len(), added.len());
     let idx = |i: usize, j: usize| i * (m + 1) + j;
     let mut score = vec![0f64; (n + 1) * (m + 1)];
@@ -184,7 +242,7 @@ fn pair_lines(removed: &[&str], added: &[&str]) -> Vec<(usize, usize)> {
                 best = score[idx(i, j - 1)];
                 f = 3;
             }
-            let s = similarity(&rt[i - 1], &at[j - 1]);
+            let s = pair_score(removed[i - 1], added[j - 1], &rt[i - 1], &at[j - 1]);
             if s >= SIM_THRESHOLD && score[idx(i - 1, j - 1)] + s >= best {
                 best = score[idx(i - 1, j - 1)] + s;
                 f = 1;
@@ -215,6 +273,13 @@ fn pair_lines(removed: &[&str], added: &[&str]) -> Vec<(usize, usize)> {
 /// in which case the caller keeps the alignment but renders both sides
 /// flat.
 fn pair_segments(old: &str, new: &str) -> Option<(Vec<DiffSegment>, Vec<DiffSegment>)> {
+    if old.len().max(new.len()) > WORD_LINE_BYTES {
+        let (head, tail) = common_edges(old, new);
+        return Some((
+            edge_segments(old, head, tail),
+            edge_segments(new, head, tail),
+        ));
+    }
     let a = tokenize(old);
     let b = tokenize(new);
     if a.is_empty() || b.is_empty() || a.len() * b.len() > WORD_DIFF_CAP {
@@ -481,6 +546,35 @@ mod tests {
             changed.iter().all(|t| t.chars().all(char::is_whitespace)),
             "only indentation should be emphasized: {changed:?}"
         );
+    }
+
+    #[test]
+    fn giant_lines_preserve_both_sides_and_highlight_the_edit() {
+        let js = "1,2,3,4,".repeat(16_384);
+        for (before, after) in [("É", "Ê"), ("", "É"), ("é", ""), ("😺", "😻"), ("é", "ĩ")]
+        {
+            let old = format!("{js}{before}{js}");
+            let new = format!("{js}{after}{js}");
+            let out = refine_lines(&[removed(&old), added(&new)]);
+            assert_eq!((out[0].pair, out[1].pair), (Some(1), Some(0)));
+            assert_eq!(text_of(&out[0]), old);
+            assert_eq!(text_of(&out[1]), new);
+            assert_eq!(changed_texts(&out[0]).concat(), before);
+            assert_eq!(changed_texts(&out[1]).concat(), after);
+        }
+    }
+
+    #[test]
+    fn long_lines_pair_in_order_without_overlapping_the_shared_ends() {
+        let old = ".".repeat(WORD_LINE_BYTES + 1);
+        let new = old.clone() + ".";
+        let out = refine_lines(&[removed("else"), removed(&old), added(&new)]);
+        assert_eq!(out[1].pair, Some(2));
+        assert_eq!(text_of(&out[1]), old);
+        assert_eq!(text_of(&out[2]), new);
+        assert_eq!(changed_texts(&out[2]), ["."]);
+        let unrelated = refine_lines(&[removed(&old), added(&"x".repeat(old.len()))]);
+        assert!(unrelated.iter().all(|l| l.pair.is_none() && is_flat(l)));
     }
 
     #[test]
