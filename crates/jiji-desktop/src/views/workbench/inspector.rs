@@ -10,15 +10,16 @@ use jiji_core::snapshot::{BookmarkState, RepoSnapshot};
 
 use super::WorkbenchView;
 use crate::logic::bookmarks::bookmark_key;
-use crate::logic::graph::resolve_focused_workstream;
+use crate::logic::graph::{lane_slot, resolve_focused_workstream};
 use crate::logic::inspect::{find_node, sync_label};
-use crate::theme::{theme, ROW_H, TEXT_M, TEXT_S, TEXT_XS};
+use crate::logic::text::short_id;
+use crate::theme::{theme, Theme, ROW_H, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::focus::FocusRow;
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    btn, group_head, h_flex, icon, icon_btn, input::field, kbd, lead_bar, page_bar, ref_label,
-    scrollbar, tooltip, truncated, v_flex, IconName, InputEvent, NodeExt as _, Tabbable as _,
-    TextInput, PAGE_PAD,
+    btn, group_head, h_flex, icon, icon_btn, input::field, kbd, lead_bar_in, mark_for, node_mark,
+    page_bar, ref_label, scrollbar, tooltip, truncated, v_flex, IconName, InputEvent, Mark,
+    NodeExt as _, Tabbable as _, Tabular as _, TextInput, PAGE_PAD,
 };
 use crate::views::menu;
 
@@ -151,7 +152,12 @@ impl WorkbenchView {
         );
     }
 
-    fn render_workstreams(&self, snapshot: &RepoSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn render_workstreams(
+        &self,
+        snapshot: &RepoSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let focused = self.app.read(cx).ui().focused_workstream.clone();
         let focused =
@@ -164,22 +170,18 @@ impl WorkbenchView {
         ));
         for (index, stream) in snapshot.workstreams.iter().enumerate() {
             let current = Some(&stream.id) == focused.as_ref();
-            let lane = t.lane(index);
-            let mut dot = div()
-                .flex_shrink_0()
-                .size(px(8.))
-                .rounded(px(4.))
-                .border(px(1.5))
-                .border_color(lane);
-            if stream.is_active {
-                dot = dot.border_color(t.working_copy).bg(t.working_copy);
-            }
+            let lane = t.lane(lane_slot(index));
+            let dot = if stream.is_active {
+                node_mark(Mark::WorkingCopy, t.working_copy, 11.)
+            } else {
+                node_mark(Mark::Station { filled: current }, lane, 10.)
+            };
             let mut row = h_flex()
                 .id(("inspector-ws", index))
                 .relative()
                 .gap(px(8.))
                 .min_w_0()
-                .h(px(ROW_H))
+                .h(px(ROW_H + 6.))
                 .px(px(PAGE_PAD))
                 .cursor_pointer()
                 .child(dot)
@@ -192,24 +194,25 @@ impl WorkbenchView {
                         .child(truncated(stream.title.clone())),
                 );
             row = if current {
-                row.bg(t.selected).child(lead_bar(cx))
+                row.bg(Theme::fade(lane, 0.12)).child(lead_bar_in(lane))
             } else {
                 row.hover(|style| style.bg(t.bg_hover))
             };
-            if let Some(bookmark) = &stream.bookmark {
+            if let Some(bookmark) = stream.bookmark.as_ref().filter(|_| self.diff_width >= 390.) {
                 row = row.child(
                     ref_label(None, bookmark.clone(), cx)
                         .flex_shrink_1()
                         .min_w_0()
-                        .max_w(px(150.)),
+                        .max_w(gpui::relative(0.40)),
                 );
             }
             let mut meta = h_flex()
                 .flex_shrink_0()
                 .gap(px(4.))
-                .text_size(px(TEXT_S))
+                .text_size(px(TEXT_XS))
+                .tabular()
                 .text_color(t.text3)
-                .child(stream.node_ids.len().to_string());
+                .child(crate::logic::text::counted(stream.node_ids.len(), "change"));
             if stream.behind_trunk > 0 {
                 meta = meta.child(
                     div()
@@ -235,12 +238,22 @@ impl WorkbenchView {
                             .unwrap_or_default()
                     ))
                     .aria_selected(current)
+                    .tooltip(tooltip(match &stream.bookmark {
+                        Some(name) => format!("{} · {name}", stream.title),
+                        None => stream.title.clone(),
+                    }))
                     .tabbable(cx)
                     .on_click(move |_, _, cx| {
                         app.update(cx, |model, cx| model.jump_to_change(&head, cx))
                     });
             }
-            card = card.child(row.child(meta));
+            let focus = FocusRow::new(("inspector-stream", index), window, cx);
+            let row = row.child(meta);
+            card = card.child(if stream.node_ids.is_empty() {
+                row
+            } else {
+                focus.stop(row, &self.inspector.scroll, window, cx)
+            });
         }
         card.into_any_element()
     }
@@ -270,7 +283,7 @@ impl WorkbenchView {
             let row = h_flex()
                 .gap(px(8.))
                 .min_w_0()
-                .min_h(px(ROW_H))
+                .min_h(px(ROW_H + 6.))
                 .pl(px(PAGE_PAD))
                 .pr(px(8.))
                 .text_size(px(TEXT_M));
@@ -346,7 +359,10 @@ impl WorkbenchView {
                             .tabbable(cx)
                             .cursor_pointer()
                             .hover(|style| style.text_color(t.accent_strong))
-                            .tooltip(tooltip(format!("Go to {}", bookmark.target)))
+                            .tooltip(tooltip(format!(
+                                "{} · Go to {}",
+                                bookmark.name, bookmark.target
+                            )))
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |model, cx| model.jump_to_change(&id, cx))
                             });
@@ -359,10 +375,30 @@ impl WorkbenchView {
                             MouseButton::Right,
                             menu::bookmark_menu(bookmark.name.clone(), bookmark.remote.clone()),
                         )
+                        .hover(|s| s.bg(t.bg_hover))
                         .child(name)
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(6.))
+                                .text_size(px(TEXT_XS))
+                                .text_color(t.text3)
+                                .font_family(t.mono.clone())
+                                .child(
+                                    div().w(px(11.)).children(
+                                        mark_for(snapshot, &bookmark.target, &t)
+                                            .map(|(kind, hue)| node_mark(kind, hue, 9.)),
+                                    ),
+                                )
+                                .when(self.diff_width >= 390., |el| {
+                                    el.child(short_id(&bookmark.target, 8).to_owned())
+                                }),
+                        )
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .w(px(50.))
+                                .text_right()
                                 .text_size(px(TEXT_XS))
                                 .text_color(t.tone(tone))
                                 .child(sync_text),
@@ -442,9 +478,10 @@ impl WorkbenchView {
             .find(|workspace| workspace.is_current)
             .or(snapshot.workspaces.first());
         let trunk = snapshot.bookmarks.iter().find(|bookmark| bookmark.is_trunk);
-        let fact = |id: &'static str, tip: &'static str| {
+        let fact = |id: &'static str, tip: String| {
             h_flex()
                 .id(id)
+                .min_w_0()
                 .gap(px(5.))
                 .text_size(px(TEXT_S))
                 .text_color(t.text2)
@@ -452,35 +489,33 @@ impl WorkbenchView {
         };
         // The working state at a glance: the tab owns the repo's identity,
         // so this heading carries only the standing facts.
-        let mut facts = h_flex().flex_shrink_0().gap(px(12.));
-        if let Some(trunk) = trunk {
+        let mut facts = h_flex().min_w_0().max_w(gpui::relative(0.62)).gap(px(12.));
+        if let Some(trunk) = trunk.filter(|_| self.diff_width >= 400.) {
+            let label = match &trunk.remote {
+                Some(remote) => format!("{}@{remote}", trunk.name),
+                None => trunk.name.clone(),
+            };
             facts = facts.child(
-                fact("fact-trunk", "Trunk target")
-                    .child(icon(IconName::Branch, 11., t.text3))
+                fact("fact-trunk", format!("Trunk · {label}"))
+                    .child(icon(IconName::Branch, 12., t.text3))
                     .child(
                         div()
                             .font_family(t.mono.clone())
-                            .child(match &trunk.remote {
-                                Some(remote) => format!("{}@{remote}", trunk.name),
-                                None => trunk.name.clone(),
-                            }),
+                            .min_w_0()
+                            .child(truncated(label)),
                     ),
             );
         }
         if let Some(workspace) = workspace {
             facts = facts.child(
-                fact("fact-workspace", "Current workspace")
-                    .child(icon(IconName::Workspaces, 11., t.text3))
-                    .child(workspace.name.clone()),
+                fact(
+                    "fact-workspace",
+                    format!("Current workspace · {}", workspace.name),
+                )
+                .child(icon(IconName::Workspaces, 11., t.text3))
+                .child(div().min_w_0().child(truncated(workspace.name.clone()))),
             );
         }
-        facts = facts.child(
-            fact("fact-backend", "Backend").child(
-                div()
-                    .font_family(t.mono.clone())
-                    .child(snapshot.backend.clone()),
-            ),
-        );
 
         // Sections side by side when the pane is wide, stacked when the
         // split squeezes it; a hairline between them either way.
@@ -497,7 +532,7 @@ impl WorkbenchView {
                 .flex_1()
                 .min_w_0()
                 .pb(px(8.))
-                .child(self.render_workstreams(&snapshot, cx));
+                .child(self.render_workstreams(&snapshot, window, cx));
             cards = cards.child(if wide {
                 streams.border_r_1().border_color(t.border2)
             } else {

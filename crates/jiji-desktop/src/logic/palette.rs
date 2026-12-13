@@ -215,6 +215,12 @@ fn title_of(node: &GraphNode) -> &str {
     }
 }
 
+/// The context shared by actions on the selected change. Keep it in
+/// each hint for search and speech even when a heading shows it once.
+pub fn change_context(node: &GraphNode) -> String {
+    format!("{} “{}”", short_id(&node.id, 4), title_of(node))
+}
+
 fn item(
     id: impl Into<String>,
     group: &'static str,
@@ -236,7 +242,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     if let (Some(snapshot), Some(selected)) = (ctx.snapshot, ctx.selected) {
         let avail = action_availability(snapshot, selected);
         let id4 = short_id(&selected.id, 4);
-        let at = format!("{id4} \u{201c}{}\u{201d}", title_of(selected));
+        let at = change_context(selected);
         if avail.describe {
             items.push(
                 item(
@@ -612,12 +618,12 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
             item(
                 "view.graphpanel",
                 "View",
-                "Toggle graph panel",
+                "Toggle graph and files",
                 IconName::PanelClose,
                 PaletteAction::ToggleGraphPanel,
             )
             .hint("full-width diff")
-            .keywords("collapse expand hide show log pane maximize zen")
+            .keywords("collapse expand hide show log panel navigation tree maximize zen")
             .shortcut("⌘⇧B"),
         );
         // The auto-land jobs and the land-a-stack routes (queue and stop

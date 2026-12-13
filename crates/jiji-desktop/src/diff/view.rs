@@ -26,11 +26,13 @@ use gpui::{
 use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
+mod ruler;
 use controls::Controls;
+use ruler::Ruler;
 
 use crate::diff::highlight::Syn;
 use crate::diff::model::{
-    DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, CODE_SIZE, GAP_H,
+    Cell, DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, CODE_SIZE, GAP_H,
     HEADER_H, IMAGE_MAX_H, NOTE_H, REGION_H, SIDE_H,
 };
 use crate::diff::picture::{frame_at, PictureLoader};
@@ -154,6 +156,15 @@ pub struct FindMatch {
     pub line: Option<(LineId, Range<u32>)>,
 }
 
+/// Matches are in document order, with a path before the file's lines.
+/// Look up only the rows being painted, including a pinned header.
+fn matches_at(find: &[FindMatch], file: usize, line: Option<LineId>) -> Range<usize> {
+    let key = |m: &FindMatch| (m.file, m.line.as_ref().map(|(id, _)| *id));
+    let first = find.partition_point(|m| key(m) < (file, line));
+    let count = find[first..].partition_point(|m| key(m) == (file, line));
+    first..first + count
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Side {
     Left,
@@ -273,7 +284,7 @@ struct HeaderTip {
 /// Which code column a paint pass covers.
 #[derive(Clone, Copy, PartialEq)]
 enum Column {
-    /// Full-width lines: the unified layout, and conflict content.
+    /// Unified lines, one-sided files and conflict content.
     Full,
     Left,
     Right,
@@ -319,6 +330,15 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
     Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)))
 }
 
+/// A position across a change of layout. A gap or an image has no
+/// source line, so fall back to the same fraction of the file.
+struct ReadingAnchor {
+    path: SharedString,
+    line: Option<Cell>,
+    offset: f32,
+    depth: f32,
+}
+
 pub struct DiffSurface {
     doc: Arc<DiffDoc>,
     source: Option<Arc<ChangeDiff>>,
@@ -340,6 +360,7 @@ pub struct DiffSurface {
     selection: Option<Selection>,
     drag: Drag,
     thumb_hover: bool,
+    ruler: Option<Ruler>,
     header_hover: Option<usize>,
     tip: Option<HeaderTip>,
     /// The file under the pointer: the one whose sideways thumb shows.
@@ -361,6 +382,9 @@ pub struct DiffSurface {
     choices: HashMap<SharedString, Vec<Option<RegionChoice>>>,
     region: Option<(usize, usize)>,
     active_file: usize,
+    /// Logical destination of a jump, before clamping to the last page.
+    /// Multiple file headers and hunks can share the same scroll offset.
+    reading_y: Option<f32>,
     /// Dim the content: what is shown is being replaced.
     stale: bool,
     /// When this diff went on screen: where its animations' loops start.
@@ -398,6 +422,7 @@ impl DiffSurface {
             selection: None,
             drag: Drag::None,
             thumb_hover: false,
+            ruler: None,
             header_hover: None,
             tip: None,
             pointer_file: None,
@@ -414,6 +439,7 @@ impl DiffSurface {
             choices: HashMap::new(),
             region: None,
             active_file: 0,
+            reading_y: None,
             stale: false,
             shown_at: Instant::now(),
             animating: None,
@@ -471,6 +497,7 @@ impl DiffSurface {
             self.collapsed = vec![false; files];
             self.pan = vec![0.; files];
             self.scroll_y = 0.;
+            self.reading_y = None;
             self.active_file = 0;
             self.shown_at = Instant::now();
         }
@@ -527,32 +554,52 @@ impl DiffSurface {
         )
     }
 
-    // Gaps, refreshed files and pick headers can all move the same line to
-    // another row. Anchor by path and source line, including the offset
-    // into a wrapped row. Other rows keep their pixel position.
-    fn relayout(&mut self, cx: &App, update: impl FnOnce(&mut Self)) {
-        let old = self.layout();
-        let row = old.row_at(self.scroll_y);
-        let offset = self.scroll_y - old.tops[row];
-        let anchor = old
-            .rows
-            .get(row)
-            .and_then(|r| r.cells().find(|c| c.no != 0))
-            .map(|cell| (self.doc.files[old.file_of(row)].path.clone(), cell));
-        update(self);
-        self.refold(cx);
-        if let Some((path, cell)) = anchor {
-            let layout = self.layout();
-            let file = self.doc.files.iter().position(|f| f.path == path);
-            let same = |c: crate::diff::model::Cell| c.kind == cell.kind && c.no == cell.no;
-            if let Some(row) = file.and_then(|i| layout.find_cell(i, same)) {
-                self.scroll_y = layout.offset_in_row(row, offset);
+    fn anchor(&self, y: f32) -> Option<ReadingAnchor> {
+        let layout = self.layout();
+        let row = layout.row_at(y);
+        let line = layout.rows.get(row)?.cells().find(|cell| cell.no != 0);
+        let file = layout.file_of(row);
+        let start = layout.file_top(file);
+        let span = (layout.file_bottom(file) - start).max(1.);
+        Some(ReadingAnchor {
+            path: self.doc.files[file].path.clone(),
+            line,
+            offset: y - layout.tops[row],
+            depth: ((y - start) / span).clamp(0., 1.),
+        })
+    }
+
+    fn locate(&self, anchor: ReadingAnchor) -> Option<f32> {
+        let file = self.doc.files.iter().position(|f| f.path == anchor.path)?;
+        let layout = self.layout();
+        if let Some(line) = anchor.line {
+            if let Some(row) = layout.find_cell(file, |c| c.kind == line.kind && c.no == line.no) {
+                return Some(layout.offset_in_row(row, anchor.offset));
             }
         }
+        let start = layout.file_top(file);
+        let end = layout.file_bottom(file);
+        Some((start + (end - start) * anchor.depth).min(end - 1.))
+    }
+
+    /// Switching sides, expanding context and refreshing can all move the
+    /// same source line. Keep both the top line and an explicit file jump
+    /// on the last page, where several headers share one scroll position.
+    fn relayout(&mut self, cx: &App, update: impl FnOnce(&mut Self)) {
+        let top = self.anchor(self.scroll_y).filter(|_| self.scroll_y > 0.);
+        let reading = self.reading_y.and_then(|y| self.anchor(y));
+        update(self);
+        self.refold(cx);
+        if let Some(y) = top.and_then(|anchor| self.locate(anchor)) {
+            self.scroll_y = y;
+        }
+        self.reading_y = reading.and_then(|anchor| self.locate(anchor));
         self.clamp_scroll();
     }
 
     fn refold(&mut self, cx: &App) {
+        self.reading_y = None;
+        self.ruler = None;
         self.wrap_widths = None;
         // Keep navigation and clamping in the same coordinates as paint.
         // The gutter may have changed since the last frame.
@@ -586,6 +633,7 @@ impl DiffSurface {
             return;
         }
         let row = self.layout().row_at(self.scroll_y);
+        let reading = self.reading_y.map(|y| self.layout().row_at(y));
         self.wrap = wrap;
         self.font_size = size;
         self.metrics = None;
@@ -593,6 +641,7 @@ impl DiffSurface {
         self.shaped.clear();
         self.refold(cx);
         self.scroll_y = self.layout().tops[row];
+        self.reading_y = reading.map(|row| self.layout().tops[row]);
         cx.notify();
     }
 
@@ -641,7 +690,12 @@ impl DiffSurface {
         };
         let row = self.layout().row_at(self.scroll_y);
         self.scroll_y = layout.offset_in_row(row, self.scroll_y - self.layout().tops[row]);
+        self.reading_y = self.reading_y.map(|y| {
+            let row = self.layout().row_at(y);
+            layout.offset_in_row(row, y - self.layout().tops[row])
+        });
         self.folded = Some(layout);
+        self.ruler = None;
     }
 
     /// Fold or unfold one file's body. The header stays where the reader
@@ -658,6 +712,7 @@ impl DiffSurface {
             self.scroll_y = self.layout().file_top(file);
         }
         self.clamp_scroll();
+        self.reading_y = Some(self.layout().file_top(file));
         cx.notify();
     }
 
@@ -671,7 +726,7 @@ impl DiffSurface {
             self.refold(cx);
         }
         let top = self.layout().file_top(file);
-        self.scroll_to(top, cx);
+        self.go_to(top, top, cx);
     }
 
     /// The inbox jumps to the first region, including in an inherited file.
@@ -697,7 +752,7 @@ impl DiffSurface {
         {
             let top = layout.tops[row];
             self.region = Some((file, 0));
-            self.scroll_to(top - HEADER_H, cx);
+            self.go_to(top - HEADER_H, top, cx);
         }
         true
     }
@@ -711,6 +766,7 @@ impl DiffSurface {
         self.query = query.to_owned();
         self.find = find_in_doc(&self.doc, query);
         self.find_current = 0;
+        self.ruler = None;
         cx.notify();
         self.find.len()
     }
@@ -720,6 +776,7 @@ impl DiffSurface {
         if !self.find.is_empty() {
             self.find.clear();
             self.find_current = 0;
+            self.ruler = None;
             cx.notify();
         }
     }
@@ -764,7 +821,7 @@ impl DiffSurface {
         if let Some((line, range)) = found.line {
             self.reveal_columns(found.file, line, range);
         }
-        self.scroll_to(y, cx);
+        self.go_to(y, self.layout().file_top(found.file).max(y), cx);
     }
 
     /// Pan a file until a stretch of one of its lines is in view, a third
@@ -784,7 +841,7 @@ impl DiffSurface {
             CODE_PAD_L + cols as f32 * metrics.ch
         };
         let (from, to) = (x_of(range.start), x_of(range.end));
-        let visible = self.code_width(&geo) - THUMB_ZONE;
+        let visible = self.code_width(&geo, file) - THUMB_ZONE;
         let pan = self.pan_of(file);
         if from < pan + CODE_PAD_L || to > pan + visible - CODE_PAD_R {
             self.set_pan(file, from - visible / 3.);
@@ -810,18 +867,22 @@ impl DiffSurface {
         if self.wrap {
             return 0.;
         }
-        let (Some(geo), Some(metrics), Some(file)) =
+        let (Some(geo), Some(metrics), Some(model)) =
             (self.geo, self.metrics.as_ref(), self.doc.files.get(file))
         else {
             return 0.;
         };
-        let content = file.max_cols as f32 * metrics.ch + CODE_PAD_L + CODE_PAD_R;
-        (content - self.code_width(&geo)).max(0.)
+        let content = model.max_cols as f32 * metrics.ch + CODE_PAD_L + CODE_PAD_R;
+        (content - self.code_width(&geo, file)).max(0.)
+    }
+
+    fn paired(&self, file: usize) -> bool {
+        self.split && self.doc.files.get(file).is_some_and(|file| file.paired)
     }
 
     /// The width a file's lines pan within.
-    fn code_width(&self, geo: &Geo) -> f32 {
-        if self.split {
+    fn code_width(&self, geo: &Geo, file: usize) -> f32 {
+        if self.paired(file) {
             geo.mid - geo.left_code
         } else {
             geo.right - geo.full_code
@@ -830,8 +891,8 @@ impl DiffSurface {
 
     /// The code column a side's lines sit in: its left and right edge,
     /// short of the vertical thumb's strip.
-    fn column(&self, geo: &Geo, side: Side) -> (f32, f32) {
-        match (self.split, side) {
+    fn column(&self, geo: &Geo, file: usize, side: Side) -> (f32, f32) {
+        match (self.paired(file), side) {
             (true, Side::Left) => (geo.left_code, geo.mid),
             (true, Side::Right) => (geo.right_code, geo.right - THUMB_ZONE),
             (false, _) => (geo.full_code, geo.right - THUMB_ZONE),
@@ -852,9 +913,9 @@ impl DiffSurface {
         if seat - body_top < 2. * layout.line_h {
             return None;
         }
-        let right = self.column(&geo, Side::Right);
-        let (tracks, columns) = if self.split {
-            ([self.column(&geo, Side::Left), right], 2)
+        let right = self.column(&geo, file, Side::Right);
+        let (tracks, columns) = if self.paired(file) {
+            ([self.column(&geo, file, Side::Left), right], 2)
         } else {
             ([right; 2], 1)
         };
@@ -905,9 +966,15 @@ impl DiffSurface {
     }
 
     pub fn scroll_to(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.reading_y = None;
         self.scroll_y = y;
         self.clamp_scroll();
         cx.notify();
+    }
+
+    fn go_to(&mut self, scroll: f32, target: f32, cx: &mut Context<Self>) {
+        self.scroll_to(scroll, cx);
+        self.reading_y = Some(target);
     }
 
     /// The text line a row shows on a side, if it shows one.
@@ -977,27 +1044,12 @@ impl DiffSurface {
         cx.notify();
     }
 
-    /// Switch layouts, keeping the reader in the same file at the same
-    /// relative depth: row indices differ between layouts, files do not.
     pub fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
         if split == self.split {
             return;
         }
-        if self.doc.files.is_empty() {
-            self.split = split;
-            cx.notify();
-            return;
-        }
-        let old = self.layout();
-        let file = old.file_of(old.row_at(self.scroll_y));
-        let span = (old.file_bottom(file) - old.file_top(file)).max(1.);
-        let depth = ((self.scroll_y - old.file_top(file)) / span).clamp(0., 1.);
-        self.split = split;
-        self.refold(cx);
-        let new = self.layout();
-        self.scroll_y = new.file_top(file) + depth * (new.file_bottom(file) - new.file_top(file));
+        self.relayout(cx, |s| s.split = split);
         self.selection = None;
-        self.clamp_scroll();
         cx.notify();
     }
 
@@ -1023,8 +1075,9 @@ impl DiffSurface {
     }
 
     fn jump(&mut self, hunk: bool, forward: bool, cx: &mut Context<Self>) {
-        if let Some(y) = self.layout().jump(self.scroll_y, hunk, forward) {
-            self.scroll_to(y, cx);
+        let from = self.reading_y.unwrap_or(self.scroll_y);
+        if let Some(y) = self.layout().jump(from, hunk, forward) {
+            self.go_to(y, y, cx);
         }
     }
 
@@ -1041,6 +1094,9 @@ impl DiffSurface {
         let before = (self.scroll_y, self.pan_of(file));
         self.scroll_y -= dy;
         self.clamp_scroll();
+        if before.0 != self.scroll_y {
+            self.reading_y = None;
+        }
         self.set_pan(file, before.1 - dx);
         // The rows moved under a still pointer: it may be over another
         // file now.
@@ -1115,6 +1171,10 @@ impl DiffSurface {
             return;
         }
         let (pos, side) = self.hit(event.position, None, window, cx);
+        let file = self.layout().file_of(pos.row);
+        if file < self.doc.files.len() {
+            self.reading_y = Some(self.layout().file_top(file).max(self.scroll_y));
+        }
         match (event.click_count, self.selection) {
             (1, Some(mut selection)) if event.modifiers.shift => {
                 selection.head = self.hit(event.position, Some(selection.side), window, cx).0;
@@ -1161,6 +1221,7 @@ impl DiffSurface {
             return;
         };
         let travel = (geo.height() - height).max(1.);
+        self.reading_y = None;
         self.scroll_y = (y - grab - geo.top) / travel * self.max_scroll();
         self.clamp_scroll();
     }
@@ -1348,7 +1409,7 @@ impl DiffSurface {
         // in `paint` brings more rows under it.
         let y = y.clamp(geo.top, (geo.bottom - 1.).max(geo.top));
         let row = self.layout().row_at(y - geo.top + self.scroll_y);
-        let side = side.unwrap_or(if self.split && x < geo.mid {
+        let side = side.unwrap_or(if self.paired(self.layout().file_of(row)) && x < geo.mid {
             Side::Left
         } else {
             Side::Right
@@ -1434,6 +1495,7 @@ impl DiffSurface {
         let ch_xs = self.metrics.as_ref().map_or(6.6, |m| m.ch_xs);
         let left = f32::from(bounds.left());
         let right = f32::from(bounds.right());
+        // Share one character of space between adjacent line numbers.
         let numw = ((self.doc.digits + 1) as f32 * ch_xs).ceil();
         let signw = (2. * ch_xs).ceil();
         let mid = (left + (right - left) / 2.).floor();
@@ -1471,6 +1533,13 @@ impl DiffSurface {
         let split = self.split;
         let selection = self.selection.filter(|s| s.anchor != s.head);
         let thumb = self.thumb();
+        // A small diff doesn't need a miniature of itself. On long ones,
+        // never walk the document on each scroll or search step.
+        let show_ruler = thumb.is_some()
+            && (!self.find.is_empty() || self.layout().height() >= 2. * geo.height());
+        if show_ruler && self.ruler.is_none() {
+            self.ruler = Some(Ruler::build(self.layout(), &self.find, &self.collapsed));
+        }
         let thumb_hot = self.thumb_hover || matches!(self.drag, Drag::Thumb(_));
         let theme = &*theme;
         let header_hover = self.header_hover;
@@ -1489,22 +1558,8 @@ impl DiffSurface {
         let playing = self.shown_at.elapsed();
         let region = self.region;
         let collapsed = self.collapsed.clone();
-        // Find matches on the rows about to paint, by line.
-        let current_match = self.find.get(self.find_current).cloned();
-        let mut hits: HashMap<LineId, Vec<(Range<u32>, bool)>> = HashMap::new();
-        let mut path_hits: HashMap<usize, bool> = HashMap::new();
-        for found in &self.find {
-            let current = current_match.as_ref() == Some(found);
-            match &found.line {
-                Some((line, range)) => hits
-                    .entry(*line)
-                    .or_default()
-                    .push((range.clone(), current)),
-                None => {
-                    path_hits.insert(found.file, current);
-                }
-            }
-        }
+        let find = &self.find;
+        let current = self.find_current;
 
         // The visible row range, and the pan offset of each file it
         // touches.
@@ -1523,10 +1578,18 @@ impl DiffSurface {
             (first, last, first_file, pans)
         };
 
-        // The file under the reading line, for the tree's active row.
-        if first_file != self.active_file {
-            self.active_file = first_file;
-            cx.emit(DiffEvent::ActiveFile(first_file));
+        // Clicking an already visible file should still select it. Manual
+        // scrolling returns the reading line to the top of the viewport.
+        self.reading_y = self
+            .reading_y
+            .filter(|y| *y >= scroll - 1. && *y < scroll + geo.height());
+        let active = self.reading_y.map_or(first_file, |y| {
+            let layout = self.layout();
+            layout.file_of(layout.row_at(y))
+        });
+        if active != self.active_file {
+            self.active_file = active;
+            cx.emit(DiffEvent::ActiveFile(active));
         }
 
         let Self {
@@ -1550,8 +1613,11 @@ impl DiffSurface {
             index: file,
             y,
             collapsed: collapsed.get(file).copied().unwrap_or(false),
+            active: file == active && files.len() > 1,
             hover: header_hover == Some(file),
-            path_hit: path_hits.get(&file).copied(),
+            path_hit: matches_at(find, file, None)
+                .next()
+                .map(|index| index == current),
             controls_left: controls.left.get(&layout.file_rows[file]).copied(),
         };
 
@@ -1642,58 +1708,96 @@ impl DiffSurface {
                             rect(geo.left, y, geo.right, y + GAP_H),
                             theme.recess,
                         ));
-                        let code = if split { geo.left_code } else { geo.full_code };
-                        // The fold mark, centered in the number gutter:
-                        // lines were left out here.
-                        let glyph = match expand {
-                            Some(_) if *skipped == 0 => "⌃",
-                            Some(_) => "↕",
-                            None => "⋯",
+                        let code = if split && files[layout.file_of(row)].paired {
+                            geo.left_code
+                        } else {
+                            geo.full_code
                         };
-                        let fold = label(glyph, &metrics.ui, SMALL, theme.text3, window);
-                        let fold_x = geo.left + (code - geo.left - f32::from(fold.width)) / 2.;
-                        fold.paint(
-                            point(px(fold_x), px(y)),
-                            px(GAP_H),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        )
-                        .ok();
-                        let mut x = code + CODE_PAD_L;
-                        if let Some(context) = context {
-                            let symbol: SharedString = match context.char_indices().nth(64) {
-                                Some((cut, _)) => format!("{}…", &context[..cut]).into(),
-                                None => context.clone(),
+                        // An expandable gap uses the same arrows as the tree.
+                        // A plain break has no control to suggest.
+                        let center = (geo.left + code) / 2.;
+                        if expand.is_some() {
+                            window.paint_quad(fill(
+                                rect(geo.left, y, code, y + GAP_H),
+                                theme.accent_dim,
+                            ));
+                            let glyph = if *skipped == 0 {
+                                IconName::CollapseFolders
+                            } else {
+                                IconName::ExpandFolders
                             };
-                            let symbol = label(symbol, &metrics.code, XS, theme.text2, window);
-                            symbol
-                                .paint(
-                                    point(px(x), px(y)),
-                                    px(GAP_H),
-                                    TextAlign::Left,
-                                    None,
-                                    window,
-                                    cx,
-                                )
-                                .ok();
-                            x += f32::from(symbol.width) + 12.;
+                            let top = (y + (GAP_H - 14.) / 2.).round();
+                            let _ = window.paint_svg(
+                                rect(center - 7., top, center + 7., top + 14.),
+                                glyph.path(),
+                                None,
+                                TransformationMatrix::unit(),
+                                theme.accent_strong,
+                                cx,
+                            );
+                        } else {
+                            let fold = label("⋯", &metrics.ui, SMALL, theme.text3, window);
+                            let x = center - f32::from(fold.width) / 2.;
+                            fold.paint(
+                                point(px(x), px(y)),
+                                px(GAP_H),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .ok();
                         }
+                        // Reserve the controls and the count before fitting
+                        // the surrounding function or hunk name.
+                        let mut x = code + CODE_PAD_L;
+                        let right = controls.left.get(&row).copied().unwrap_or(geo.right) - 10.;
                         let count = if *skipped == 0 {
                             expand.map_or(0, |(_, shown)| shown)
                         } else {
                             *skipped
                         };
-                        let noun = if count == 1 { "line" } else { "lines" };
-                        let count = label(
-                            format!("{count} unchanged {noun}"),
+                        let mut caption = label(
+                            crate::logic::text::counted(count as usize, "unchanged line"),
                             &metrics.ui,
                             XS,
                             theme.text3,
                             window,
                         );
-                        count
+                        if f32::from(caption.width) > right - x {
+                            caption = label(
+                                crate::logic::text::counted(count as usize, "line"),
+                                &metrics.ui,
+                                XS,
+                                theme.text3,
+                                window,
+                            );
+                        }
+                        if f32::from(caption.width) > right - x {
+                            continue;
+                        }
+                        let room = right - x - f32::from(caption.width) - 12.;
+                        if let Some(context) = context.as_ref().filter(|_| room >= 36.) {
+                            let shape = |s: &str| {
+                                label(s.to_owned(), &metrics.code, XS, theme.text2, window)
+                            };
+                            let text = &context[..context.floor_char_boundary(256)];
+                            if let Some(text) = elide_end(text, room, &shape) {
+                                let symbol = shape(&text);
+                                symbol
+                                    .paint(
+                                        point(px(x), px(y)),
+                                        px(GAP_H),
+                                        TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .ok();
+                                x += f32::from(symbol.width) + 12.;
+                            }
+                        }
+                        caption
                             .paint(
                                 point(px(x), px(y)),
                                 px(GAP_H),
@@ -1978,6 +2082,7 @@ impl DiffSurface {
                     let top = row_y(row);
                     let origin_x = code_x + CODE_PAD_L - pans[layout.file_of(row) - first_file];
                     let line = &lines[id as usize];
+                    let matches = matches_at(find, layout.file_of(row), Some(id));
                     min_id = min_id.min(id);
                     max_id = max_id.max(id);
                     let first_part = ((geo.top - top) / layout.line_h) as usize;
@@ -2026,11 +2131,14 @@ impl DiffSurface {
                         for range in &line.changed {
                             highlight(range, word);
                         }
-                        if let Some(found) = hits.get(&id) {
-                            for (range, current) in found {
+                        for index in matches.clone() {
+                            if let Some((_, range)) = &find[index].line {
                                 highlight(
                                     range,
-                                    Theme::fade(theme.warn, if *current { 0.55 } else { 0.28 }),
+                                    Theme::fade(
+                                        theme.warn,
+                                        if index == current { 0.55 } else { 0.28 },
+                                    ),
                                 );
                             }
                         }
@@ -2111,8 +2219,16 @@ impl DiffSurface {
             }
         };
         if let Some((top, height)) = thumb {
+            if let Some(ruler) = self.ruler.as_ref().filter(|_| show_ruler) {
+                ruler.paint(&geo, theme, window);
+            }
+            let (left, right) = if show_ruler {
+                (geo.right - 12., geo.right - 6.)
+            } else {
+                (geo.right - 10., geo.right - 2.)
+            };
             window.paint_quad(quad(
-                rect(geo.right - 10., top + 2., geo.right - 2., top + height - 2.),
+                rect(left, top + 2., right, top + height - 2.),
                 px(4.),
                 thumb_color(thumb_hot),
                 px(0.),
@@ -2189,7 +2305,8 @@ impl DiffSurface {
                 0.
             }
         };
-        let (x0, x1) = self.column(&geo, selection.side);
+        let file = self.layout().file_of(selection.head.row);
+        let (x0, x1) = self.column(&geo, file, selection.side);
         // A press in the belt is not a pull until the drag has set off.
         let pull_x = if selection.anchor == selection.head {
             0.
@@ -2198,7 +2315,6 @@ impl DiffSurface {
         };
         let pull_y = past(position.y.into(), geo.top, geo.bottom);
         // Long lines pan within their own file: the one under the head.
-        let file = self.layout().file_of(selection.head.row);
         (
             with_room(pull_x, self.pan_of(file), self.max_pan(file)),
             with_room(pull_y, self.scroll_y, self.max_scroll()),
@@ -2226,6 +2342,9 @@ impl DiffSurface {
         let step = |pull: f32| (pull * PULL_RATE).clamp(-PULL_MAX, PULL_MAX) * elapsed;
 
         let file = self.layout().file_of(selection.head.row);
+        if pull_y != 0. {
+            self.reading_y = None;
+        }
         self.scroll_y += step(pull_y);
         self.clamp_scroll();
         self.set_pan(file, self.pan_of(file) + step(pull_x));
@@ -2428,8 +2547,7 @@ impl Rail {
     }
 }
 
-/// A line number, right-aligned to `right_edge` less the rail's one column
-/// of padding.
+/// A line number, with a little more breathing room on its right.
 #[allow(clippy::too_many_arguments)]
 fn paint_number(
     numbers: &mut HashMap<(u32, u8), ShapedLine>,
@@ -2450,10 +2568,10 @@ fn paint_number(
     let line = numbers
         .entry((no, tone))
         .or_insert_with(|| label(no.to_string(), &metrics.code, metrics.size - 1., color, window));
-    let x = right_edge - metrics.ch_xs - f32::from(line.width);
+    let x = right_edge - (metrics.ch_xs * 0.65).ceil() - f32::from(line.width);
     line.paint(
         point(px(x), px(y)),
-        px(metrics.size * 1.5),
+        px(crate::diff::model::line_height(metrics.size)),
         TextAlign::Left,
         None,
         window,
@@ -2479,7 +2597,7 @@ fn paint_sign(
     let x = x + (geo.signw - f32::from(sign.width)) / 2.;
     sign.paint(
         point(px(x), px(y)),
-        px(metrics.size * 1.5),
+        px(crate::diff::model::line_height(metrics.size)),
         TextAlign::Left,
         None,
         window,
@@ -2524,6 +2642,19 @@ fn elide_end(text: &str, room: f32, shape: &dyn Fn(&str) -> ShapedLine) -> Optio
     (!kept.is_empty()).then(|| format!("{kept}…"))
 }
 
+/// Shorten the stem first, sharing the tree and file menu's extension
+/// rules. At the smallest widths even the extension may have to give way.
+fn elide_file_name(name: &str, room: f32, shape: &dyn Fn(&str) -> ShapedLine) -> Option<String> {
+    let (stem, suffix) = crate::logic::text::file_name_parts(name);
+    if !suffix.is_empty() {
+        let spare = room - f32::from(shape(suffix).width);
+        if let Some(stem) = elide_end(stem, spare, shape) {
+            return Some(format!("{stem}{suffix}"));
+        }
+    }
+    elide_end(name, room, shape)
+}
+
 /// One file header: the collapse chevron, the file's icon, its path, what
 /// came, went or moved, where a rename came from, the conflict mark, the
 /// counts and diffstat and — on a conflicted file — the Resolve button.
@@ -2532,6 +2663,7 @@ struct HeaderPaint<'a> {
     index: usize,
     y: f32,
     collapsed: bool,
+    active: bool,
     hover: bool,
     /// The find query matched this file's path; `true` for the current
     /// match.
@@ -2552,7 +2684,9 @@ impl HeaderPaint<'_> {
         let (file, y) = (self.file, self.y);
         let height = HEADER_H - 1.;
         let fill_color = if self.hover {
-            Theme::blend(theme.text1, 0.03, theme.file_head)
+            Theme::blend(theme.text1, 0.055, theme.file_head)
+        } else if self.active {
+            Theme::blend(theme.accent, 0.07, theme.file_head)
         } else {
             theme.file_head
         };
@@ -2564,6 +2698,12 @@ impl HeaderPaint<'_> {
         if self.index > 0 {
             window.paint_quad(fill(rect(geo.left, y, geo.right, y + 1.), theme.border1));
         }
+        if self.active {
+            window.paint_quad(fill(
+                rect(geo.left, y, geo.left + 2., y + height),
+                theme.accent,
+            ));
+        }
         let at = |x: f32| point(px(x), px(y));
         let medium = Font {
             weight: FontWeight::MEDIUM,
@@ -2574,7 +2714,8 @@ impl HeaderPaint<'_> {
             .controls_left
             .map_or(geo.right - THUMB_ZONE - 4., |x| x - 10.);
         // The five-block diffstat closes the line, the counts to its left.
-        if file.added + file.removed > 0 {
+        let available = right - geo.left;
+        if available >= 370. && file.added + file.removed > 0 {
             const BLOCK: f32 = 7.;
             const GAP: f32 = 1.5;
             let top = y + ((height - BLOCK) / 2.).round();
@@ -2602,7 +2743,7 @@ impl HeaderPaint<'_> {
             (file.removed, "−", theme.del_fg),
             (file.added, "+", theme.add_fg),
         ] {
-            if count == 0 {
+            if count == 0 || available < 235. {
                 continue;
             }
             let stat = label(format!("{sign}{count}"), &metrics.code, XS, color, window);
@@ -2692,6 +2833,7 @@ impl HeaderPaint<'_> {
             FileStatus::Copied => Some(("copied", theme.accent_strong)),
             FileStatus::Modified => None,
         }
+        .filter(|_| available >= 245. || !file.has_conflict)
         .map(|(word, hue)| label(word, &medium, XS, hue, window));
         let chip = file.has_conflict.then(|| {
             let chip = if file.regions > 1 {
@@ -2734,7 +2876,7 @@ impl HeaderPaint<'_> {
             }
             if need(&dir, &name, &from) > room {
                 let spare = room - need(&dir, &None, &from);
-                name = elide_end(&file.name, spare, &name_shape);
+                name = elide_file_name(&file.name, spare, &name_shape);
             }
         }
 
@@ -3232,7 +3374,7 @@ mod tests {
             let row = s.layout().row_of_line(0, 0).unwrap();
             let y = geo.top + s.layout().tops[row] + 1.5 * s.layout().line_h;
             (
-                point(px(geo.right_code + CODE_PAD_L), px(y)),
+                point(px(geo.full_code + CODE_PAD_L), px(y)),
                 s.layout().breaks(0)[0],
             )
         });
@@ -3369,11 +3511,10 @@ mod tests {
         let dir = crate::testing::scratch("split-line-menu");
         let _model = crate::testing::install(&dir, cx);
         let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
-        let prepared = Prepared::new(Arc::new(diff_of(&[(
-            "new.txt",
-            None,
-            &["first", "second"],
-        )])));
+        let mut diff = diff_of(&[("notes.txt", None, &["first", "second"])]);
+        // An insertion in a modified file still has an empty left cell.
+        diff.files[0].status = FileStatus::Modified;
+        let prepared = Prepared::new(Arc::new(diff));
         surface.update(cx, |surface, cx| surface.set_doc(&prepared, false, cx));
         cx.run_until_parked();
         let mut events = cx.events(&surface);
@@ -3394,9 +3535,130 @@ mod tests {
             let DiffEvent::Context { target, .. } = events.try_recv().unwrap() else {
                 panic!("expected a diff context menu");
             };
-            assert_eq!(target.path.as_deref(), Some("new.txt"));
+            assert_eq!(target.path.as_deref(), Some("notes.txt"));
             assert_eq!(target.line(), line);
         }
+    }
+
+    #[gpui::test]
+    fn file_jumps_traverse_the_last_page_even_when_it_cannot_scroll(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("last-page");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let diff = diff_of(&[
+            ("one", None, &["alpha"]),
+            ("two", None, &["bravo"]),
+            ("three", None, &["charlie"]),
+        ]);
+        let doc = Prepared::new(Arc::new(diff));
+        surface.update(cx, |s, cx| s.set_doc(&doc, false, cx));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            surface.read_with(cx, |s, _| {
+                assert_eq!(s.scroll_y, 0.);
+                s.active_file
+            })
+        };
+        assert_eq!(selected(cx), 0);
+        surface.update(cx, |s, cx| s.scroll_to_file(2, cx));
+        assert_eq!(selected(cx), 2);
+        surface.update(cx, |s, cx| s.set_split(true, cx));
+        assert_eq!(selected(cx), 2);
+        surface.update(cx, |s, cx| s.set_text_layout(true, 14, cx));
+        assert_eq!(selected(cx), 2);
+        surface.update(cx, |s, cx| s.set_doc(&doc, true, cx));
+        assert_eq!(selected(cx), 2);
+        for (forward, index) in [(false, 1), (false, 0), (true, 1), (true, 2)] {
+            surface.update(cx, |s, cx| s.jump(false, forward, cx));
+            assert_eq!(selected(cx), index);
+        }
+        surface.update(cx, |s, cx| {
+            assert_eq!(s.set_find("bravo", cx), 1);
+            s.reveal_match(cx);
+        });
+        assert_eq!(selected(cx), 1);
+        surface.update(cx, |s, cx| s.scroll_to(0., cx));
+        assert_eq!(selected(cx), 0);
+    }
+
+    #[gpui::test]
+    fn switching_layouts_keeps_the_source_line_after_a_large_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use DiffLineKind::*;
+        let dir = crate::testing::scratch("same-source-line");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let mut diff = diff_of(&[]);
+        let lines = [(Removed, 40), (Added, 40), (Context, 160)]
+            .into_iter()
+            .flat_map(|(kind, n)| (0..n).map(move |i| DiffLine::plain(kind, format!("line {i}"))))
+            .collect();
+        diff.files.push(text("a.rs", vec![at(1, lines)]));
+        let doc = Prepared::new(Arc::new(diff));
+        surface.update(cx, |s, cx| {
+            s.set_doc(&doc, false, cx);
+            let row = s.layout().row_of_line(0, 90).unwrap();
+            s.scroll_to(s.layout().tops[row] + 4., cx);
+        });
+        cx.run_until_parked();
+        for split in [true, false] {
+            surface.update(cx, |s, cx| s.set_split(split, cx));
+            cx.run_until_parked();
+            surface.read_with(cx, |s, _| {
+                let row = s.layout().row_of_line(0, 90).unwrap();
+                assert_eq!(s.scroll_y, s.layout().tops[row] + 4.);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn split_files_with_one_side_use_the_whole_width(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("split-wide");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(true, cx));
+        cx.simulate_resize(gpui::size(px(900.), px(650.)));
+        let long = "x".repeat(88);
+        let mut diff = diff_of(&[("new", None, &[&long]), ("both", None, &[&long])]);
+        diff.files[1].status = FileStatus::Modified;
+        let mut removed = text(
+            "old",
+            vec![at(1, vec![DiffLine::plain(DiffLineKind::Removed, &long)])],
+        );
+        removed.status = FileStatus::Removed;
+        diff.files.push(removed);
+        let prepared = Prepared::new(Arc::new(diff));
+        surface.update(cx, |s, cx| s.set_doc(&prepared, false, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&surface);
+        for (file, line) in [(0, (None, Some(1))), (2, (Some(1), None))] {
+            let (geo, y) = surface.read_with(cx, |s, _| {
+                let geo = s.geo.unwrap();
+                let layout = s.layout();
+                let row = layout.row_of_line(file, file as u32).unwrap();
+                assert_eq!(s.max_pan(file), 0.);
+                assert!(s.max_pan(1) > 0.);
+                (geo, geo.top + layout.tops[row] + layout.line_h / 2.)
+            });
+            for x in [geo.full_code + CODE_PAD_L, geo.mid + 30.] {
+                let at = point(px(x), px(y));
+                cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+                cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+                let DiffEvent::Context { target, .. } = events.try_recv().unwrap() else {
+                    panic!("expected a line menu");
+                };
+                assert_eq!(target.file, Some(file));
+                assert_eq!(target.line(), Some(line));
+            }
+        }
+        surface.update(cx, |s, cx| s.set_text_layout(true, CODE_SIZE, cx));
+        cx.run_until_parked();
+        surface.read_with(cx, |s, _| {
+            assert!(s.layout().breaks(0).is_empty());
+            assert!(!s.layout().breaks(1).is_empty());
+            assert!(s.layout().breaks(2).is_empty());
+        });
     }
 
     #[gpui::test]
@@ -3584,7 +3846,7 @@ mod tests {
 
     /// `src/alpha.ts` with two needles on its removed line, and
     /// `docs/needle.md`, whose name is the only needle.
-    fn needles() -> DiffDoc {
+    pub(super) fn needles() -> DiffDoc {
         use DiffLineKind::*;
         doc_of(vec![
             text(
@@ -3610,6 +3872,11 @@ mod tests {
         let doc = needles();
         let found = find_in_doc(&doc, "NEEDLE");
         let line = doc.files[0].lines.start + 1;
+        assert_eq!(matches_at(&found, 0, None), 0..0);
+        assert_eq!(matches_at(&found, 0, Some(line)), 0..2);
+        assert_eq!(matches_at(&found, 0, Some(line + 1)), 2..2);
+        assert_eq!(matches_at(&found, 1, None), 2..3);
+        assert_eq!(matches_at(&found, 1, Some(line + 2)), 3..3);
         assert_eq!(
             found,
             [
@@ -3737,7 +4004,7 @@ mod tests {
             doc.split.rows[split],
             Row::Split { left: Some(cell), .. } if cell.line == target
         ));
-        // The seam between the hunks is a gap and a half of a line tall.
+        // A seam leaves room for its expand button, without costing two rows.
         let gap = doc
             .unified
             .rows
@@ -3745,6 +4012,7 @@ mod tests {
             .position(|row| matches!(row, Row::Gap { .. }))
             .unwrap();
         let height = doc.unified.tops[gap + 1] - doc.unified.tops[gap];
-        assert_eq!((height, GAP_H), (1.5 * LINE_H, 1.5 * LINE_H));
+        assert_eq!(height, GAP_H);
+        assert!(height > LINE_H && height < 2. * LINE_H);
     }
 }

@@ -235,21 +235,21 @@ impl RenderOnce for Btn {
             BtnKind::DangerSolid => {
                 let white = gpui::white();
                 (
-                    t.danger,
+                    t.danger_fill(),
                     transparent,
                     white,
                     white,
-                    Theme::blend(t.danger, 0.88, gpui::black()),
+                    Theme::blend(t.danger_fill(), 0.88, gpui::black()),
                     transparent,
                     white,
                 )
             }
             BtnKind::Ghost if self.on => (
-                t.bg_hover,
+                t.accent_dim,
                 transparent,
-                t.text1,
-                t.text1,
-                t.bg_hover,
+                t.accent_strong,
+                t.accent_strong,
+                t.accent_dim,
                 transparent,
                 t.text1,
             ),
@@ -307,6 +307,9 @@ impl RenderOnce for Btn {
         if let Some(trailing) = self.trailing {
             el = el.child(trailing);
         }
+        if let Some(text) = self.tooltip {
+            el = el.tooltip(tooltip(text));
+        }
         if self.disabled {
             return el
                 .opacity(0.5)
@@ -328,9 +331,6 @@ impl RenderOnce for Btn {
                     .border_color(hover_border)
                     .text_color(hover_fg)
             });
-        if let Some(text) = self.tooltip {
-            el = el.tooltip(tooltip(text));
-        }
         if let Some(handler) = self.on_click {
             el = el.on_click(handler);
         }
@@ -431,7 +431,7 @@ impl RenderOnce for IconBtn {
         let t = theme(cx);
         let rest = self
             .color
-            .unwrap_or(if self.on { t.text1 } else { t.text3 });
+            .unwrap_or(if self.on { t.accent_strong } else { t.text3 });
         let hover = t.text1;
         let group = SharedString::from(format!("icon-btn-{:?}", self.id));
         let el = div()
@@ -445,9 +445,12 @@ impl RenderOnce for IconBtn {
             .rounded(px(RADIUS_M));
         let mut el = described(el, &self.label, self.tooltip.as_ref(), self.states);
         if self.on {
-            el = el.bg(t.bg_hover);
+            el = el.bg(t.accent_dim);
         }
         let mut glyph = icon(self.icon, self.icon_size, rest);
+        if let Some(text) = self.tooltip {
+            el = el.tooltip(tooltip(text));
+        }
         if self.disabled {
             return el
                 .opacity(0.4)
@@ -458,11 +461,8 @@ impl RenderOnce for IconBtn {
         el = el
             .tabbable(cx)
             .cursor_pointer()
-            .hover(|style| style.bg(t.bg_hover))
+            .hover(|style| style.bg(if self.on { t.accent_dim } else { t.bg_hover }))
             .child(glyph);
-        if let Some(text) = self.tooltip {
-            el = el.tooltip(tooltip(text));
-        }
         if let Some(handler) = self.on_click {
             el = el.on_click(handler);
         }
@@ -544,9 +544,10 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         let mut segment = div()
             .id((id, ix))
             .role(Role::RadioButton)
-            .aria_label(name)
+            .aria_label(name.clone())
             .aria_toggled(toggled(Some(is_active)))
             .flex()
+            .flex_grow(1.)
             .flex_row()
             .items_center()
             .justify_center()
@@ -559,7 +560,13 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
             .text_color(fg)
             .tabbable(cx)
             .cursor_pointer()
-            .hover(|style| style.text_color(t.text1))
+            .hover(|style| {
+                if is_active {
+                    style
+                } else {
+                    style.text_color(t.text1).bg(t.bg_hover)
+                }
+            })
             .on_click(move |_, window, cx| on_pick(&value, window, cx));
         if is_active {
             segment = segment.bg(t.bg3).border_1().border_color(t.border2);
@@ -571,6 +578,8 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         }
         if !label.is_empty() {
             segment = segment.child(label);
+        } else {
+            segment = segment.tooltip(tooltip(name));
         }
         track = track.child(segment);
     }
@@ -598,7 +607,8 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// A checkbox: checked, unchecked, or partially selected (`None`), named
-/// `name` for assistive technology.
+/// `name` for assistive technology. Add a visible label with `.child()`
+/// so the whole label shares the same click target and keyboard stop.
 pub fn checkbox(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
@@ -609,23 +619,16 @@ pub fn checkbox(
     let t = theme(cx);
     let filled = state != Some(false);
     let accent = t.accent;
-    let mut el = div()
-        .id(id)
-        .role(Role::CheckBox)
-        .aria_label(name)
-        .aria_toggled(toggled(state))
+    let mut mark = div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .size(px(14.))
         .rounded(px(3.))
-        .border_1()
-        .tabbable_styled(move |style| style.shadow(halo(accent)))
-        .cursor_pointer()
-        .on_click(on_toggle);
+        .border_1();
     if filled {
-        el = el.bg(t.accent).border_color(t.accent).child(icon(
+        mark = mark.bg(t.accent).border_color(t.accent).child(icon(
             if state.is_some() {
                 IconName::Check
             } else {
@@ -635,9 +638,20 @@ pub fn checkbox(
             t.accent_contrast,
         ));
     } else {
-        el = el.bg(t.bg_well).border_color(t.border1);
+        mark = mark.bg(t.bg_well).border_color(t.border1);
     }
-    el
+    super::h_flex()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(name)
+        .aria_toggled(toggled(state))
+        .flex_shrink_0()
+        .gap(px(8.))
+        .rounded(px(3.))
+        .tabbable_styled(move |style| style.shadow(halo(accent)))
+        .cursor_pointer()
+        .on_click(on_toggle)
+        .child(mark)
 }
 
 #[cfg(test)]

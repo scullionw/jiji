@@ -1,7 +1,5 @@
-//! The workbench: the graph owns the left pane; the continuous diff owns
-//! the right. The graph is the pane that gives way, so the diff keeps the
-//! width — up to giving way entirely (⌘⇧B) so the diff reads at full
-//! width.
+//! The workbench. The graph and changed files share one resizable column
+//! by default. ⌘⇧B puts both away so the diff reads at full width.
 
 mod annotate;
 mod diffpane;
@@ -35,9 +33,9 @@ use crate::logic::graph::{
 use crate::logic::inspect::{find_node, is_ancestor, stack_position, CompareMode};
 use crate::shell::Dismiss;
 use crate::store::SavedView;
-use crate::theme::RAIL_W;
+use crate::theme::{RAIL_W, STATUSBAR_H, TITLEBAR_H, TOOLBAR_H};
 use crate::ui::splitter::{self, moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
-use crate::ui::{bounds_probe, PopoverState, TextInput};
+use crate::ui::{bounds_probe, v_flex, PopoverState, TextInput};
 
 actions!(
     workbench,
@@ -114,6 +112,7 @@ pub fn bind_keys(cx: &mut App) {
 const GRAPH_MIN: f32 = 320.;
 const GRAPH_MAX: f32 = 760.;
 const GRAPH_INITIAL: f32 = 400.;
+const GRAPH_PAD_Y: f32 = 4.;
 /// The diff never gets less than this, however the graph pane is dragged.
 const DIFF_MIN: f32 = 320.;
 
@@ -143,6 +142,7 @@ pub struct ShownDiff {
 pub struct WorkbenchView {
     app: Entity<AppModel>,
     focus: FocusHandle,
+    navigation_focus: FocusHandle,
     graph_focus: FocusHandle,
     divider_focus: FocusHandle,
     snapshot: Arc<RepoSnapshot>,
@@ -152,7 +152,11 @@ pub struct WorkbenchView {
     mode: WorkbenchMode,
     density: RowDensity,
     scroll: ScrollHandle,
-    graph_width: f32,
+    /// None follows the window until the divider is moved.
+    graph_width: Option<f32>,
+    graph_viewport: f32,
+    workbench_width: f32,
+    workbench_height: f32,
     resizing: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The diff pane's width this frame: what the change header's facts
@@ -205,10 +209,12 @@ impl WorkbenchView {
         let graph_width = model
             .store
             .pref::<f32>("pane.graph")
-            .filter(|width| (GRAPH_MIN..=GRAPH_MAX).contains(width))
-            .unwrap_or(GRAPH_INITIAL);
+            .filter(|width| (GRAPH_MIN..=GRAPH_MAX).contains(width));
         let saved = model.store.saved_views(&snapshot.repo_path);
-        let (layout, tree_on, tree_width) = Self::diff_prefs(model);
+        let layout = match model.store.pref::<String>("diff.layout").as_deref() {
+            Some("split") => crate::app::DiffLayout::Split,
+            _ => crate::app::DiffLayout::Unified,
+        };
         let revset = cx
             .new(|cx| TextInput::new(window, cx).placeholder("e.g. mine() & description(\"wip\")"));
         let name = cx.new(|cx| TextInput::new(window, cx).placeholder("Name this view"));
@@ -292,17 +298,17 @@ impl WorkbenchView {
             surface,
             diff: diffpane::DiffState::new(
                 layout,
-                tree_on,
-                tree_width,
                 find_input,
                 cx.focus_handle().tab_stop(true),
                 cx.focus_handle().tab_stop(true),
+                &app.read(cx).store,
             ),
             header,
             model: Rc::new(build_graph_model(&snapshot)),
             snapshot,
             app,
             focus: cx.focus_handle(),
+            navigation_focus: cx.focus_handle(),
             // The graph is one stop: its arrows travel the selection.
             graph_focus: cx.focus_handle().tab_stop(true),
             divider_focus: cx.focus_handle().tab_stop(true),
@@ -311,6 +317,9 @@ impl WorkbenchView {
             density,
             scroll: ScrollHandle::new(),
             graph_width,
+            graph_viewport: 0.,
+            workbench_width: 0.,
+            workbench_height: 0.,
             resizing: false,
             bounds: Rc::default(),
             diff_width: f32::INFINITY,
@@ -343,17 +352,13 @@ impl WorkbenchView {
         this
     }
 
-    /// Re-derive what follows the model: the graph for a new snapshot, the
-    /// focus lane for the current workstream, the scroll position for a
-    /// moved selection.
+    /// Re-derive the graph and the current workstream's focus lane.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.app.read(cx);
         let Some(snapshot) = model.snapshot().cloned() else {
             return;
         };
         let focused = model.ui().focused_workstream.clone();
-        let selected = model.ui().selected_node.clone();
-        let collapsed = model.graph_collapsed;
         if !Arc::ptr_eq(&snapshot, &self.snapshot) {
             if snapshot.repo_path != self.snapshot.repo_path {
                 self.view_menu.saved = model.store.saved_views(&snapshot.repo_path);
@@ -399,18 +404,6 @@ impl WorkbenchView {
             }
             _ => self.focus_model = None,
         }
-        // Keep the selected row visible no matter where the selection came
-        // from (keyboard, row click, a jump from the diff header). While
-        // the pane is collapsed there is nothing to keep visible — but
-        // expanding it re-runs the scroll for the current selection.
-        if collapsed {
-            self.revealed = None;
-        } else if selected != self.revealed {
-            if let Some(id) = &selected {
-                self.reveal(id);
-            }
-            self.revealed = selected;
-        }
         self.sync_header(window, cx);
         self.sync_diff(cx);
         self.sync_annotate(cx);
@@ -433,21 +426,21 @@ impl WorkbenchView {
         let Some((index, _)) = self.model.row_of(&self.snapshot, id) else {
             return;
         };
-        let top: f32 = self.model.rows[..index]
-            .iter()
-            .map(|row| self.row_height(row))
-            .sum();
+        let top = GRAPH_PAD_Y
+            + self.model.rows[..index]
+                .iter()
+                .map(|row| self.row_height(row))
+                .sum::<f32>();
         let bottom = top + self.row_height(&self.model.rows[index]);
-        let viewport: f32 = self.scroll.bounds().size.height.into();
-        if viewport <= 0. {
-            // Not laid out yet: the first frame's render retries.
-            self.revealed = None;
-            return;
-        }
+        let viewport = self.graph_viewport;
         let mut offset = self.scroll.offset();
         let start: f32 = (-offset.y).into();
         let next = if top < start {
-            top
+            if index == 0 {
+                0.
+            } else {
+                top
+            }
         } else if bottom > start + viewport {
             bottom - viewport
         } else {
@@ -725,9 +718,9 @@ impl WorkbenchView {
     /// How narrow and how wide the graph pane can be in this window: the
     /// diff keeps its minimum, and the graph's own gives way to it.
     fn graph_limits(&self) -> (f32, f32) {
-        let available: f32 = self.bounds.get().size.width.into();
+        let available = self.workbench_width;
         let limit = if available > 0. {
-            GRAPH_MAX.min((available - DIFF_MIN).max(0.))
+            GRAPH_MAX.min((available - DIFF_MIN - 1.).max(0.))
         } else {
             GRAPH_MAX
         };
@@ -736,15 +729,23 @@ impl WorkbenchView {
 
     fn shown_width(&self) -> f32 {
         let (min, max) = self.graph_limits();
-        self.graph_width.clamp(min, max)
+        // Split needs two readable columns and two gutters. A width the
+        // user picked always wins over the automatic proportions.
+        let share = match self.diff.layout {
+            crate::app::DiffLayout::Unified => 0.30,
+            crate::app::DiffLayout::Split => 0.25,
+        };
+        self.graph_width
+            .unwrap_or_else(|| (self.workbench_width * share).round().min(GRAPH_INITIAL))
+            .clamp(min, max)
     }
 
     /// The divider moved from the keyboard, from where it stands on screen;
     /// the width is kept at once, as a drag's is when it ends.
     fn nudge_graph(&mut self, by: f32, cx: &mut Context<Self>) {
         let (min, max) = self.graph_limits();
-        self.graph_width = moved(self.shown_width(), min, max, by);
-        let width = self.graph_width.round();
+        let width = moved(self.shown_width(), min, max, by).round();
+        self.graph_width = Some(width);
         self.app
             .update(cx, |model, _| model.store.set_pref("pane.graph", &width));
         cx.notify();
@@ -760,8 +761,8 @@ impl WorkbenchView {
         }
         let left: f32 = self.bounds.get().left().into();
         let x: f32 = event.position.x.into();
-        self.graph_width = x - left;
-        self.graph_width = self.shown_width();
+        let (min, max) = self.graph_limits();
+        self.graph_width = Some((x - left).round().clamp(min, max));
         cx.notify();
     }
 
@@ -770,7 +771,7 @@ impl WorkbenchView {
             return;
         }
         self.resizing = false;
-        let width = self.graph_width.round();
+        let width = self.shown_width();
         self.app
             .update(cx, |model, _| model.store.set_pref("pane.graph", &width));
         cx.notify();
@@ -778,9 +779,10 @@ impl WorkbenchView {
 
     fn divider_click(&mut self, event: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.click_count() == 2 {
-            self.graph_width = GRAPH_INITIAL;
-            self.resizing = true;
-            self.end_resize(cx);
+            self.graph_width = None;
+            self.app
+                .update(cx, |model, _| model.store.clear_pref("pane.graph"));
+            cx.notify();
         }
     }
 
@@ -829,23 +831,22 @@ impl WorkbenchView {
 
 impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The first frame has no viewport to scroll within; reveal again
-        // once one exists.
-        if self.revealed.is_none() {
-            self.sync(window, cx);
-        }
         let model = self.app.read(cx);
         let collapsed = model.graph_collapsed;
         let rail = if model.sidebar_collapsed { 0. } else { RAIL_W };
-        let width = self.shown_width();
         let resizing = self.resizing;
         // Measured from the window, not from last frame's layout, so the
         // header's breakpoints never trail a resize.
-        let workbench = f32::from(window.viewport_size().width) - rail;
+        self.workbench_width = f32::from(window.viewport_size().width) - rail;
+        self.workbench_height = f32::from(window.viewport_size().height) - STATUSBAR_H - TITLEBAR_H;
+        let width = self.shown_width();
         self.diff_width = if collapsed {
-            workbench
+            self.graph_viewport = 0.;
+            self.revealed = None;
+            self.workbench_width
         } else {
-            workbench - width - 1.
+            self.diff.tree_only = false;
+            self.workbench_width - width - 1.
         };
         // Rows record where they paint; last frame's places are stale.
         self.drag_frame(window, cx);
@@ -911,11 +912,13 @@ impl Render for WorkbenchView {
                     }
                 }))
                 .on_mouse_move(cx.listener(Self::drag_divider))
+                .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_tree_divider(event, cx)))
                 .on_mouse_move(cx.listener(Self::drag_row_move))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
                         this.end_resize(cx);
+                        this.end_tree_resize(cx);
                         this.drop_row(window, cx);
                     }),
                 )
@@ -931,16 +934,34 @@ impl Render for WorkbenchView {
         } else if self.drag.active {
             root = root.cursor(CursorStyle::ClosedHand);
         }
+        let (diff, files) = self.render_diff_pane(window, cx);
         if !collapsed {
-            root = root
+            // A multi-file diff can arrive after the selection. Reveal the
+            // row once at its actual viewport height, leaving subsequent
+            // manual scrolling alone.
+            let viewport = self.workbench_height - TOOLBAR_H - files.as_ref().map_or(0., |f| f.0);
+            let selected = &self.app.read(cx).ui().selected_node;
+            if self.graph_viewport != viewport || self.revealed != *selected {
+                self.graph_viewport = viewport;
+                if let Some(id) = selected {
+                    self.reveal(id);
+                }
+                self.revealed.clone_from(selected);
+            }
+            let navigation = v_flex()
+                .track_focus(&self.navigation_focus)
+                .w(px(width))
+                .flex_shrink_0()
+                .h_full()
                 .child(
                     div()
-                        .w(px(width))
-                        .flex_shrink_0()
-                        .h_full()
+                        .flex_1()
+                        .min_h_0()
                         .child(self.render_graph_pane(width, window, cx)),
                 )
-                .child({
+                .children(files.map(|(_, panel)| panel));
+            root =
+                root.child(navigation).child({
                     let (min, max) = self.graph_limits();
                     let press = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, _, cx| {
                         this.resizing = true;
@@ -951,6 +972,7 @@ impl Render for WorkbenchView {
                         "graph-divider",
                         "Resize graph panel",
                         &self.divider_focus,
+                        gpui::Orientation::Vertical,
                         width,
                         min,
                         max,
@@ -969,13 +991,7 @@ impl Render for WorkbenchView {
                     )
                 });
         }
-        root.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(self.render_diff_pane(window, cx)),
-        )
+        root.child(div().flex_1().min_w_0().h_full().child(diff))
     }
 }
 
@@ -2019,6 +2035,10 @@ mod tests {
         model.update(cx, |model, cx| model.plant_repo(snapshot, cx));
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
+        assert_eq!(
+            workbench(window, cx).read_with(cx, |v, _| v.density),
+            RowDensity::Compact
+        );
 
         let scrolled = |cx: &mut TestAppContext| {
             workbench(window, cx).read_with(cx, |view, _| {
@@ -2036,14 +2056,17 @@ mod tests {
         cx.run_until_parked();
         let (top, viewport) = scrolled(cx);
         assert!(viewport > 0.);
-        assert_eq!(top, 901. * NODE_ROW_HEIGHT - viewport);
+        assert_eq!(top, super::GRAPH_PAD_Y + 901. * NODE_ROW_HEIGHT - viewport);
 
         // Taller rows: the same change sits further down, and is shown
         // again where it now is.
         workbench(window, cx).update(cx, |view, cx| view.set_density(RowDensity::Classic, cx));
         cx.run_until_parked();
         let (top, viewport) = scrolled(cx);
-        assert_eq!(top, 901. * NODE_ROW_HEIGHT_CLASSIC - viewport);
+        assert_eq!(
+            top,
+            super::GRAPH_PAD_Y + 901. * NODE_ROW_HEIGHT_CLASSIC - viewport
+        );
     }
 
     /// Whether `handle` has the keys in `window`.
@@ -2104,6 +2127,314 @@ mod tests {
         assert!(!has_keys(window, tree, cx));
         crate::testing::press(keys, "tab", cx);
         assert!(has_keys(window, tree, cx));
+    }
+
+    #[gpui::test]
+    fn hiding_navigation_hands_the_keys_to_the_diff(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+
+        let (_dir, model, window) = mock_workbench("full-width-keys", cx);
+        let view = workbench(window, cx);
+        let keys = window.into();
+        let (stops, diff) = view.read_with(cx, |v, cx| {
+            (
+                [
+                    v.focus.clone(),
+                    v.graph_focus.clone(),
+                    v.divider_focus.clone(),
+                    v.diff.tree_focus.clone(),
+                    v.diff.tree_divider.clone(),
+                ],
+                v.surface.focus_handle(cx),
+            )
+        });
+        for stop in stops {
+            window.update(cx, |_, w, cx| w.focus(&stop, cx)).unwrap();
+            crate::testing::press(keys, "cmd-shift-b", cx);
+            assert!(model.read_with(cx, |m, _| m.graph_collapsed));
+            assert!(window.update(cx, |_, w, _| diff.is_focused(w)).unwrap());
+            crate::testing::press(keys, "]", cx);
+            assert_eq!(view.read_with(cx, |v, _| v.diff.active_file), 1);
+            crate::testing::press(keys, "cmd-shift-b", cx);
+            assert!(!model.read_with(cx, |m, _| m.graph_collapsed));
+            crate::testing::press(keys, "[", cx);
+            assert_eq!(view.read_with(cx, |v, _| v.diff.active_file), 0);
+        }
+        // A live query stays editable when the diff gains space.
+        crate::testing::press(keys, "cmd-f", cx);
+        crate::testing::press(keys, "cmd-shift-b", cx);
+        let mut cx = gpui::VisualTestContext::from_window(keys, cx);
+        cx.simulate_input("row");
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |v, cx| v.surface.read(cx).find_position().1) > 1);
+    }
+
+    #[gpui::test]
+    fn the_keys_keep_working_after_hiding_files_or_returning_to_a_wide_diff(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::Focusable as _;
+        let (_dir, model, window) = mock_workbench("restore-wide-diff", cx);
+        let keys = window.into();
+        let view = workbench(window, cx);
+        tab_to(window, |v| v.diff.tree_focus.clone(), cx);
+        window
+            .update(cx, |_, w, cx| {
+                view.update(cx, |v, cx| {
+                    v.take_diff_intent(crate::app::UiIntent::FileTree, w, cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        crate::testing::press(keys, "]", cx);
+        assert_eq!(view.read_with(cx, |v, _| v.diff.active_file), 1);
+        crate::testing::press(keys, "cmd-shift-b", cx);
+        crate::testing::press(keys, "cmd-2", cx);
+        crate::testing::press(keys, "cmd-1", cx);
+        assert!(model.read_with(cx, |m, _| m.graph_collapsed));
+        let restored = workbench(window, cx);
+        let focus = restored.read_with(cx, |v, cx| v.surface.focus_handle(cx));
+        assert!(window.update(cx, |_, w, _| focus.is_focused(w)).unwrap());
+        crate::testing::press(keys, "]", cx);
+        assert_eq!(restored.read_with(cx, |v, _| v.diff.active_file), 1);
+        // Escape closes the selected change. The inspector still accepts
+        // j/k, then the next diff accepts paging and file jumps again.
+        crate::testing::press(keys, "escape", cx);
+        assert!(model.read_with(cx, |m, _| m.ui().selected_node.is_none()));
+        crate::testing::press(keys, "j", cx);
+        assert!(model.read_with(cx, |m, _| m.ui().selected_node.is_some()));
+        assert!(window.update(cx, |_, w, _| focus.is_focused(w)).unwrap());
+    }
+
+    #[gpui::test]
+    fn compact_diff_keeps_its_reading_area_in_both_layouts(cx: &mut TestAppContext) {
+        use crate::app::DiffLayout;
+        let (_dir, model, window) = mock_workbench("reading-area", cx);
+        let view = workbench(window, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        model.update(&mut cx, |m, cx| m.select_node(Some("lwnouzpy".into()), cx));
+        for (width, height, unified, split) in [
+            (980., 640., 615., 615.),
+            (1360., 850., 920., 986.),
+            (1600., 900., 1155., 1166.),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for (layout, min_width) in [(DiffLayout::Unified, unified), (DiffLayout::Split, split)]
+            {
+                view.update(&mut cx, |v, cx| v.set_layout(layout, cx));
+                cx.run_until_parked();
+                let code = cx.debug_bounds("diff-viewport").unwrap();
+                let files = cx.debug_bounds("file-tree").unwrap();
+                assert!(files.right() < code.left());
+                assert!(
+                    code.size.width >= px(min_width),
+                    "{layout:?} at {width}: {code:?}"
+                );
+                assert!(
+                    code.size.height >= px(height - 124.),
+                    "{layout:?} at {width}: {code:?}"
+                );
+                assert_eq!(code.right(), px(width));
+                assert_eq!(code.bottom(), files.bottom());
+                view.read_with(&cx, |v, cx| {
+                    assert_eq!(v.surface.read(cx).font_size, 12);
+                    assert_eq!(v.density, crate::logic::graph::RowDensity::Compact);
+                    assert_eq!(v.scroll.bounds().size.height, px(v.graph_viewport));
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn find_never_covers_or_shortens_the_diff(cx: &mut TestAppContext) {
+        let (_dir, model, window) = mock_workbench("toolbar-find", cx);
+        let view = workbench(window, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        for (width, range) in [(1360., false), (980., false), (980., true)] {
+            cx.simulate_resize(gpui::size(px(width), px(640.)));
+            if range {
+                model.update(&mut cx, |m, cx| m.extend_selection("mvkortsq".into(), cx));
+            }
+            cx.run_until_parked();
+            let initial = cx.debug_bounds("diff-viewport").unwrap();
+            cx.simulate_keystrokes("cmd-f");
+            cx.simulate_input("row");
+            cx.run_until_parked();
+            let search = cx.debug_bounds("find-bar").unwrap();
+            let code = cx.debug_bounds("diff-viewport").unwrap();
+            assert!(search.bottom() <= code.top() && search.left() >= code.left());
+            assert!(search.size.width >= px(230.) && search.right() < code.right());
+            assert!(code.size.height >= initial.size.height);
+            let position = |cx: &gpui::VisualTestContext| {
+                view.read_with(cx, |v, cx| v.surface.read(cx).find_position())
+            };
+            assert!(position(&cx).1 > 1);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(position(&cx).0, 1);
+            cx.simulate_keystrokes("shift-enter");
+            assert_eq!(position(&cx).0, 0);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("find-bar").is_none());
+            assert_eq!(cx.debug_bounds("diff-viewport").unwrap(), initial);
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_the_tree_divider_changes_only_navigation_height(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left};
+        let (dir, _model, window) = mock_workbench("tree-height", cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(1360.), px(850.)));
+        cx.run_until_parked();
+        let before = cx.debug_bounds("diff-viewport").unwrap();
+        let divider = cx.debug_bounds("tree-divider").unwrap();
+        let from = divider.center();
+        let to = point(from.x, from.y + px(85.));
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        cx.run_until_parked();
+        let after = cx.debug_bounds("tree-divider").unwrap();
+        assert!((after.center().y - to.y).abs() <= px(1.));
+        assert_eq!(cx.debug_bounds("diff-viewport").unwrap(), before);
+        let store = crate::store::Store::at(dir.join("data"));
+        assert_eq!(store.pref::<f32>("pane.filetree"), None);
+        assert_eq!(
+            store.pref::<f32>("pane.files_height"),
+            Some(f32::from(before.bottom() - after.bottom()))
+        );
+    }
+
+    #[gpui::test]
+    fn file_navigation_follows_the_available_width_and_keeps_fold_state(cx: &mut TestAppContext) {
+        let (_dir, _model, window) = mock_workbench("fold-and-resize", cx);
+        let view = workbench(window, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let resize = |cx: &mut gpui::VisualTestContext, width| {
+            cx.simulate_resize(gpui::size(px(width), px(640.)));
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut gpui::VisualTestContext, selector| {
+            let target = cx.debug_bounds(selector).expect("control is visible");
+            cx.simulate_click(target.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        resize(&mut cx, 1400.);
+        let menu = cx.debug_bounds("files-button").unwrap();
+        let fold = cx.debug_bounds("fold-tree").unwrap();
+        assert_eq!(menu.center().y, fold.center().y);
+        assert!(menu.right() < fold.left());
+        view.update(&mut cx, |v, cx| {
+            v.tree_key(super::diffpane::TreeKey::Down, cx)
+        });
+        click(&mut cx, "fold-tree");
+        view.read_with(&cx, |v, _| {
+            assert_eq!(v.diff.tree_collapsed.len(), 1);
+            assert!(v.diff.tree_collapsed.contains("src/lib"));
+            assert!(v.diff.tree_cursor.is_none());
+        });
+
+        // An explicit third column is remembered. A split diff or a
+        // narrow window moves files back under the graph without losing
+        // the folds or the user's docking preference.
+        let left = cx.debug_bounds("diff-viewport").unwrap().left();
+        assert!(menu.right() < left);
+        click(&mut cx, "dock-tree");
+        for (layout, beside) in [
+            (crate::app::DiffLayout::Unified, true),
+            (crate::app::DiffLayout::Split, false),
+            (crate::app::DiffLayout::Unified, true),
+        ] {
+            view.update(&mut cx, |v, cx| v.set_layout(layout, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("fold-tree").is_some());
+            assert_eq!(
+                cx.debug_bounds("files-button").unwrap().left() >= left,
+                beside
+            );
+            assert_eq!(
+                cx.debug_bounds("diff-viewport").unwrap().left() > left,
+                beside
+            );
+            assert!(view.read_with(&cx, |v, _| v.diff.tree_on
+                && v.diff.tree_collapsed.contains("src/lib")));
+        }
+
+        resize(&mut cx, 980.);
+        assert!(cx.debug_bounds("fold-tree").is_some());
+        assert!(cx.debug_bounds("dock-tree").is_none());
+        assert!(
+            cx.debug_bounds("files-button").unwrap().right()
+                < cx.debug_bounds("diff-viewport").unwrap().left()
+        );
+        // A full-width diff still has a jump menu.
+        cx.simulate_keystrokes("cmd-shift-b");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("fold-tree").is_none());
+        assert_eq!(
+            cx.debug_bounds("diff-viewport").unwrap().left(),
+            px(crate::theme::RAIL_W)
+        );
+        click(&mut cx, "files-button");
+        assert!(cx.debug_bounds("files-menu").is_some());
+        cx.simulate_keystrokes("escape cmd-shift-b");
+        resize(&mut cx, 1400.);
+        assert!(cx.debug_bounds("files-menu").is_none());
+        assert!(view.read_with(&cx, |v, _| v.diff.tree_on));
+        assert!(cx.debug_bounds("files-button").unwrap().left() >= left);
+        click(&mut cx, "dock-tree");
+        assert!(cx.debug_bounds("files-button").unwrap().right() < left);
+        click(&mut cx, "fold-tree");
+        assert!(view.read_with(&cx, |v, _| v.diff.tree_collapsed.is_empty()));
+    }
+
+    #[gpui::test]
+    fn narrow_ranges_keep_files_out_of_the_way_of_the_actions(cx: &mut TestAppContext) {
+        let (_dir, model, window) = mock_workbench("range-layout", cx);
+        let view = workbench(window, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(980.), px(640.)));
+        model.update(&mut cx, |m, cx| m.extend_selection("mvkortsq".into(), cx));
+        for width in [400., 610.] {
+            view.update(&mut cx, |v, cx| {
+                v.graph_width = Some(width);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let label = cx.debug_bounds("range-span").unwrap();
+            let menu = cx.debug_bounds("files-button").unwrap();
+            assert!(menu.top() > label.bottom());
+            assert!(menu.right() < label.left());
+            let code = cx.debug_bounds("diff-viewport").unwrap();
+            let rows = if width == 400. { 1. } else { 2. };
+            assert!(
+                code.top() <= px(crate::theme::TITLEBAR_H + crate::theme::TOOLBAR_H * rows + 1.)
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn narrow_change_actions_remain_in_the_more_menu(cx: &mut TestAppContext) {
+        let (_dir, _model, window) = mock_workbench("narrow-more", cx);
+        let view = workbench(window, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(980.), px(640.)));
+        view.update(&mut cx, |v, cx| {
+            v.graph_width = Some(610.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for selector in ["action-more", "more-bookmark"] {
+            let at = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        view.read_with(&cx, |v, _| {
+            assert!(v.header.tray == super::header::Tray::Bookmark)
+        });
     }
 
     #[gpui::test]
@@ -2264,13 +2595,15 @@ mod tests {
                 .update(cx, |_, window, cx| window.focused(cx))
                 .unwrap()
         };
-        // From the graph: the divider, then the working copy's verbs —
+        // Through the files and the divider, then the working copy's verbs —
         // Describe, New, Bookmark — and More, which Space opens.
         let graph = view.read_with(cx, |view, _| view.graph_focus.clone());
         window
             .update(cx, |_, window, cx| window.focus(&graph, cx))
             .unwrap();
-        crate::testing::press(keys, "tab tab tab tab tab", cx);
+        tab_to(window, |v| v.diff.tree_focus.clone(), cx);
+        tab_to(window, |v| v.divider_focus.clone(), cx);
+        crate::testing::press(keys, "tab tab tab tab", cx);
         let more = focused(cx);
         crate::testing::press(keys, "space", cx);
         assert!(view.read_with(cx, |view, _| view.header.more.is_open()));
@@ -2309,7 +2642,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_dividers_move_from_the_keyboard_and_the_widths_are_kept(cx: &mut TestAppContext) {
+    fn the_dividers_move_from_the_keyboard_and_keep_independent_sizes(cx: &mut TestAppContext) {
         let (dir, model, window) = mock_workbench("keyboard-dividers", cx);
         let keys = window.into();
         let view = workbench(window, cx);
@@ -2318,6 +2651,22 @@ mod tests {
         };
         let (graph, tree) = widths(cx);
         let (min, max) = view.read_with(cx, |view, _| view.graph_limits());
+
+        let height = |cx: &mut TestAppContext| {
+            view.read_with(cx, |v, _| {
+                f32::from(v.diff.tree_scroll.bounds().size.height)
+            })
+        };
+        let initial = height(cx);
+        tab_to(window, |view| view.diff.tree_divider.clone(), cx);
+        crate::testing::press(keys, "up up down", cx);
+        assert_eq!(height(cx), initial + 16.);
+        assert_eq!(widths(cx).1, tree);
+        let kept = |key: &str| crate::store::Store::at(dir.join("data")).pref::<f32>(key);
+        assert_eq!(
+            kept("pane.files_height"),
+            Some(initial + 16. + crate::diff::model::HEADER_H)
+        );
 
         tab_to(window, |view| view.divider_focus.clone(), cx);
         crate::testing::press(keys, "right", cx);
@@ -2330,6 +2679,8 @@ mod tests {
         assert_eq!(widths(cx).0, max);
         crate::testing::press(keys, "left", cx);
 
+        view.update(cx, |v, cx| v.dock_tree(true, cx));
+        cx.run_until_parked();
         tab_to(window, |view| view.diff.tree_divider.clone(), cx);
         crate::testing::press(keys, "right right", cx);
         assert_eq!(widths(cx).1, tree + 32.);
@@ -2339,9 +2690,11 @@ mod tests {
         assert_eq!(widths(cx).1, super::diffpane::TREE_MAX - 16.);
 
         // Both are kept as they moved, and a relaunch reads them back.
-        let kept = |key: &str| crate::store::Store::at(dir.join("data")).pref::<f32>(key);
         assert_eq!(kept("pane.graph"), Some(max - 16.));
         assert_eq!(kept("pane.filetree"), Some(super::diffpane::TREE_MAX - 16.));
+        view.update(cx, |v, cx| v.dock_tree(false, cx));
+        cx.run_until_parked();
+        assert_eq!(height(cx), initial + 16.);
         drop(model);
     }
 
@@ -2478,6 +2831,21 @@ mod tests {
             crumb.outcome.target_change.clone().unwrap()
         });
         (planted, merge)
+    }
+
+    #[gpui::test]
+    fn a_clean_working_copy_is_distinct_from_the_merge_below_it(cx: &mut TestAppContext) {
+        let ((_dir, model, window), _) = merged("clean-copy", "lwnouzpy", "toznkvpq", cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(cx.debug_bounds("clean-working-copy").is_none());
+        model.update(&mut cx, |m, cx| {
+            let working_copy = m.snapshot().unwrap().working_copy.clone();
+            m.select_node(Some(working_copy), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("clean-working-copy").is_some());
+        assert!(cx.debug_bounds("clean-merge").is_none());
+        assert!(cx.debug_bounds("files-button").is_none());
     }
 
     /// A clean merge's own diff is empty, which reads as nothing having

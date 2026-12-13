@@ -25,13 +25,15 @@ pub type LineId = u32;
 /// (file, hunk or conflict section) → lines revealed from its gap.
 pub type Expansion = HashMap<(usize, usize), u32>;
 
-/// 12px code at line-height 1.5 (`--text-code` × `--lh-code`).
 pub const CODE_SIZE: u8 = 12;
-pub const LINE_H: f32 = CODE_SIZE as f32 * 1.5;
-/// An elision band is one and a half rows.
-pub const GAP_H: f32 = 27.;
-/// 30px file header plus its bottom hairline.
-pub const HEADER_H: f32 = 31.;
+/// Code, line numbers and diff signs share a baseline at every zoom.
+pub const fn line_height(size: f32) -> f32 {
+    size * 1.5 - 1.
+}
+pub const LINE_H: f32 = line_height(CODE_SIZE as f32);
+/// Enough for the context controls and split checkboxes.
+pub const GAP_H: f32 = 22.;
+pub const HEADER_H: f32 = 27.;
 pub const NOTE_H: f32 = 34.;
 /// An image comparison: the picture boxes, their captions and padding.
 pub const IMAGE_H: f32 = 300.;
@@ -186,8 +188,8 @@ pub enum Row {
         expand: Option<(usize, u32)>,
         context: Option<SharedString>,
     },
-    /// A full-width line: every row of the unified layout, and conflict
-    /// content in either layout.
+    /// A full-width line. One-sided files and conflicts use the whole
+    /// surface even when modified files are shown side by side.
     Line {
         line: LineId,
         kind: Kind,
@@ -331,7 +333,7 @@ impl Layout {
         size: u8,
     ) -> Layout {
         let mut out = Layout::new();
-        out.line_h = size as f32 * 1.5;
+        out.line_h = line_height(size as f32);
         for (file, &start) in self.file_rows.iter().enumerate() {
             let end = self
                 .file_rows
@@ -448,6 +450,8 @@ pub struct FileModel {
     pub dir: SharedString,
     pub name: SharedString,
     pub status: FileStatus,
+    /// Only text with a file on each side has two columns in a split diff.
+    pub paired: bool,
     pub renamed_from: Option<SharedString>,
     pub has_conflict: bool,
     pub added: u32,
@@ -560,6 +564,7 @@ impl DiffDoc {
         for (index, file) in diff.files.iter().enumerate() {
             let first_line = doc.lines.len();
             let mut ranges = Vec::new();
+            doc.files.push(file_model(file));
             doc.push_both(|| Row::FileHeader { file: index as u32 }, true);
             let mut job = lang_for_path(&file.path).map(|lang| HighlightJob {
                 lang,
@@ -645,7 +650,10 @@ impl DiffDoc {
             }
             let (added, removed) = (doc.added - before.0, doc.removed - before.1);
             let max_cols = doc.lines[first_line..].iter().map(|line| line.cols).max();
-            let mut model = file_model(file, added, removed, max_cols.unwrap_or(0));
+            let model = &mut doc.files[index];
+            model.added = added;
+            model.removed = removed;
+            model.max_cols = max_cols.unwrap_or(0);
             if let FileDiffContent::Image { old, new } = &file.content {
                 model.images = Some([old.as_ref().map(image_side), new.as_ref().map(image_side)]);
             }
@@ -661,7 +669,6 @@ impl DiffDoc {
                     .filter(|section| matches!(section, ConflictSection::Region { .. }))
                     .count() as u32;
             }
-            doc.files.push(model);
             if let Some(job) = job.filter(|job| !job.hunks.is_empty()) {
                 doc.jobs.push(job);
             }
@@ -691,8 +698,8 @@ impl DiffDoc {
         );
     }
 
-    /// Store each line once. Only numbered lines form split pairs and
-    /// count toward a file's totals. Conflict sections span both layouts.
+    /// Store each line once. Numbering controls the counts and source
+    /// targets independently of whether there are two sides to align.
     fn push_lines(
         &mut self,
         lines: &[DiffLine],
@@ -700,7 +707,8 @@ impl DiffDoc {
         job: &mut Option<HighlightJob>,
     ) -> (u32, u32) {
         let (mut old, mut new) = start.unwrap_or_default();
-        let mut numbered = Vec::with_capacity(start.map_or(0, |_| lines.len()));
+        let paired = self.files.last().is_some_and(|file| file.paired);
+        let mut numbered = Vec::with_capacity(if paired { lines.len() } else { 0 });
         let mut job_lines = job.as_ref().map(|_| Vec::with_capacity(lines.len()));
         for line in lines {
             let kind = Kind::from(line.kind);
@@ -724,6 +732,8 @@ impl DiffDoc {
                 self.removed += u32::from(kind == Kind::Removed);
                 old += u32::from(old_no.is_some());
                 new += u32::from(new_no.is_some());
+            }
+            if paired {
                 numbered.push(Numbered {
                     id,
                     kind,
@@ -923,7 +933,7 @@ impl Prepared {
     }
 }
 
-fn file_model(file: &FileDiff, added: u32, removed: u32, max_cols: u32) -> FileModel {
+fn file_model(file: &FileDiff) -> FileModel {
     let (dir, name) = match file.path.rfind('/') {
         Some(slash) => file.path.split_at(slash + 1),
         None => ("", file.path.as_str()),
@@ -938,11 +948,13 @@ fn file_model(file: &FileDiff, added: u32, removed: u32, max_cols: u32) -> FileM
         dir: dir.to_owned().into(),
         name: name.to_owned().into(),
         status: file.status,
+        paired: matches!(file.content, FileDiffContent::Text { .. })
+            && !matches!(file.status, FileStatus::Added | FileStatus::Removed),
         renamed_from: file.renamed_from.clone().map(SharedString::from),
         has_conflict: file.has_conflict,
-        added,
-        removed,
-        max_cols,
+        added: 0,
+        removed: 0,
+        max_cols: 0,
         images: None,
     }
 }

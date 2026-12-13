@@ -29,7 +29,7 @@ use gpui::{div, prelude::*, px, App, Div, FontFeatures, Hsla};
 
 pub use self::a11y::NodeExt;
 pub use self::button::{btn, checkbox, icon_btn, kbd, segmented, Btn, Segment};
-pub use self::files::{file_glyph, file_icon};
+pub use self::files::{file_glyph, file_icon, file_name};
 pub use self::focus::{keyboard_on, ring, Tabbable};
 pub use self::icon::{icon, IconName};
 pub use self::input::{InputEvent, TextInput};
@@ -45,8 +45,8 @@ pub use self::popover::{
 pub use self::scroll::{pan_scrollbar, scrollbar, vertical_only, wheel_first, AxisLock, ScrollY};
 pub use self::select::selectable;
 pub use self::text::{
-    diffstat, label_box, middot, ref_label, rich, tag, text_width, text_width_in, trunk_label,
-    LABEL_H,
+    diffstat, label_box, middot, ref_label, rich, tag, text_width, text_width_in, tree_stat,
+    trunk_label, LABEL_H,
 };
 pub use self::time::{absolute_time, from_now, short_age};
 pub use self::tooltip::{tooltip, tooltip_guard};

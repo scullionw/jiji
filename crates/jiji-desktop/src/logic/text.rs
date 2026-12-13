@@ -23,6 +23,19 @@ pub fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", plural_s(count))
 }
 
+/// The part of a filename that can shrink, and a short extension to
+/// preserve. Treat dotfiles and long dotted suffixes as a single name.
+pub fn file_name_parts(name: &str) -> (&str, &str) {
+    name.rfind('.')
+        .filter(|&i| {
+            i > 0
+                && (2..=9).contains(&(name.len() - i))
+                && !name[..i].ends_with('/')
+                && !name[i..].contains('/')
+        })
+        .map_or((name, ""), |i| name.split_at(i))
+}
+
 /// A file as a tooltip names it: its path, and where a rename or a copy
 /// came from.
 pub fn file_title(path: &str, from: Option<&str>) -> String {
@@ -108,6 +121,22 @@ pub fn short_user_host(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_file_extensions_survive_truncation() {
+        assert_eq!(file_name_parts("种子.test.rs"), ("种子.test", ".rs"));
+        assert_eq!(file_name_parts("Orchard.svelte"), ("Orchard", ".svelte"));
+        for name in [
+            ".gitignore",
+            "src/.env",
+            "foo.bar/bin",
+            "LICENSE",
+            "name.",
+            "name.longrevision",
+        ] {
+            assert_eq!(file_name_parts(name), (name, ""));
+        }
+    }
 
     #[test]
     fn diffstats_keep_proportion_and_both_sides() {

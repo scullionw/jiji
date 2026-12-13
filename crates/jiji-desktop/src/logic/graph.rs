@@ -654,7 +654,7 @@ pub const TEXT_RESERVE: f32 = 270.;
 /// Padding on either side of the gutter's rail span.
 pub const GUTTER_PAD: f32 = 12.;
 pub const NODE_ROW_HEIGHT: f32 = 28.;
-pub const NODE_ROW_HEIGHT_CLASSIC: f32 = 46.;
+pub const NODE_ROW_HEIGHT_CLASSIC: f32 = 50.;
 pub const ELISION_ROW_HEIGHT: f32 = 18.;
 
 /// Row size preference: jj-dense one-liners, or the taller two-line rows

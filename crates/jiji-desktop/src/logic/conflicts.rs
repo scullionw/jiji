@@ -26,22 +26,15 @@ impl GroupKey {
     pub fn blurb(self) -> &'static str {
         match self {
             GroupKey::WorkingCopy => {
-                "Open a change to resolve individual regions in the diff, or edit the \
-                 conflict markers in the files on disk."
+                "Open a file in the diff or edit its conflict markers on disk."
             }
             GroupKey::Commits => {
-                "Open a change to resolve individual regions in the diff. You can keep \
-                 working elsewhere while jj stores the conflict in the change."
+                "Open a file to resolve regions in the diff. You can keep working elsewhere."
             }
             GroupKey::Bookmarks => {
-                "The bookmark was moved to different targets by operations that don't \
-                 agree — usually concurrent commands or a fetch racing local work. Point \
-                 it at the right change to resolve."
+                "Concurrent moves left multiple targets. Choose the change to point to."
             }
-            GroupKey::Workspaces => {
-                "The repository moved since this workspace's working copy was last \
-                 updated. Update the workspace before working in it."
-            }
+            GroupKey::Workspaces => "Update each working copy before you use it again.",
         }
     }
 }

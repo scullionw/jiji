@@ -22,14 +22,32 @@ use crate::ui::focus::FocusRow;
 use crate::ui::input::field;
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    btn, consequences, h_flex, line_of, mark_for, node_mark, page_bar_marked, plan_actions,
+    btn, consequences, h_flex, icon, line_of, mark_for, node_mark, page_bar_marked, plan_actions,
     plan_panel, plan_title, rich, scrollbar, tag, tooltip, tray, truncated, v_flex, IconName,
     InputEvent, Tabbable as _, TextInput, PAGE_PAD,
 };
 
-/// The name and folder columns.
 const NAME_W: f32 = 220.;
-const FOLDER_W: f32 = 300.;
+
+// Both the header and the rows reserve the same columns. Give long paths
+// some of the extra room on wide windows and leave the rest to the title.
+fn name_cell() -> Div {
+    h_flex()
+        .w(gpui::relative(0.2))
+        .max_w(px(NAME_W))
+        .flex_shrink_0()
+}
+
+fn folder_cell() -> Div {
+    h_flex()
+        .w(gpui::relative(0.34))
+        .max_w(px(440.))
+        .flex_shrink_0()
+}
+
+fn columns() -> Div {
+    h_flex().gap(px(12.)).px(px(PAGE_PAD))
+}
 
 pub struct WorkspacesView {
     app: Entity<AppModel>,
@@ -396,18 +414,24 @@ impl WorkspacesView {
         let shown = folder
             .as_deref()
             .map_or("No folder on record".into(), short_path);
-        let (parent, leaf) = shown.split_at(shown.rfind('/').map_or(0, |at| at + 1));
+        let (parent, leaf) = shown.split_at(shown.rfind('/').unwrap_or(0));
         let parent = div()
             .min_w_0()
             .text_color(t.text3)
             .child(truncated(parent.to_owned()));
-        let place = h_flex()
+        let place = folder_cell()
             .id(id("folder"))
-            .w(px(FOLDER_W))
-            .flex_shrink_0()
             .when_some(folder.clone(), |el, folder| el.tooltip(tooltip(folder)))
+            .child(icon(IconName::Folder, 14., t.text3).mr(px(7.)))
             .child(parent)
-            .child(div().mr(px(8.)).text_color(t.text2).child(leaf.to_owned()))
+            .child(
+                div()
+                    .max_w(gpui::relative(0.65))
+                    .flex_shrink_0()
+                    .mr(px(8.))
+                    .text_color(t.text2)
+                    .child(truncated(leaf.to_owned())),
+            )
             .when(missing, |el| el.child(tag("missing", t.danger)));
         let name = div()
             .min_w_0()
@@ -421,13 +445,13 @@ impl WorkspacesView {
                     .iter()
                     .any(|tab| tab.path.as_ref() == Some(path) && tab.stale())
             });
-        let name = h_flex()
-            .w(px(NAME_W))
-            .flex_shrink_0()
+        let name = name_cell()
+            .id(id("name"))
             .gap(px(8.))
+            .tooltip(tooltip(key.clone()))
             .child(name.child(truncated(key.clone())))
             .when(workspace.is_current, |el| {
-                el.child(tag("this one", t.text3))
+                el.child(tag("current", t.working_copy))
             })
             .when(stale, |el| el.child(tag("stale", t.warn)));
 
@@ -449,15 +473,13 @@ impl WorkspacesView {
                     .on_click(cx.listener(update)),
             );
         } else if !workspace.is_current {
-            // Under the pointer, while Tab is among them, and while the
-            // confirm is open.
-            if !confirming && !focus_row.holds_focus(window, cx) {
-                actions = actions
-                    .opacity(0.)
-                    .group_hover(id("group"), |el| el.opacity(1.));
-            }
             let open = btn(id("open"), "Open")
                 .small()
+                .tooltip(if missing || folder.is_none() {
+                    "The workspace folder is unavailable"
+                } else {
+                    "Open the workspace in a tab"
+                })
                 .disabled(missing || folder.is_none());
             let open = open.on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(folder) = &folder {
@@ -480,19 +502,27 @@ impl WorkspacesView {
                 .danger()
                 .disabled(self.busy);
             let forget = forget.armed(confirming).expanded(confirming).on_click(ask);
+            // Keep Open visible. Reveal Forget on hover, keyboard focus
+            // or while confirming, without shifting the other columns.
+            let show = confirming || focus_row.holds_focus(window, cx);
             actions = actions
-                .child(open)
-                .child(div().debug_selector(move || selector).child(forget));
+                .child(
+                    div()
+                        .debug_selector(move || selector)
+                        .when(!show, |el| {
+                            el.opacity(0.).group_hover(id("group"), |el| el.opacity(1.))
+                        })
+                        .child(forget),
+                )
+                .child(open);
         }
         let change = self.render_change(workspace, snapshot, cx);
-        let row = h_flex()
+        let row = columns()
             .id(id("row"))
             .role(Role::Group)
             .aria_label(key.clone())
             .group(id("group"))
-            .h(px(ROW_H + 4.))
-            .gap(px(12.))
-            .px(px(PAGE_PAD))
+            .h(px(ROW_H + 12.))
             .text_size(px(TEXT_S))
             .border_b_1()
             .border_color(t.border2)
@@ -530,6 +560,20 @@ impl Render for WorkspacesView {
         if let Some(revision) = self.adding.clone() {
             page = page.child(self.render_tray(&snapshot, revision.as_deref(), window, cx));
         }
+        page = page.child(
+            columns()
+                .h(px(ROW_H))
+                .flex_shrink_0()
+                .text_size(px(TEXT_S))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text2)
+                .bg(t.recess)
+                .border_b_1()
+                .border_color(t.border2)
+                .child(name_cell().child("Workspace"))
+                .child(folder_cell().child("Folder"))
+                .child("Working copy"),
+        );
         // Block flow: see the Operations page's column.
         let mut column = div().w_full().pb(px(32.));
         for workspace in &snapshot.workspaces {

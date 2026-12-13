@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The file tree now sits below the graph, leaving more room for the diff.
+  Press ⌘⇧B to hide both, or use the button in the file list to move it
+  beside the diff on a wide window. Compact rows remain the default.
+- In split view, new and deleted files use the full width. Switching
+  between split and unified keeps your place. On long diffs the scrollbar
+  marks additions and deletions. Press ⌘F to see matches there and search
+  from the toolbar without covering the code.
+- Tabs, the command palette and history search make more room for names.
+  Settings shows a preview of each theme, and the Conflicts view groups
+  files by change.
 - Built on jj 0.48 (jj-lib 0.48.0, up from 0.45.1), so Jiji reads and
   writes repositories the way current `jj` does. In a colocated
   repository, describing the working copy leaves Git's staging area as

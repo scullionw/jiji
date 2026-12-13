@@ -20,11 +20,11 @@ use crate::theme::{theme, Theme, RADIUS_S, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS, T
 use crate::ui::focus::FocusRow;
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    btn, diffstat, from_now, h_flex, icon, icon_btn, label_box, middot, node_mark, popover,
-    popover_layer, scrollbar, selectable, tag, text_width, tooltip, truncated, v_flex, IconName,
-    Mark, Tabbable as _, Tabular as _, LABEL_H,
+    btn, diffstat, file_icon, file_name, from_now, h_flex, icon, icon_btn, label_box, node_mark,
+    popover, popover_layer, scrollbar, selectable, tag, text_width, tooltip, truncated, v_flex,
+    IconName, Mark, Tabbable as _, Tabular as _, LABEL_H,
 };
-use crate::views::workbench::diffpane::status_glyph;
+use crate::views::workbench::diffpane::{status_glyph, FileTree};
 use crate::views::workbench::WorkbenchView;
 
 /// The header gives way by the diff pane's width. At or under each of
@@ -36,15 +36,28 @@ const IDENTITY_PANE: f32 = 720.;
 /// Panes wider than this always seat the verbs' labels; narrower ones only
 /// while the title leaves room for them.
 const VERB_LABELS_PANE: f32 = 880.;
+/// Below this, keep the title and pencil in place and move the verbs
+/// into More. A fully expanded graph can leave just 320 pt to its right.
+const VERB_ICONS_PANE: f32 = 480.;
 /// The title bar's labelled verbs plus everything else that is not the
 /// title: padding, gaps, the pencil, the close button.
 const VERBS_AND_CHROME: f32 = 440.;
-const META_BAR_H: f32 = 32.;
+const META_BAR_H: f32 = 30.;
 /// The change's title: the largest type on the workbench.
 const TITLE_SIZE: f32 = TEXT_HEAD + 1.;
 
 impl WorkbenchView {
-    pub(super) fn render_range_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn stack_controls(&self, tree: FileTree) -> bool {
+        let jump = !tree.visible() && self.diff.current().is_some_and(|d| d.files.len() > 1);
+        self.diff_width < if jump { 680. } else { 510. }
+    }
+
+    pub(super) fn render_range_bar(
+        &mut self,
+        tree: FileTree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let ids = &self.header.range;
         let root = ids.last().unwrap();
@@ -53,26 +66,46 @@ impl WorkbenchView {
             crate::logic::inspect::range_compare_from(&self.snapshot, ids).unwrap_or_default();
         let enabled = self.range_enabled();
         let linear = enabled && self.linear_range();
-        h_flex()
-            .min_h(px(TOOLBAR_H))
-            .flex_wrap()
-            .gap(px(8.))
-            .px(px(12.))
-            .text_size(px(TEXT_S))
-            .child(icon(IconName::Stack, 13., t.text3))
+        // Keep the selection and its actions together. In a narrow pane
+        // the file menu and view controls share their own row.
+        let stacked = self.stack_controls(tree);
+        let full_span = (stacked && self.diff_width >= 510.)
+            || (tree.visible() && self.diff_width >= 660.)
+            || self.diff_width >= 850.;
+        let short_span = tree.visible() && self.diff_width >= 590.;
+        let title = h_flex()
+            .h(px(TOOLBAR_H))
+            .gap(px(6.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .child(icon(IconName::Stack, 14., t.accent_strong))
             .child(
                 div()
                     .id("range-span")
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{} changes", ids.len()))
+                    .debug_selector(|| "range-span".into())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(counted(ids.len(), "change"))
+                    .child(if self.diff_width < 370. {
+                        ids.len().to_string()
+                    } else {
+                        counted(ids.len(), "change")
+                    })
                     .tooltip(tooltip(format!("Combined diff of {span} against {from}"))),
             )
-            .when(self.diff_width > 695., |bar| {
+            .when(full_span || short_span, |bar| {
+                let span = if full_span {
+                    span
+                } else {
+                    format!("{} → {}", short_id(root, 4), short_id(&ids[0], 4))
+                };
                 bar.child(
                     div()
+                        .min_w_0()
                         .font_family(t.mono.clone())
                         .text_color(t.text3)
-                        .child(span),
+                        .child(truncated(span)),
                 )
             })
             .child(div().flex_1())
@@ -103,20 +136,36 @@ impl WorkbenchView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_tray(Tray::Confirm(Confirm::Abandon), window, cx)
                     })),
-            )
-            .child(self.diff_toggles(cx))
-            .child(self.layout_toggle(cx))
-            .child(
-                icon_btn("range-close", IconName::Close)
-                    .size(24., 13.)
-                    .tooltip("Back to a single change (esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app.update(cx, |model, cx| {
-                            model.select_node(model.ui().selected_node.clone(), cx)
-                        });
-                    })),
-            )
-            .into_any_element()
+            );
+        let controls = h_flex()
+            .gap(px(4.))
+            .when(!tree.visible(), |bar| {
+                bar.children(self.render_files_menu(None, window, cx))
+            })
+            .when(stacked, |bar| {
+                bar.h(px(META_BAR_H))
+                    .px(px(8.))
+                    .border_t_1()
+                    .border_color(t.border2)
+                    .child(div().flex_1())
+            })
+            .child(self.diff_toggles(tree, cx))
+            .child(self.layout_toggle(cx));
+        let close = icon_btn("range-close", IconName::Close)
+            .size(24., 13.)
+            .tooltip("Back to a single change (esc)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.app.update(cx, |model, cx| {
+                    model.select_node(model.ui().selected_node.clone(), cx)
+                });
+            }));
+        let bar = v_flex().text_size(px(TEXT_S));
+        if stacked {
+            bar.child(title.child(close)).child(controls)
+        } else {
+            bar.child(title.child(controls).child(close))
+        }
+        .into_any_element()
     }
 
     pub(super) fn render_title_bar(
@@ -134,8 +183,12 @@ impl WorkbenchView {
         // a pane too narrow for both, the title wins and the verbs fall
         // back to their icons.
         let labelled = self.diff_width > VERB_LABELS_PANE
-            || text_width(&title, TITLE_SIZE, FontWeight::SEMIBOLD, window) + VERBS_AND_CHROME
-                <= self.diff_width;
+            || if title.is_empty() {
+                self.diff_width >= 600.
+            } else {
+                text_width(&title, TITLE_SIZE, FontWeight::SEMIBOLD, window) + VERBS_AND_CHROME
+                    <= self.diff_width
+            };
         let has_body = node
             .description
             .split_once('\n')
@@ -161,7 +214,9 @@ impl WorkbenchView {
                 .text_size(px(TEXT_HEAD))
                 .italic()
                 .text_color(t.text3)
-                .child("No description yet");
+                .when(self.diff_width >= 410. || !avail.describe, |el| {
+                    el.child(div().min_w_0().child(truncated("No description yet")))
+                });
             if avail.describe {
                 undescribed = undescribed.child(
                     div().not_italic().child(
@@ -169,6 +224,8 @@ impl WorkbenchView {
                             "describe",
                             if has_draft {
                                 "Resume draft"
+                            } else if self.diff_width < 410. {
+                                "Add description"
                             } else {
                                 "Describe"
                             },
@@ -242,7 +299,9 @@ impl WorkbenchView {
             }
         }
         bar = bar.child(div().flex_1());
-        if !editing {
+        if !editing && self.diff_width < VERB_ICONS_PANE {
+            bar = bar.child(self.render_more_menu(avail, false, cx));
+        } else if !editing {
             let action =
                 |id: &'static str, label: &'static str, glyph: IconName, tip: &'static str| {
                     btn(id, if labelled { label } else { "" })
@@ -258,9 +317,7 @@ impl WorkbenchView {
                     IconName::Plus,
                     "Start a new change on top of this one (jj new)",
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.mutate_node(window, cx, |backend, path, id| backend.new_change(path, id))
-                })),
+                .on_click(cx.listener(Self::new_child)),
             );
             if avail.edit {
                 actions = actions.child(
@@ -270,11 +327,7 @@ impl WorkbenchView {
                         IconName::AtSign,
                         "Make this the working copy (jj edit)",
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.mutate_node(window, cx, |backend, path, id| {
-                            backend.edit_change(path, id)
-                        })
-                    })),
+                    .on_click(cx.listener(Self::make_working_copy)),
                 );
             }
             actions = actions
@@ -322,7 +375,24 @@ impl WorkbenchView {
             .child(node_mark(kind, color, 12.))
     }
 
-    pub(super) fn render_more_menu(
+    fn new_child(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.header.more.close(window, cx);
+        self.mutate_node(window, cx, |backend, path, id| backend.new_change(path, id))
+    }
+
+    fn make_working_copy(
+        &mut self,
+        _: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.header.more.close(window, cx);
+        self.mutate_node(window, cx, |backend, path, id| {
+            backend.edit_change(path, id)
+        })
+    }
+
+    fn render_more_menu(
         &mut self,
         avail: &ChangeActions,
         labelled: bool,
@@ -331,19 +401,26 @@ impl WorkbenchView {
         let t = theme(cx);
         let open = self.header.more.is_open();
         let acting = self.header.acting;
-        let anchor = div().relative().debug_selector(|| "action-more".into()).child(
-            btn("action-more", if labelled { "More" } else { "" })
-                .ghost()
-                .on(open)
-                .expanded(open)
-                .disabled(acting)
-                .tooltip("More change actions")
-                .trailing(icon(IconName::ChevronDown, 12., t.text3))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.header.more.toggle(window, cx);
-                    cx.notify();
-                })),
-        );
+        let anchor = div()
+            .relative()
+            .debug_selector(|| "action-more".into())
+            .child(
+                btn("action-more", if labelled { "More" } else { "" })
+                    .ghost()
+                    .on(open)
+                    .expanded(open)
+                    .disabled(acting)
+                    .tooltip("More change actions")
+                    .trailing(if labelled {
+                        icon(IconName::ChevronDown, 12., t.text3)
+                    } else {
+                        icon(IconName::Ellipsis, 15., t.text2)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.header.more.toggle(window, cx);
+                        cx.notify();
+                    })),
+            );
         if !open {
             return anchor;
         }
@@ -401,6 +478,46 @@ impl WorkbenchView {
                 this.toggle_tray(tray.clone(), window, cx);
             }
         };
+        if self.diff_width < VERB_ICONS_PANE {
+            panel = panel.child(
+                item(
+                    "more-new",
+                    IconName::Plus,
+                    "New change",
+                    "jj new",
+                    false,
+                    false,
+                )
+                .on_click(cx.listener(Self::new_child)),
+            );
+            if avail.edit {
+                panel = panel.child(
+                    item(
+                        "more-edit",
+                        IconName::AtSign,
+                        "Edit change",
+                        "jj edit",
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(Self::make_working_copy)),
+                );
+            }
+            panel = panel
+                .child(
+                    item(
+                        "more-bookmark",
+                        IconName::Bookmark,
+                        "Bookmark…",
+                        "jj bookmark",
+                        tray == Tray::Bookmark,
+                        false,
+                    )
+                    .debug_selector(|| "more-bookmark".into())
+                    .on_click(cx.listener(open_tray(Tray::Bookmark))),
+                )
+                .child(crate::ui::separator(cx));
+        }
         if self.header_node().is_some_and(can_merge) {
             panel = panel.child(
                 item(
@@ -543,26 +660,26 @@ impl WorkbenchView {
         &mut self,
         snapshot: &RepoSnapshot,
         node: &GraphNode,
+        tree: FileTree,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
         let mono = t.mono.clone();
-        // One line, always: the diff never shifts as the selection moves.
-        // Facts leave in order of how much they are missed as the pane
-        // narrows; whatever still overruns clips at the view controls.
-        // A state tag (working copy, immutable) takes its room from the
-        // facts after it, so they leave that much sooner.
+        // Make room for the whole identity before allowing optional
+        // facts. With a narrow split, controls get a line of their own.
+        let stacked = self.stack_controls(tree);
         let tagged = if node.kind == NodeKind::Mutable {
             0.
         } else {
             96.
         };
         let pane = self.diff_width - tagged;
+        let bookmarks = bookmarks_at(snapshot, &node.id);
         let (relations, stack_note, identity) = (
             pane > RELATIONS_PANE,
-            pane > STACK_NOTE_PANE,
-            pane > IDENTITY_PANE,
+            pane > STACK_NOTE_PANE && (bookmarks.is_empty() || pane > 1240.),
+            pane > IDENTITY_PANE || stacked,
         );
         // The change's line, when it rides one: its id and its stack note
         // wear the hue the graph draws it in.
@@ -570,7 +687,7 @@ impl WorkbenchView {
             .map(|position| t.lane(lane_of(snapshot, &position.workstream.id).unwrap_or(0)))
             .filter(|_| node.kind != NodeKind::Immutable);
         // The facts read in groups — who it is, who made it when, what
-        // state it is in, where it sits — a quiet dot between groups.
+        // state it is in, where it sits.
         let mut who: Vec<AnyElement> = Vec::new();
         let mut when: Vec<AnyElement> = Vec::new();
         let mut state: Vec<AnyElement> = Vec::new();
@@ -624,7 +741,12 @@ impl WorkbenchView {
                     )]))
                     .into_any_element(),
             );
-            if identity {
+            let room_for_commit = if stacked {
+                pane >= 300.
+            } else {
+                tree.visible() || bookmarks.is_empty() || pane > 1000.
+            };
+            if identity && room_for_commit {
                 who.push(
                     div()
                         .id("fact-commit")
@@ -677,7 +799,7 @@ impl WorkbenchView {
                     ))
                     .child(
                         div()
-                            .max_w(px(160.))
+                            .max_w(px(if stacked { 84. } else { 132. }))
                             .text_color(t.text2)
                             .child(truncated(node.author.clone())),
                     )
@@ -693,7 +815,11 @@ impl WorkbenchView {
                     node.author,
                     crate::ui::absolute_time(&node.timestamp)
                 )))
-                .child(from_now(&node.timestamp))
+                .child(if stacked || !bookmarks.is_empty() {
+                    crate::ui::short_age(&node.timestamp)
+                } else {
+                    from_now(&node.timestamp)
+                })
                 .into_any_element(),
         );
         // "empty", or "merge" for a merge nobody had to touch.
@@ -716,7 +842,7 @@ impl WorkbenchView {
             );
         }
         let prs = self.app.read(cx).forge.prs.clone();
-        for (ix, mark) in bookmarks_at(snapshot, &node.id).into_iter().enumerate() {
+        for (ix, mark) in bookmarks.into_iter().enumerate() {
             state.extend(self.bookmark_facts(mark, ix, prs.as_deref(), cx));
         }
         if let Some(position) = stack_position(snapshot, &node.id).filter(|_| stack_note) {
@@ -788,29 +914,41 @@ impl WorkbenchView {
             }
         }
 
-        let mut facts = h_flex().flex_1().min_w_0().overflow_hidden().gap(px(8.));
-        let mut first = true;
-        for group in [who, when, state, place] {
-            if group.is_empty() {
-                continue;
-            }
-            if !first {
-                facts = facts.child(middot(cx));
-            }
-            first = false;
-            facts = facts.children(group);
-        }
-
-        h_flex()
-            .h(px(META_BAR_H))
+        // Let whole badges move down instead of cutting a PR or a CI
+        // button in half. Bound unusually large sets of refs to three lines.
+        let facts = h_flex()
+            .id("change-facts")
+            .flex_wrap()
+            .gap_x(px(8.))
+            .gap_y(px(5.))
+            .max_h(px(70.))
+            .scroll_y()
+            .track_scroll(&self.header.facts_scroll)
+            .children(who)
+            .children(when)
+            .children(state)
+            .children(place);
+        let facts = div()
+            .relative()
             .min_w_0()
-            .gap(px(8.))
-            .pl(px(16.))
+            .when(!stacked, |el| el.flex_1())
+            .child(facts)
+            .child(scrollbar("facts-scroll", &self.header.facts_scroll));
+        let controls = self.render_view_controls(snapshot, node, tree, window, cx);
+        let bar = if stacked {
+            v_flex().gap(px(5.))
+        } else {
+            h_flex().gap(px(10.))
+        };
+        bar.min_h(px(META_BAR_H))
+            .min_w_0()
+            .py(px(2.))
+            .pl(px(14.))
             .pr(px(8.))
             .text_size(px(TEXT_S))
             .text_color(t.text3)
             .child(facts)
-            .child(self.render_view_controls(snapshot, node, window, cx))
+            .child(controls)
     }
 
     /// A bookmark on this change: its chip (click to rename or delete a
@@ -951,10 +1089,51 @@ impl WorkbenchView {
         out
     }
 
-    pub(super) fn render_view_controls(
+    pub(super) fn render_find_row(
         &mut self,
         snapshot: &RepoSnapshot,
         node: &GraphNode,
+        tree: FileTree,
+        find: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let count = self.header.range.len();
+        let width = self.diff_width;
+        let mut row = h_flex()
+            .h(px(if count > 0 { TOOLBAR_H } else { META_BAR_H }))
+            .px(px(8.))
+            .gap(px(10.))
+            .text_size(px(TEXT_S))
+            .when(count > 0 && width >= 590., |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(counted(count, "change")),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().max_w(px(460.)).child(find)),
+            );
+        if count == 0 && width >= if tree.visible() { 560. } else { 720. } {
+            row = row.child(self.render_view_controls(snapshot, node, tree, window, cx));
+        } else if width >= 470. {
+            row = row
+                .child(self.diff_toggles(tree, cx))
+                .child(self.layout_toggle(cx));
+        }
+        row
+    }
+
+    fn render_view_controls(
+        &mut self,
+        snapshot: &RepoSnapshot,
+        node: &GraphNode,
+        tree: FileTree,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -996,7 +1175,18 @@ impl WorkbenchView {
                     12.,
                     if comparing { fg } else { t.text3 },
                 ))
-                .child(self.compare_label(snapshot, from.as_deref()));
+                .when(
+                    self.diff_width >= 420.
+                        && (comparing || !tree.visible() || self.diff_width >= 680.),
+                    |el| {
+                        el.child(
+                            div()
+                                .max_w(px(108.))
+                                .child(truncated(self.compare_label(snapshot, from.as_deref()))),
+                        )
+                    },
+                )
+                .child(icon(IconName::ChevronDown, 10., fg));
             chip = if comparing {
                 chip.bg(t.accent_dim)
             } else {
@@ -1035,14 +1225,18 @@ impl WorkbenchView {
             .gap(px(4.))
             .min_h(px(24.))
             .child(compare)
-            .children(self.render_files_menu(window, cx))
-            .child(self.diff_toggles(cx))
+            .when(!tree.visible(), |el| {
+                el.children(self.render_files_menu(None, window, cx))
+            })
+            .when(self.stack_controls(tree), |el| el.child(div().flex_1()))
+            .child(self.diff_toggles(tree, cx))
             .child(self.layout_toggle(cx))
     }
 
     /// "N files +a −r": the jump-to-a-file menu.
-    pub(super) fn render_files_menu(
+    pub(in crate::views::workbench) fn render_files_menu(
         &mut self,
+        tree_room: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1050,6 +1244,9 @@ impl WorkbenchView {
         let files = self.surface.read(cx).files();
         self.diff.current()?;
         let count = files.len();
+        if count < 2 {
+            return None;
+        }
         let (added, removed) = files
             .iter()
             .fold((0, 0), |(a, r), file| (a + file.added, r + file.removed));
@@ -1062,8 +1259,29 @@ impl WorkbenchView {
                     .child(format!("{sign}{n}"))
             })
         };
+        // The jump menu has one home at a time. In the tree it doubles
+        // as the heading and shares its width with the fold button.
+        let room = if let Some(room) = tree_room {
+            room
+        } else if self.diff_width < 680. {
+            // A range has no Compare control beside the menu.
+            self.diff_width
+                - if !self.header.range.is_empty() {
+                    180.
+                } else if self.diff_width < 420. {
+                    248.
+                } else {
+                    355.
+                }
+        } else if self.diff_width >= 1000. {
+            160.
+        } else {
+            134.
+        };
+        let stats_width = 88. + (added.to_string().len() + removed.to_string().len()) as f32 * 7.;
         let mut button = h_flex()
             .id("files-button")
+            .debug_selector(|| "files-button".into())
             .role(Role::Button)
             .aria_label(format!(
                 "Jump to a file: {}, {added} added, {removed} removed",
@@ -1076,31 +1294,30 @@ impl WorkbenchView {
             .rounded(px(RADIUS_S))
             .text_color(t.text2)
             .tabular()
-            .child(counted(count, "file"))
-            .children(stat("+", added, t.add_fg))
-            .children(stat("−", removed, t.del_fg))
-            // The blocks are the first thing a narrow pane gives up: the
-            // change's own facts need the room more.
-            .when(
-                added + removed > 0 && self.diff_width > IDENTITY_PANE,
-                |el| el.child(diffstat(added, removed, cx)),
-            );
-        if count == 0 {
-            button = button.opacity(0.6);
-        } else {
-            if open {
-                button = button.bg(t.bg_hover);
-            }
-            button = button
-                .tabbable(cx)
-                .cursor_pointer()
-                .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
-                .tooltip(tooltip("Jump to a file"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.header.files.toggle(window, cx);
-                    cx.notify();
-                }));
-        }
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.text1)
+                    .child(counted(count, "file")),
+            )
+            .child(icon(IconName::ChevronDown, 11., t.text3))
+            .when(room >= stats_width, |el| {
+                el.children(stat("+", added, t.add_fg))
+                    .children(stat("−", removed, t.del_fg))
+            })
+            .when(added + removed > 0 && room >= stats_width + 50., |el| {
+                el.child(diffstat(added, removed, cx))
+            });
+        button = button
+            .when(open, |el| el.bg(t.bg_hover))
+            .tabbable(cx)
+            .cursor_pointer()
+            .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
+            .tooltip(tooltip(format!("Jump to a file · +{added} −{removed}")))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.header.files.toggle(window, cx);
+                cx.notify();
+            }));
         let mut anchor = div().relative().child(button);
         if open {
             let kept: Vec<FocusRow> = (0..count)
@@ -1117,7 +1334,7 @@ impl WorkbenchView {
                     .aria_label(file_title(&file.path, file.renamed_from.as_deref()))
                     .tabbable_in(t.accent)
                     .w_full()
-                    .h(px(26.))
+                    .h(px(28.))
                     .gap(px(8.))
                     .px(px(8.))
                     .rounded(px(RADIUS_S))
@@ -1136,15 +1353,7 @@ impl WorkbenchView {
                         this.jump_to_file(index, cx);
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_shrink_0()
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hue)
-                            .child(glyph),
-                    )
+                    .child(file_icon(name, 14., cx))
                     .child(
                         h_flex()
                             .flex_1()
@@ -1158,9 +1367,14 @@ impl WorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
+                                    .max_w(px(210.))
                                     .text_color(t.text1)
-                                    .child(name.to_owned()),
+                                    .child(file_name(name)),
                             ),
+                    )
+                    .when(
+                        file.status != jiji_core::snapshot::FileStatus::Modified,
+                        |el| el.child(div().text_size(px(TEXT_XS)).text_color(hue).child(glyph)),
                     )
                     .child(
                         h_flex()
@@ -1178,6 +1392,7 @@ impl WorkbenchView {
                 .child(
                     div()
                         .id("files-menu")
+                        .debug_selector(|| "files-menu".into())
                         .max_h(px(360.))
                         .scroll_y()
                         .track_scroll(&self.header.files_scroll)
@@ -1185,7 +1400,11 @@ impl WorkbenchView {
                 )
                 .child(scrollbar("files-menu-scrollbar", &self.header.files_scroll));
             anchor = anchor.child(popover_layer(
-                Anchor::TopRight,
+                if tree_room.is_some() {
+                    Anchor::TopLeft
+                } else {
+                    Anchor::TopRight
+                },
                 26.,
                 self.header
                     .files

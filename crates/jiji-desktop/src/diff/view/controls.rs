@@ -388,6 +388,7 @@ impl DiffSurface {
                         group = group.child(
                             btn(("fold-gap", row), "Collapse")
                                 .small()
+                                .ghost()
                                 .expanded(true)
                                 .tooltip(format!("Hide {shown} revealed lines in {}", model.path))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -404,6 +405,7 @@ impl DiffSurface {
                         group = group.child(
                             btn(("expand-gap", row), label)
                                 .small()
+                                .ghost()
                                 .expanded(shown > 0)
                                 .tooltip(format!(
                                     "Reveal unchanged lines in {} · {skipped} hidden",
@@ -450,23 +452,25 @@ impl DiffSurface {
                 }
                 (Row::FileHeader { .. }, Some(offer)) => {
                     let n = picks.into_iter().flatten().flatten().count();
-                    let (label, hint) =
-                        if n > 0 {
-                            (format!("Apply {n} of {}", model.regions),
-                            "Apply this file’s choices and leave unpicked regions conflicted (⌘↵)")
-                        } else if let Some(tool) = &offer.tool {
-                            let waiting = offer.waiting.as_deref() == Some(&model.path);
-                            (
-                                if waiting {
-                                    format!("Waiting for {tool}…")
-                                } else {
-                                    format!("Resolve in {tool}")
-                                },
-                                "Open the file in the external merge tool",
-                            )
-                        } else {
-                            continue;
+                    let (label, hint) = if n > 0 {
+                        (
+                            format!("Apply {n} of {}", model.regions),
+                            "Apply this file’s choices and leave unpicked regions conflicted (⌘↵)"
+                                .to_owned(),
+                        )
+                    } else if let Some(tool) = &offer.tool {
+                        let waiting = offer.waiting.as_deref() == Some(&model.path);
+                        let compact = geo.right - geo.left < 420.;
+                        let label = match (waiting, compact) {
+                            (true, true) => "Waiting…".to_owned(),
+                            (true, false) => format!("Waiting for {tool}…"),
+                            (false, true) => "Resolve…".to_owned(),
+                            (false, false) => format!("Resolve in {tool}"),
                         };
+                        (label, format!("Resolve {} in {tool}", model.path))
+                    } else {
+                        continue;
+                    };
                     group = group.child(
                         btn(("resolve", file), label)
                             .small()

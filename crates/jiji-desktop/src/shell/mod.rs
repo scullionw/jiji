@@ -193,7 +193,7 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
                 MenuItem::action("Workspaces", Section6),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
-                MenuItem::action("Toggle Graph Panel", ToggleGraph),
+                MenuItem::action("Toggle Graph and Files", ToggleGraph),
                 MenuItem::separator(),
                 MenuItem::action("Increase Diff Font Size", LargerDiffText),
                 MenuItem::action("Decrease Diff Font Size", SmallerDiffText),
@@ -245,6 +245,7 @@ pub struct Shell {
     breadcrumb_timer: Option<Task<()>>,
     tab_strip: topbar::TabStrip,
     settings_menu: PopoverState,
+    settings_scroll: gpui::ScrollHandle,
     license_error: Option<String>,
     license_busy: bool,
     cli_error: Option<String>,
@@ -342,6 +343,7 @@ impl Shell {
             breadcrumb_timer: None,
             tab_strip: topbar::TabStrip::new(cx),
             settings_menu: PopoverState::new(cx),
+            settings_scroll: gpui::ScrollHandle::new(),
             license_error: None,
             license_busy: false,
             cli_error: None,
@@ -590,8 +592,8 @@ impl Shell {
             .w(px(RAIL_W))
             .flex_shrink_0()
             .items_center()
-            .gap(px(4.))
-            .pt(px(8.))
+            .gap(px(5.))
+            .pt(px(5.))
             .border_r_1()
             .border_color(t.border2);
         for (ix, (section, glyph)) in items.into_iter().enumerate() {
@@ -611,7 +613,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .size(px(32.))
-                .rounded(px(RADIUS_M + 1.))
+                .rounded(px(RADIUS_M))
                 .cursor_pointer()
                 .tooltip(tooltip(format!("{} ({shortcut})", section.label())))
                 .on_click(cx.listener(move |this, _, _, cx| this.go_to(ix, cx)));
@@ -623,10 +625,19 @@ impl Shell {
                     hue,
                     if t.is_dark() { 0.16 } else { 0.12 },
                 ))
-                .child(icon(glyph, 17., hue))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-5.))
+                        .w(px(3.))
+                        .h(px(20.))
+                        .rounded_r(px(2.))
+                        .bg(hue),
+                )
+                .child(icon(glyph, 18., hue))
             } else {
                 item.hover(|style| style.bg(t.bg_hover)).child(
-                    icon(glyph, 17., t.text3).group_hover(group, |style| style.text_color(t.text1)),
+                    icon(glyph, 18., t.text3).group_hover(group, |style| style.text_color(t.text1)),
                 )
             };
             if section == Section::Conflicts && conflicts > 0 {
@@ -634,20 +645,20 @@ impl Shell {
                 item = item.child(
                     div()
                         .absolute()
-                        .top(px(3.))
-                        .right(px(2.))
-                        .min_w(px(14.))
-                        .h(px(14.))
+                        .top(px(-1.))
+                        .right(px(-2.))
+                        .min_w(px(16.))
+                        .h(px(16.))
                         .px(px(3.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.))
-                        .bg(t.danger)
+                        .rounded(px(8.))
+                        .bg(t.danger_fill())
                         .border_2()
                         .border_color(t.bg0)
                         .text_color(gpui::white())
-                        .text_size(px(9.))
+                        .text_size(px(10.))
                         .font_weight(FontWeight::BOLD)
                         .child(if conflicts > 9 {
                             "9+".to_owned()
@@ -916,6 +927,29 @@ mod tests {
         press(keys, "escape", cx);
         assert!(!open(cx).0);
         assert_eq!(focused(cx), Some(settings));
+    }
+
+    #[gpui::test]
+    fn settings_scrolls_to_the_focused_group_in_a_short_window(cx: &mut TestAppContext) {
+        let (_dir, _model, window) = mock_shell("settings-scroll", cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(super::placement::MIN_SIZE);
+        cx.run_until_parked();
+        let at = cx.debug_bounds("settings-button").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let offset = |cx: &mut gpui::VisualTestContext| {
+            window
+                .update(cx, |shell, _, _| shell.settings_scroll.offset().y)
+                .unwrap()
+        };
+        assert_eq!(offset(&mut cx), gpui::px(0.));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert!(offset(&mut cx) < gpui::px(0.));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(offset(&mut cx), gpui::px(0.));
     }
 
     #[gpui::test]

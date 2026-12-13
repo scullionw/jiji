@@ -9,7 +9,9 @@ use gpui::{
     Context, Div, FontWeight, Hsla, MouseButton, PathBuilder, Pixels, Role, Stateful, TextAlign,
     TextRun, Window,
 };
-use jiji_core::snapshot::{GraphNode, NodeKind, RepoSnapshot, SnapshotView, WorkstreamSummary};
+use jiji_core::snapshot::{
+    GraphNode, NodeKind, RepoSnapshot, SnapshotView, SyncState, WorkstreamSummary,
+};
 use jiji_forge::RepoPrState;
 
 use super::motion::{self, Motion};
@@ -146,13 +148,13 @@ const RING_W: f32 = 2.5;
 /// How much of its hue a line keeps while another line has the focus.
 const CALM: f32 = 0.8;
 /// Between a row's parts, and after its last.
-const ROW_GAP: f32 = 8.;
-const ROW_PAD: f32 = 12.;
+const ROW_GAP: f32 = 6.;
+const ROW_PAD: f32 = 11.;
 /// What a title keeps however many labels its row carries.
 const TITLE_MIN: f32 = 96.;
 /// A ref's name truncates past this, and is not worth showing under
 /// `REF_MIN`.
-const REF_MAX: f32 = 120.;
+const REF_MAX: f32 = 148.;
 const REF_MIN: f32 = 44.;
 /// A label's padding and hairlines.
 const LABEL_PAD: f32 = 12.;
@@ -168,7 +170,22 @@ fn mono_width_at(chars: f32, size: f32) -> f32 {
 
 /// How wide `text` runs in a label's monospace.
 fn mono_width(text: &str) -> f32 {
-    mono_width_at(text.chars().count() as f32, TEXT_XS)
+    // Allow fractional advances and pixel rounding at both edges. A
+    // label with room for its whole name should never end in an ellipsis.
+    mono_width_at(text.chars().count() as f32, TEXT_XS).ceil() + 2.
+}
+
+/// Don't spend an entire short label on a prefix like `feature/` or
+/// `diff-`. The tooltip and context menu always use the complete name.
+fn bookmark_title(name: String, room: f32) -> String {
+    if mono_width(&name) > room {
+        if let Some((prefix, rest)) = name.rsplit_once('/').or_else(|| name.split_once('-')) {
+            if !rest.is_empty() && mono_width(prefix) + mono_width_at(4., TEXT_XS) > room {
+                return format!("…{rest}");
+            }
+        }
+    }
+    name
 }
 
 /// The labels riding one graph row, fitted to the room the title spares.
@@ -297,23 +314,21 @@ impl RowStyle<'_> {
         }
     }
 
-    /// How much of a row its labels may take. The title keeps what it
-    /// needs, up to half the row; ids, author and age keep theirs.
+    /// Classic gives the subject its own line. Only compact rows share
+    /// the line with it, reserving up to half the remaining space.
     fn label_room(&self, node: &GraphNode, title: &str, gutter: f32) -> f32 {
-        let classic = self.density == RowDensity::Classic;
-        let mut text = self.width - gutter - ROW_GAP - ROW_PAD;
-        if !classic {
-            let ids = if node.is_divergent { 19. } else { 8. };
-            let age = 30. + if self.authors { 82. } else { 0. };
-            text -= mono_width_at(ids, TEXT_S) + age + 3. * ROW_GAP;
+        let ids = if node.is_divergent { 19. } else { 8. };
+        let age = 30. + if self.authors { 82. } else { 0. };
+        let text = self.width - gutter - ROW_PAD - mono_width_at(ids, TEXT_S) - age - 4. * ROW_GAP;
+        if self.density == RowDensity::Classic {
+            return text.max(0.);
         }
-        let size = if classic { TEXT_L } else { TEXT_M };
         let wanted = if title.is_empty() {
             120.
         } else {
-            title.chars().count() as f32 * size * 0.54
+            title.chars().count() as f32 * TEXT_M * 0.54
         };
-        let title_room = wanted.min((text * 0.5).max(TITLE_MIN));
+        let title_room = wanted.min((text * 0.58).max(TITLE_MIN));
         (text - title_room).max(0.)
     }
 
@@ -644,6 +659,7 @@ impl WorkbenchView {
         v_flex().size_full().child(head).child(
             div()
                 .id("graph-pane")
+                .bg(t.gutter_surface)
                 .role(Role::ListBox)
                 .aria_label("Change graph")
                 .a11y(|node| node.set_multiselectable())
@@ -845,7 +861,7 @@ impl WorkbenchView {
             .px(px(8.))
             .min_w_0()
             .rounded(px(RADIUS_M))
-            .text_size(px(TEXT_M))
+            .text_size(px(TEXT_L))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if lensed { t.accent_strong } else { t.text1 })
             .cursor_pointer()
@@ -1220,7 +1236,7 @@ impl WorkbenchView {
                 classic,
                 knockout: (tier == LaneTier::Overflow).then_some(t.bg1),
                 working_copy: t.working_copy,
-                danger: t.danger,
+                danger: t.danger_fill(),
                 base_fill: Theme::blend(t.text3, 0.8, t.bg1),
             },
             gutter_w,
@@ -1285,6 +1301,10 @@ impl WorkbenchView {
 
         let title = summary_of(&node.description);
         let mut desc = div()
+            .id(("subject", key))
+            .when(!title.is_empty(), |el| {
+                el.tooltip(tooltip(title.to_owned()))
+            })
             .min_w(px(40.))
             .flex_shrink_1()
             .text_size(px(if classic { TEXT_L } else { TEXT_M }));
@@ -1300,7 +1320,13 @@ impl WorkbenchView {
             } else {
                 t.text2
             })
-            .when(classic && !is_base, |el| el.font_weight(FontWeight::MEDIUM))
+            .when(classic && !is_base, |el| {
+                el.font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+            })
             .child(truncated(title.to_owned()))
         };
 
@@ -1383,11 +1409,19 @@ impl WorkbenchView {
             } else {
                 (t.text2, t.border1)
             };
-            let fixed = LABEL_PAD + if glyph.is_empty() { 0. } else { 10. };
-            let natural = mono_width(&shown).min(REF_MAX) + fixed;
-            let Some(granted) = labels.grant(natural, REF_MIN + fixed, &full_name) else {
+            // Give the name the checkmark's space when a short label
+            // would lose its distinguishing letters. Always keep warnings.
+            let glyph_w = if glyph.is_empty() { 0. } else { 13. };
+            let synced = bookmark.sync == SyncState::Synced;
+            let natural = mono_width(&shown).min(REF_MAX) + LABEL_PAD + glyph_w;
+            let least = REF_MIN + LABEL_PAD + if synced { 0. } else { glyph_w };
+            let Some(granted) = labels.grant(natural, least, &full_name) else {
                 continue;
             };
+            let check_fits =
+                granted >= natural || granted >= LABEL_PAD + glyph_w + mono_width_at(9., TEXT_XS);
+            let show_glyph = !glyph.is_empty() && (!synced || check_fits);
+            let room = granted - LABEL_PAD - if show_glyph { glyph_w } else { 0. };
             let mut label = label_box(ink, line)
                 .id(("bm", key * 64 + bx))
                 .gap(px(3.))
@@ -1397,8 +1431,12 @@ impl WorkbenchView {
                     MouseButton::Right,
                     menu::bookmark_menu(bookmark.name.clone(), bookmark.remote.clone()),
                 )
-                .child(div().max_w(px(granted - fixed)).child(truncated(shown)));
-            if !glyph.is_empty() {
+                .child(
+                    div()
+                        .max_w(px(room))
+                        .child(truncated(bookmark_title(shown, room))),
+                );
+            if show_glyph {
                 label = label.child(
                     div()
                         .text_size(px(10.))
@@ -1485,6 +1523,14 @@ impl WorkbenchView {
                     .child(tag),
             );
         }
+        // When no author column is reserved, use spare room on the
+        // second line without displacing a bookmark.
+        let author_room = if style.authors {
+            76.
+        } else {
+            (labels.left() - 6.).min(76.)
+        };
+        let show_author = style.authors || (classic && author_room >= 34.);
         let tags = labels.into_row(("more-refs", key), t);
 
         // The description owns the row: long author names give way first,
@@ -1493,15 +1539,19 @@ impl WorkbenchView {
             .id(("meta", key))
             .flex_shrink_0()
             .gap(px(6.))
-            .text_size(px(if classic { TEXT_S } else { TEXT_XS }))
+            .text_size(px(TEXT_XS))
             .text_color(t.text3)
             .tooltip(tooltip(format!(
                 "{} · {}",
                 node.author,
                 absolute_time(&node.timestamp)
             )))
-            .when(style.authors, |meta| {
-                meta.child(div().max_w(px(76.)).child(truncated(node.author.clone())))
+            .when(show_author, |meta| {
+                meta.child(
+                    div()
+                        .max_w(px(author_room))
+                        .child(truncated(node.author.clone())),
+                )
             })
             .child(
                 div()
@@ -1539,8 +1589,8 @@ impl WorkbenchView {
             .relative()
             .w_full()
             .h(px(height))
-            .gap(px(8.))
-            .pr(px(12.))
+            .gap(px(ROW_GAP))
+            .pr(px(ROW_PAD))
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     window.focus(&focus, cx);
@@ -1612,29 +1662,20 @@ impl WorkbenchView {
         }
         el = el.child(gutter);
         if classic {
-            // Classic mode stacks the row into two lines: subject and refs
-            // on top, identity and authorship beneath.
+            // Keep long subjects clear of even a whole stack of refs.
             el.child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(h_flex().min_w_0().gap(px(8.)).child(desc).child(tags))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(ids)
-                            .child(spacer())
-                            .child(meta),
-                    ),
+                v_flex().flex_1().min_w_0().gap(px(2.)).child(desc).child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .child(ids)
+                        .child(tags)
+                        .child(spacer())
+                        .child(meta),
+                ),
             )
         } else {
-            el.child(ids)
-                .child(desc)
-                .child(tags)
-                .child(spacer())
-                .child(meta)
+            el.child(ids).child(desc.flex_1()).child(tags).child(meta)
         }
     }
 
@@ -1800,8 +1841,7 @@ impl WorkbenchView {
         let tops = motion::tops(&model, |row| self.row_height(row));
         let total = tops[model.rows.len()];
         let scroll_top: f32 = (-self.scroll.offset().y).into();
-        let viewport: f32 = self.scroll.bounds().size.height.into();
-        let viewport = if viewport > 0. { viewport } else { 900. };
+        let viewport = self.graph_viewport;
         let mut shown = rows_in_view(&tops, scroll_top, viewport);
         // Rows on their way in from where they stood are drawn from the
         // start of the move.
@@ -1883,7 +1923,7 @@ impl WorkbenchView {
         if self.motion.is_some() {
             window.request_animation_frame();
         }
-        let mut body = v_flex().w_full().py(px(4.)).child(list);
+        let mut body = v_flex().w_full().py(px(super::GRAPH_PAD_Y)).child(list);
         if snapshot.truncated {
             body = body.child(self.note(
                 "This view reached its history limit. Narrow the revset to see other changes.",
@@ -2168,6 +2208,14 @@ mod tests {
             name: name.into(),
             revset: revset.into(),
         }
+    }
+
+    #[test]
+    fn short_bookmarks_reveal_the_word_after_a_shared_prefix() {
+        assert_eq!(bookmark_title("diff-model".into(), 45.), "…model");
+        assert_eq!(bookmark_title("feature/graph".into(), 52.), "…graph");
+        assert_eq!(bookmark_title("v2/écran".into(), 96.), "v2/écran");
+        assert_eq!(bookmark_title("main".into(), 40.), "main");
     }
 
     #[test]

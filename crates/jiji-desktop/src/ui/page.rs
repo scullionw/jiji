@@ -154,11 +154,12 @@ pub fn page_bar_marked(
             .role(Role::Heading)
             .aria_level(1)
             .aria_label(title.clone())
-            .flex_shrink_0()
+            .when(mark.is_none(), |el| el.min_w_0())
+            .when(mark.is_some(), |el| el.flex_shrink_0())
             .text_size(px(crate::theme::TEXT_HEAD - 1.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.text1)
-            .child(title),
+            .child(truncated(title)),
     );
     if let Some(count) = count {
         bar = bar.child(

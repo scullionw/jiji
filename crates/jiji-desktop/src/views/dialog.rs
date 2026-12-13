@@ -1,6 +1,6 @@
 //! Shared shell for focused, scrollable dialogs with a fixed footer.
 use crate::app::app;
-use crate::theme::{theme, Theme};
+use crate::theme::{theme, Theme, TEXT_S, TEXT_XS};
 use crate::ui::focus::Trap;
 use crate::ui::{
     h_flex, icon, icon_btn, kbd, popover, scrollbar, truncated, v_flex, IconName, NodeExt as _,
@@ -75,12 +75,17 @@ pub(super) fn panel(
 }
 
 fn backdrop(opacity: f32, cx: &App) -> Div {
+    let t = theme(cx);
     div()
         .absolute()
         .inset_0()
         .flex()
         .justify_center()
-        .bg(Theme::fade(theme(cx).bg0, opacity))
+        .bg(if t.is_dark() {
+            Theme::fade(t.bg0, opacity)
+        } else {
+            Theme::fade(t.text1, opacity * 0.46)
+        })
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| close(cx))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -101,9 +106,9 @@ pub(super) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Both pickers open from the title bar and keep focus in the input.
+/// Both pickers keep focus in the input and scroll only their results.
 pub(super) fn picker<T: 'static>(
-    (id, width, height): (&'static str, f32, f32),
+    (id, glyph, width, height): (&'static str, IconName, f32, f32),
     input: &Entity<TextInput>,
     list: Stateful<Div>,
     scroll: &ScrollHandle,
@@ -126,17 +131,19 @@ pub(super) fn picker<T: 'static>(
         .max_h(px((f32::from(viewport.height) * 0.72).min(height)))
         .flex()
         .flex_col()
-        .rounded(px(10.))
+        .rounded(px(12.))
         .overflow_hidden()
         .child(
             h_flex()
                 .flex_shrink_0()
                 .gap(px(12.))
-                .h(px(48.))
+                .h(px(52.))
+                .rounded_t(px(11.))
+                .bg(t.bg1)
                 .px(px(16.))
                 .border_b_1()
                 .border_color(t.border2)
-                .child(icon(IconName::Search, 15., t.text3))
+                .child(icon(glyph, 18., t.accent_strong))
                 .child(
                     div()
                         .flex()
@@ -146,7 +153,16 @@ pub(super) fn picker<T: 'static>(
                         .line_height(px(22.))
                         .child(input.clone()),
                 )
-                .child(kbd("esc", cx)),
+                .child(
+                    kbd("esc", cx)
+                        .id("picker-close")
+                        .role(Role::Button)
+                        .aria_label("Close")
+                        .aria_keyshortcuts("Escape")
+                        .cursor_pointer()
+                        .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
+                        .on_click(|_, _, cx| close(cx)),
+                ),
         )
         .child(
             v_flex()
@@ -158,6 +174,42 @@ pub(super) fn picker<T: 'static>(
         )
 }
 
-pub(super) fn show_picker(panel: Stateful<Div>, cx: &App) -> Div {
-    backdrop(0.3, cx).items_start().pt(px(4.)).child(panel)
+/// Keep the keys in the same place whether browsing commands or history.
+pub(super) fn picker_footer(
+    status: impl IntoElement,
+    action: Option<&'static str>,
+    cx: &App,
+) -> Div {
+    let t = theme(cx);
+    h_flex()
+        .min_h(px(36.))
+        .flex_shrink_0()
+        .gap(px(6.))
+        .px(px(16.))
+        .py(px(6.))
+        .rounded_b(px(11.))
+        .bg(t.bg1)
+        .border_t_1()
+        .border_color(t.border2)
+        .text_size(px(TEXT_XS))
+        .text_color(t.text3)
+        .child(div().flex_1().min_w_0().child(status))
+        .when_some(action, |row, action| {
+            row.child(h_flex().gap(px(3.)).child(kbd("↑", cx)).child(kbd("↓", cx)))
+                .child("Navigate")
+                .child(kbd("↩", cx).ml(px(10.)))
+                .child(
+                    div()
+                        .text_size(px(TEXT_S))
+                        .text_color(t.text2)
+                        .child(action),
+                )
+        })
+}
+
+pub(super) fn show_picker(panel: Stateful<Div>, window: &Window, cx: &App) -> Div {
+    backdrop(0.58, cx)
+        .items_start()
+        .pt(window.viewport_size().height * 0.11)
+        .child(panel)
 }

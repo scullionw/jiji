@@ -16,8 +16,8 @@ use crate::theme::{
 };
 use crate::ui::focus::FocusRow;
 use crate::ui::{
-    btn, checkbox, h_flex, icon, icon_btn, input::field, kbd, menu_label, popover, popover_layer,
-    ring, scrollbar, segmented, text_width, tooltip, truncated, v_flex, IconName, NodeExt as _,
+    btn, checkbox, h_flex, icon, icon_btn, input::field, kbd, popover, popover_layer, ring,
+    scrollbar, segmented, text_width, tooltip, truncated, v_flex, IconName, NodeExt as _,
     PopoverState, ScrollY as _, Segment, Tabbable as _, Tabular as _,
 };
 
@@ -133,6 +133,18 @@ impl TabStrip {
     }
 }
 
+fn setting_label(glyph: IconName, title: &'static str, cx: &gpui::App) -> Div {
+    let t = theme(cx);
+    h_flex()
+        .px(px(8.))
+        .h(px(30.))
+        .gap(px(7.))
+        .text_size(px(TEXT_S))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(icon(glyph, 14., t.text3))
+        .child(title)
+}
+
 impl Shell {
     pub(super) fn render_topbar(
         &mut self,
@@ -148,6 +160,8 @@ impl Shell {
         let workbench = has_repo && model.section() == Section::Workbench;
         let graph_collapsed = model.graph_collapsed;
         let registered = model.license.registered;
+        // Keep the shortcut when the tab strip needs the extra room.
+        let show_prompt = width >= 730. + 150. * model.tabs.len() as f32;
         // The hairline that closes the frame runs over the work area only:
         // the rail and the title bar are one surface.
         let rail = if has_repo && !model.sidebar_collapsed {
@@ -176,7 +190,7 @@ impl Shell {
                 )
                 .size(26., 15.)
                 .tooltip(format!(
-                    "{} graph panel (⌘⇧B)",
+                    "{} graph and files (⌘⇧B)",
                     if graph_collapsed { "Show" } else { "Hide" }
                 ))
                 .expanded(!graph_collapsed)
@@ -214,7 +228,7 @@ impl Shell {
             )
             .child(div().w(px(lights)).flex_shrink_0())
             .child(self.render_tabs(window, cx))
-            .child(self.render_palette_button(has_repo, cx))
+            .child(self.render_palette_button(has_repo, show_prompt, cx))
             .child(
                 div()
                     .flex_shrink_0()
@@ -228,7 +242,12 @@ impl Shell {
 
     /// The one way into everything the app can do or find: it opens the
     /// command palette, and wears its shortcut.
-    fn render_palette_button(&self, has_repo: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_palette_button(
+        &self,
+        has_repo: bool,
+        show_prompt: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = theme(cx);
         let open = self.app.read(cx).overlay == Some(crate::app::Overlay::Palette);
         let app = self.app.clone();
@@ -251,12 +270,21 @@ impl Shell {
             .gap(px(6.))
             .px(px(6.))
             .rounded(px(RADIUS_M))
-            .when(open, |el| el.bg(t.bg_hover))
+            .when(show_prompt, |el| {
+                el.border_1()
+                    .border_color(if open { t.accent } else { t.border1 })
+                    .bg(t.bg1)
+                    .gap(px(8.))
+                    .text_size(px(TEXT_S))
+                    .text_color(t.text3)
+            })
+            .when(open, |el| el.bg(t.accent_dim))
             .cursor_pointer()
-            .hover(|style| style.bg(t.bg_hover))
+            .hover(|style| style.bg(t.bg2).text_color(t.text1))
             .tooltip(tooltip(format!("{label} (⌘K)")))
             .on_click(move |_, _, cx| app.update(cx, |m, cx| m.toggle_palette(cx)))
-            .child(icon(IconName::Search, 15., t.text3))
+            .child(icon(IconName::Search, 14., t.text3))
+            .when(show_prompt, |el| el.child(div().pr(px(12.)).child(label)))
             .child(kbd("⌘K", cx))
     }
 
@@ -834,6 +862,9 @@ impl Shell {
                     .tooltip("Settings")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.settings_menu.toggle(window, cx);
+                        if this.settings_menu.is_open() {
+                            this.settings_scroll.set_offset(Default::default());
+                        }
                         this.cli_error = None;
                         cx.notify();
                     })),
@@ -890,6 +921,7 @@ impl Shell {
                     .rounded(px(RADIUS_S))
                     .text_size(px(TEXT_S))
                     .cursor_pointer()
+                    .when(on, |el| el.bg(t.bg_well).font_weight(FontWeight::MEDIUM))
                     .hover(|style| style.bg(t.bg_hover))
                     .child(div().flex_1().truncate().child(label));
                 if let Some(hint) = hint {
@@ -908,12 +940,17 @@ impl Shell {
                 .text_color(t.text3)
                 .child(text)
         };
-        let section = || v_flex().p(px(4.)).border_t_1().border_color(t.border2);
+        let section = || {
+            v_flex()
+                .px(px(8.))
+                .pt(px(4.))
+                .pb(px(8.))
+                .border_t_1()
+                .border_color(t.border2)
+        };
 
-        let mut panel = v_flex().flex_shrink_0();
-        panel = panel.child(self.render_appearance(cx));
-
-        let mut launch = section().child(menu_label("Preferred editor", cx));
+        let mut sections = vec![("appearance", self.render_appearance(cx))];
+        let mut launch = section().child(setting_label(IconName::Code, "Preferred editor", cx));
         let choices = |id: &'static str, name: &'static str| {
             v_flex().id(id).role(Role::RadioGroup).aria_label(name)
         };
@@ -949,8 +986,9 @@ impl Shell {
             }
             launch = launch.child(group);
         }
+        sections.push(("editors", launch));
         if !terminals.is_empty() {
-            launch = launch.child(menu_label("Terminal", cx));
+            let terminal = section().child(setting_label(IconName::Terminal, "Terminal", cx));
             let mut group = choices("terminal-choices", "Terminal");
             for (ix, terminal) in terminals.iter().enumerate() {
                 let app = self.app.clone();
@@ -967,56 +1005,54 @@ impl Shell {
                     }),
                 );
             }
-            launch = launch.child(group);
+            sections.push(("terminals", terminal.child(group)));
         }
-        panel = panel.child(launch);
 
         let app = self.app.clone();
-        let mut machine = section().child(menu_label("Check upstream", cx)).child(
-            div().px(px(8.)).pb(px(6.)).child(segmented(
-                "upstream-interval",
-                "Check upstream",
-                UPSTREAM_INTERVALS
-                    .iter()
-                    .map(|&(minutes, label)| Segment::text(minutes, label))
-                    .collect(),
-                &interval,
-                cx,
-                move |minutes, _, cx| {
-                    let minutes = *minutes;
-                    app.update(cx, |m, cx| m.set_upstream_interval(minutes, cx));
-                },
-            )),
-        );
+        let mut machine = section()
+            .child(setting_label(IconName::Refresh, "Check upstream", cx))
+            .child(
+                div().px(px(8.)).pb(px(6.)).child(segmented(
+                    "upstream-interval",
+                    "Check upstream",
+                    UPSTREAM_INTERVALS
+                        .iter()
+                        .map(|&(minutes, label)| Segment::text(minutes, label))
+                        .collect(),
+                    &interval,
+                    cx,
+                    move |minutes, _, cx| {
+                        let minutes = *minutes;
+                        app.update(cx, |m, cx| m.set_upstream_interval(minutes, cx));
+                    },
+                )),
+            );
         // What a publish does about GitHub's own stacks when it is not
         // told. The `jiji` command reads the same preference.
         let app = self.app.clone();
         machine = machine
-            .child(menu_label("GitHub stacks", cx))
+            .child(setting_label(IconName::Stack, "GitHub stacks", cx))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .px(px(8.))
-                    .text_size(px(TEXT_S))
-                    .child(checkbox(
-                        "link-new-stacks",
-                        "Link new stacks as GitHub stacks",
-                        Some(link_new_stacks),
-                        cx,
-                        move |_, _, cx| {
-                            app.update(cx, |m, cx| m.set_link_new_stacks(!link_new_stacks, cx))
-                        },
-                    ))
-                    .child("Link new stacks as GitHub stacks"),
+                checkbox(
+                    "link-new-stacks",
+                    "Link new stacks as GitHub stacks",
+                    Some(link_new_stacks),
+                    cx,
+                    move |_, _, cx| {
+                        app.update(cx, |m, cx| m.set_link_new_stacks(!link_new_stacks, cx))
+                    },
+                )
+                .mx(px(8.))
+                .h(px(26.))
+                .text_size(px(TEXT_S))
+                .child("Link new stacks as GitHub stacks"),
             )
             .child(note(
-                "A publish that opens a pull request for a stack links the stack on GitHub. \
-                 Each publish can still choose, and so can jiji publish --stack and --no-stack."
-                    .into(),
+                "Change this per publish with --stack or --no-stack.".into(),
             ));
+        sections.push(("repository", machine));
         if let Some(cli) = cli {
-            machine = machine.child(menu_label("Command line", cx));
+            let mut machine = section().child(setting_label(IconName::Command, "Command line", cx));
             if cli.installed {
                 let notice = cli_notice(&cli);
                 let path = cli.path.unwrap_or_default();
@@ -1076,6 +1112,7 @@ impl Shell {
                         .child(error.clone()),
                 );
             }
+            sections.push(("command-line", machine));
         }
         // Which builds this copy takes. Back on Stable, a copy on an alpha
         // keeps it until the next release: nothing goes back a version.
@@ -1083,12 +1120,12 @@ impl Shell {
         let running_alpha =
             crate::host::update::is_prerelease(crate::host::update::CURRENT_VERSION);
         let channel_note = if running_alpha && !update_alpha {
-            "This copy is an alpha. On Stable it stays on this build until the next stable release."
+            "You’ll stay on this alpha build until the next stable release."
         } else {
-            "Alpha builds come straight from main: new features first, and sometimes new bugs."
+            "Alpha builds include the latest changes and may have bugs."
         };
-        machine = machine
-            .child(menu_label("App updates", cx))
+        let updates = section()
+            .child(setting_label(IconName::Publish, "App updates", cx))
             .child(div().px(px(8.)).pb(px(6.)).child(segmented(
                 "update-channel",
                 "App updates",
@@ -1101,7 +1138,7 @@ impl Shell {
                 },
             )))
             .child(note(channel_note.into()));
-        panel = panel.child(machine);
+        sections.push(("updates", updates));
 
         // The footer: who this copy belongs to, and which build it is. An
         // alpha's longer version takes a line of its own when the licence
@@ -1154,15 +1191,35 @@ impl Shell {
                     .child(crate::host::update::CURRENT_VERSION),
             ),
         );
-        panel = panel.child(footer);
+        sections.push(("build", footer));
 
+        // Reveal a whole set of related controls as Tab reaches it. The
+        // choices stay in the same order at every window height.
+        let scroll = &self.settings_scroll;
+        let mut list = v_flex()
+            .id("settings-scroll")
+            .max_h(window.viewport_size().height - px(TITLEBAR_H + 18.))
+            .scroll_y()
+            .track_scroll(scroll);
+        for (id, section) in sections {
+            let focus = FocusRow::new(id, window, cx);
+            list = list.child(focus.row(
+                v_flex().id(id).flex_shrink_0().relative().child(section),
+                scroll,
+                window,
+                cx,
+            ));
+        }
+        let panel = popover(cx)
+            .w(px(372.))
+            .relative()
+            .child(list)
+            .child(scrollbar("settings-scrollbar", scroll));
         anchor.child(popover_layer(
             Anchor::TopRight,
             30.,
             self.settings_menu
-                .panel("settings-panel", Role::Dialog, "Settings", popover(cx).w(px(288.)).child(panel))
-                .max_h(window.viewport_size().height - px(TITLEBAR_H + 16.))
-                .scroll_y(),
+                .panel("settings-panel", Role::Dialog, "Settings", panel),
             cx.listener(|this, _, window, cx| {
                 this.settings_menu.close(window, cx);
                 cx.notify();
@@ -1178,7 +1235,10 @@ impl Shell {
         let mode = model.theme_mode();
         let registered = model.license.registered;
         let pref = model.theme_pref();
-        let mut section = v_flex().p(px(4.)).child(menu_label("Appearance", cx));
+        let mut section =
+            v_flex()
+                .p(px(8.))
+                .child(setting_label(IconName::SunMoon, "Appearance", cx));
         if !registered {
             let app = self.app.clone();
             return section.child(
@@ -1229,13 +1289,15 @@ impl Shell {
                 .id(SharedString::from(format!("swatches-{label}")))
                 .role(Role::RadioGroup)
                 .aria_label(format!("{label} palette"))
+                .px(px(8.))
+                .py(px(3.))
                 .gap(px(6.));
             for def in defs.iter().filter(|def| def.scheme == scheme) {
                 let selected = def.id == current;
                 let app = self.app.clone();
                 let id = def.id;
                 swatches = swatches.child(
-                    div()
+                    v_flex()
                         .id(SharedString::from(format!("swatch-{id}")))
                         .role(Role::RadioButton)
                         .aria_label(def.label)
@@ -1245,37 +1307,40 @@ impl Shell {
                             gpui::Toggled::False
                         })
                         .tabbable(cx)
-                        .flex()
-                        .items_end()
-                        .w(px(40.))
-                        .h(px(26.))
-                        .p(px(4.))
-                        .rounded(px(RADIUS_S))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(44.))
+                        .px(px(6.))
+                        .justify_center()
+                        .gap(px(3.))
+                        .rounded(px(RADIUS_M))
                         .bg(def.bg)
                         .border_1()
                         .border_color(if selected { t.accent } else { t.border1 })
-                        .when(selected, |el| el.border_2())
+                        .when(selected, |el| el.shadow(ring(t.accent)))
                         .cursor_pointer()
-                        .tooltip(tooltip(def.label))
+                        .hover(|style| style.border_color(t.accent))
                         .on_click(move |_, _, cx| app.update(cx, |m, cx| m.select_theme(id, cx)))
-                        .child(div().w(px(14.)).h(px(3.)).rounded(px(2.)).bg(def.accent)),
+                        .child(
+                            h_flex()
+                                .h(px(13.))
+                                .gap(px(3.))
+                                .child(div().size(px(7.)).rounded_full().bg(def.working_copy))
+                                .child(div().w(px(17.)).h(px(3.)).rounded(px(2.)).bg(def.accent))
+                                .when(selected, |el| {
+                                    el.child(icon(IconName::Check, 13., def.text).ml_auto())
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_XS))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(def.text)
+                                .child(def.label),
+                        ),
                 );
             }
-            section = section.child(
-                h_flex()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .child(
-                        div()
-                            .w(px(34.))
-                            .flex_shrink_0()
-                            .text_size(px(TEXT_XS))
-                            .text_color(t.text3)
-                            .child(label),
-                    )
-                    .child(swatches),
-            );
+            section = section.child(swatches);
         }
         section.child(div().h(px(4.)))
     }

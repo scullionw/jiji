@@ -11,7 +11,9 @@ use crate::logic::inspect::Tone;
 use crate::logic::palette::cli_notice;
 use crate::logic::text::{abbreviate_hashes, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, STATUSBAR_H, TEXT_XS};
-use crate::ui::{dot, h_flex, icon, tooltip, IconName, NodeExt as _, Tabbable as _, Tabular as _};
+use crate::ui::{
+    dot, h_flex, icon, kbd, tooltip, IconName, NodeExt as _, Tabbable as _, Tabular as _,
+};
 
 impl Shell {
     pub(super) fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -301,10 +303,45 @@ impl Shell {
             if snapshot.as_ref().is_some_and(|s| s.backend == "mock") {
                 bar = bar.child(div().flex_shrink_0().text_color(t.warn).child("mock data"));
             }
+        } else if snapshot.is_some() || model.tab().opening.is_some() {
+            let text = if snapshot.is_some() {
+                "No operations yet"
+            } else {
+                "Opening repository…"
+            };
+            bar = bar.child(dot(quiet_dot, 6.)).child(msg(text.into()));
         } else {
-            bar = bar
-                .child(dot(quiet_dot, 6.))
-                .child(msg("Idle — open a repository to begin".into()));
+            // The empty tab already shows Open and Search. Keep the
+            // shortcuts for managing tabs on the window's status line.
+            let shortcut = |id: &'static str, keys: &'static str, title: &'static str| {
+                h_flex()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .aria_keyshortcuts(keys)
+                    .tabbable_in(t.accent)
+                    .cursor_pointer()
+                    .rounded(px(RADIUS_S))
+                    .h(px(22.))
+                    .px(px(4.))
+                    .gap(px(5.))
+                    .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
+                    .child(kbd(keys, cx))
+                    .child(title)
+            };
+            let app = self.app.clone();
+            bar = bar.child(
+                shortcut("status-new-tab", "⌘T", "New tab")
+                    .on_click(move |_, _, cx| app.update(cx, |m, cx| m.new_tab(cx))),
+            );
+            if let Some(name) = model.reopenable_tab() {
+                let app = self.app.clone();
+                bar = bar.child(
+                    shortcut("status-reopen-tab", "⌘⇧T", "Reopen closed tab")
+                        .tooltip(tooltip(format!("Reopen {name}")))
+                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.reopen_closed_tab(cx))),
+                );
+            }
         }
 
         bar = bar.child(div().flex_1());

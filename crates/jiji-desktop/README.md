@@ -180,14 +180,28 @@ One look, stated once so new surfaces keep it. The tokens are in
   line's color on the leading bar (`ui::lead_bar_in`).
 - **One toolbar line.** Every pane's first bar is `TOOLBAR_H` tall, so a
   single hairline runs the window's width: the graph head, the change
-  header, a section's page bar, the repo overview.
+  header, a section's page bar, the repo overview. In a narrow change
+  pane, New, Edit and Bookmark move into More. Comparison and diff
+  controls share the metadata row when they fit. ⌘F uses that row
+  so the pinned filename and the first line of code stay visible.
+- **The diff gets the width.** The graph and files share one column
+  by default. It takes 30% of the workbench in unified view and 25% in
+  split view, within a range of 320 to 400 points.
+  Drag a divider or focus it and use the arrow keys to adjust it.
+  Double-click to restore automatic sizing. On wide windows the file
+  list can also sit beside the diff. ⌘⇧B hides both navigation panes.
+  The default code size is 12 points on a 17-point line. Split view
+  pairs modified lines and gives new and deleted files the full width.
+  On long diffs the scrollbar marks additions and deletions, then
+  switches to match locations during a search.
 - **The title bar gives tabs room.** Each tab reserves room for its name
   at its selected weight so the others stay in place when it opens.
   When the row fills, the tabs scroll and a menu beside New Tab lists
   them all. On the right, the search button (⌘K) opens the command
-  palette. Beside it sit trunk's state and the fetch age. One Settings control
-  holds appearance, integrations, whether a publish links new stacks as
-  GitHub stacks, which builds the app updates to, and the licence.
+  palette. Its prompt gives way to the shortcut as the strip fills.
+  Beside it sit trunk's state and the fetch age. Settings holds appearance,
+  integrations, GitHub stack defaults, the update channel and the licence.
+  Each palette preview shows its name, accent and working-copy color.
   An unregistered copy adds a single Register control. Nothing else.
 - **Hue is identity.** Every color names something: a line (lanes), a
   section (`Section::hue`, its rail tile and page mark), a repository or
@@ -204,9 +218,11 @@ One look, stated once so new surfaces keep it. The tokens are in
   trunk the same in the accent (`ui::trunk_label`), a state word the
   same in its tone (`ui::tag`). No filled chips: a row of labels must
   stay lighter than the title beside it.
-- **Labels fit or are counted.** A graph row gives its title what it
-  needs, up to half the row; refs truncate into the rest, and whatever
-  cannot is a closing "+N" that names them on hover. Nothing clips.
+- **Labels fit or are counted.** Compact is the default. Its single-line
+  rows give the subject priority over refs. Classic rows give
+  the subject a line above the change id, refs, author and age. In both
+  layouts, refs shorten to fit and a closing "+N" names the remaining
+  refs on hover.
 - **The graph hugs its rails.** A row's text starts after its own rails
   (`row_gutter_width`), the way `jj log` prints it — a lone stack's titles
   sit beside their rail however wide deep history runs below.
@@ -215,9 +231,14 @@ One look, stated once so new surfaces keep it. The tokens are in
   case, carries no further mark; the files that came, went or moved say
   so in their side's hue. A changed line has a solid edge in its side's
   hue down the gutter. A "+a −r" count closes with the five-block
-  diffstat (`ui::diffstat`), the split read before the numbers are; in
-  the file tree the diffstat stands alone, in a column of its own, and
-  the numbers are on hover.
+  diffstat (`ui::diffstat`). The file tree aligns the blocks along its
+  right edge and shows the numbers beside them when space permits.
+  Its heading holds the file menu, totals and a control to fold or
+  expand all folders. For multi-file diffs the file menu moves next
+  to Compare when the tree is hidden.
+- **Paths keep the filename.** The tree, file menu and diff header keep
+  short extensions visible when the name has to shrink. History search
+  includes enough parent directories to distinguish same-named hits.
 - **Landing is the line arriving at trunk.** A stack's page draws it the
   way the graph does: the tip at the top, trunk's diamond at the bottom,
   a numbered station per pull request — filled for the one that lands

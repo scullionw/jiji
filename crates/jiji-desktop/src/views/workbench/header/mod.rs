@@ -23,6 +23,7 @@ use jiji_core::snapshot::{
     ChangeDiff, GraphNode, MutationOutcome, NodeKind, RebaseMode, RebaseRequest, RepoSnapshot,
 };
 
+use super::diffpane::FileTree;
 use super::WorkbenchView;
 use crate::app::UiIntent;
 use crate::host::HostResult;
@@ -118,6 +119,7 @@ pub(super) struct HeaderState {
     back: Return,
     dest_scroll: UniformListScrollHandle,
     files_scroll: ScrollHandle,
+    facts_scroll: ScrollHandle,
 }
 
 impl HeaderState {
@@ -199,6 +201,7 @@ impl HeaderState {
             back: Return::default(),
             dest_scroll: UniformListScrollHandle::new(),
             files_scroll: ScrollHandle::new(),
+            facts_scroll: ScrollHandle::new(),
         }
     }
 
@@ -247,6 +250,7 @@ impl WorkbenchView {
         let had_tray = self.header.tray != Tray::None;
         let header = &mut self.header;
         header.node = node;
+        header.facts_scroll.set_offset(gpui::Point::default());
         header.range = range;
         header.tray = Tray::None;
         header.body_open = false;
@@ -1213,6 +1217,8 @@ impl WorkbenchView {
     pub(super) fn render_change_header(
         &mut self,
         node_id: &str,
+        tree: FileTree,
+        find: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1227,13 +1233,16 @@ impl WorkbenchView {
             .flex_shrink_0()
             .border_b_1()
             .border_color(t.border2);
-        if ranged {
-            header = header.child(self.render_range_bar(cx));
-        } else {
+        if !ranged {
             let avail = action_availability(&snapshot, node);
-            header = header
-                .child(self.render_title_bar(node, &avail, window, cx))
-                .child(self.render_meta_bar(&snapshot, node, window, cx));
+            header = header.child(self.render_title_bar(node, &avail, window, cx));
+        }
+        if let Some(find) = find {
+            header = header.child(self.render_find_row(&snapshot, node, tree, find, window, cx));
+        } else if ranged {
+            header = header.child(self.render_range_bar(tree, window, cx));
+        } else {
+            header = header.child(self.render_meta_bar(&snapshot, node, tree, window, cx));
         }
         if self.header.tray == Tray::None {
             if let Some(error) = &self.header.error {

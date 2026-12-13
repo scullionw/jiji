@@ -1,6 +1,6 @@
 //! A file's icon: its kind as a glyph, its language as a hue.
 
-use gpui::{App, Svg};
+use gpui::{div, prelude::*, App, Div, Svg};
 
 use super::icon::{icon, IconName};
 use crate::theme::{theme, FileHue};
@@ -42,6 +42,18 @@ pub fn file_glyph(name: &str) -> (IconName, FileHue) {
         "lock" => (IconName::FileLock, FileHue::Muted),
         _ => (IconName::File, FileHue::Muted),
     }
+}
+
+/// When only the beginning fits, keep the extension visible. Dotfiles
+/// and long suffixes still shrink as a single name.
+pub fn file_name(name: &str) -> Div {
+    let (stem, suffix) = crate::logic::text::file_name_parts(name);
+    super::h_flex()
+        .min_w_0()
+        .child(div().min_w_0().child(super::truncated(stem.to_owned())))
+        .when(!suffix.is_empty(), |el| {
+            el.child(div().flex_shrink_0().child(suffix.to_owned()))
+        })
 }
 
 /// A file's icon at `size`, in its language's hue.

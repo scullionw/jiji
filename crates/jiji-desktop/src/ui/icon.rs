@@ -35,6 +35,9 @@ icons! {
     Publish => "publish", r#"<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>"#;
     Operations => "operations", r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#;
     Workspaces => "workspaces", r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#;
+    Ellipsis => "ellipsis", r#"<circle cx="5" cy="12" r="1" fill="black"/><circle cx="12" cy="12" r="1" fill="black"/><circle cx="19" cy="12" r="1" fill="black"/>"#;
+    CollapseFolders => "collapse-folders", r#"<path d="m7 4 5 5 5-5M7 20l5-5 5 5"/>"#;
+    ExpandFolders => "expand-folders", r#"<path d="m7 9 5-5 5 5M7 15l5 5 5-5"/>"#;
     Folder => "folder", r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#;
     Refresh => "refresh", r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#;
     Bookmark => "bookmark", r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>"#;
@@ -59,6 +62,8 @@ icons! {
     Trash => "trash", r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>"#;
     DiffUnified => "diff-unified", r#"<line x1="3" x2="21" y1="6" y2="6"/><line x1="3" x2="21" y1="12" y2="12"/><line x1="3" x2="21" y1="18" y2="18"/>"#;
     RowsCompact => "rows-compact", r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>"#;
+    FilesBelow => "files-below", r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 4v16M2 12h8"/>"#;
+    FilesBeside => "files-beside", r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M9 4v16M15 4v16"/>"#;
     RowsClassic => "rows-classic", r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/>"#;
     DiffSplit => "diff-split", r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"#;
     ListTree => "list-tree", r#"<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>"#;

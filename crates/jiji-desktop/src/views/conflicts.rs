@@ -7,7 +7,7 @@ use gpui::{
     MouseButton, MouseDownEvent, Role, ScrollHandle, SharedString, Window,
 };
 use jiji_core::snapshot::{
-    ConflictItem, ConflictKind, ConflictSide, MutationOutcome, RepoSnapshot,
+    ConflictItem, ConflictKind, ConflictSide, GraphNode, MutationOutcome, RepoSnapshot,
 };
 
 use crate::app::{app, AppModel};
@@ -15,12 +15,15 @@ use crate::logic::conflicts::{
     can_recover_workspace, can_resolve, can_take_side, group_conflicts, merge_tool_label,
 };
 use crate::logic::inspect::{find_node, split_path, summary_of};
-use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
+use crate::logic::text::counted;
+use crate::theme::{theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
+use crate::ui::focus::FocusRow;
 use crate::ui::pinned;
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    all_clear, btn, group_head, h_flex, icon, page_bar_marked, scrollbar, tooltip, truncated,
-    v_flex, wrapped, IconName, NodeExt as _, Tabbable as _, PAGE_PAD,
+    all_clear, btn, file_icon, file_name, group_head, h_flex, icon, mark_for, node_mark,
+    page_bar_marked, scrollbar, tooltip, truncated, v_flex, IconName, Mark, NodeExt as _,
+    Tabbable as _, Tabular as _, PAGE_PAD,
 };
 
 /// The rows' shared left inset: the glyph column plus its gap.
@@ -87,46 +90,65 @@ impl ConflictsView {
     fn render_head(
         &self,
         item: &ConflictItem,
+        node: Option<&GraphNode>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
         let group = SharedString::from(format!("conflict-head-{}", item.id));
-        let (glyph, color) = match item.kind {
-            ConflictKind::File => ("×", t.danger),
-            ConflictKind::Bookmark => ("??", t.danger),
-            ConflictKind::StaleWorkspace => ("!", t.warn),
+        let (glyph, title, count) = match item.kind {
+            ConflictKind::File => {
+                let files = item.paths.len() + item.more_paths as usize;
+                (
+                    node_mark(Mark::Conflict, t.danger, 14.).into_any_element(),
+                    node.map(|node| summary_of(&node.description)),
+                    (files > 0).then(|| counted(files, "file")),
+                )
+            }
+            ConflictKind::Bookmark => (
+                icon(IconName::Bookmark, 15., t.danger).into_any_element(),
+                item.bookmark_name(),
+                Some(counted(item.targets.len(), "target")),
+            ),
+            ConflictKind::StaleWorkspace => (
+                icon(IconName::Workspaces, 15., t.warn).into_any_element(),
+                item.workspace.as_deref(),
+                None,
+            ),
         };
+        // Keep the full explanation for assistive technology and on hover.
+        // A change outside the graph may only have that explanation.
+        let title = title.filter(|s| !s.is_empty()).unwrap_or(&item.summary);
         let mut summary = div()
-            .flex_1()
             .min_w_0()
             .text_size(px(TEXT_M))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.text1)
-            .child(item.summary.clone());
+            .when(item.kind != ConflictKind::File, |el| {
+                el.font_family(t.mono.clone())
+            })
+            .child(truncated(title.to_owned()));
         let mut head = h_flex()
             .id(SharedString::from(format!("conflict-{}", item.id)))
             .group(group.clone())
             .gap(px(8.))
             .min_w_0()
+            .min_h(px(24.))
+            .px(px(4.))
+            .mx(px(-4.))
             .rounded(px(RADIUS_S))
-            .child({
-                let cell = div().w(px(16.)).flex_shrink_0().flex().justify_center();
-                // A conflicted commit wears the graph's own conflict
-                // station; the other kinds keep jj's marks.
-                if item.kind == ConflictKind::File {
-                    cell.child(crate::ui::node_mark(
-                        crate::ui::Mark::Conflict,
-                        t.danger,
-                        13.,
-                    ))
-                } else {
-                    cell.font_family(t.mono.clone())
-                        .text_size(px(TEXT_M))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(glyph)
-                }
-            });
+            .child(
+                h_flex()
+                    .w(px(16.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(glyph),
+            );
+        let detail = div()
+            .flex_shrink_0()
+            .tabular()
+            .text_size(px(TEXT_XS))
+            .text_color(t.text3)
+            .children(count);
         if let Some(id) = &item.node_id {
             summary = summary.group_hover(group.clone(), |style| style.text_color(t.accent_strong));
             let (app, target) = (self.app.clone(), id.clone());
@@ -136,13 +158,20 @@ impl ConflictsView {
                 .aria_description("Open in the workbench")
                 .tabbable(cx)
                 .cursor_pointer()
-                .tooltip(tooltip(format!("Open {id} in the workbench")))
-                .on_click(move |_, _, cx| app.update(cx, |model, cx| model.reveal_change(target.clone(), cx)))
+                .tooltip(tooltip(format!(
+                    "{} · Open {id} in the workbench",
+                    item.summary
+                )))
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |model, cx| model.reveal_change(target.clone(), cx))
+                })
                 .child(summary)
+                .child(detail)
                 .child(
                     h_flex()
+                        .ml_auto()
                         .flex_shrink_0()
-                        .gap(px(2.))
+                        .gap(px(4.))
                         .font_family(t.mono.clone())
                         .text_size(px(TEXT_XS))
                         .text_color(t.text3)
@@ -151,7 +180,13 @@ impl ConflictsView {
                         .child(icon(IconName::ChevronRight, 11., t.text3)),
                 );
         } else {
-            head = head.child(summary);
+            head = head
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(item.summary.clone())
+                .tooltip(tooltip(item.summary.clone()))
+                .child(summary)
+                .child(detail);
         }
         head.into_any_element()
     }
@@ -160,6 +195,7 @@ impl ConflictsView {
         &self,
         item: &ConflictItem,
         snapshot: &RepoSnapshot,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx);
@@ -167,13 +203,25 @@ impl ConflictsView {
             .node_id
             .as_deref()
             .and_then(|id| find_node(snapshot, id));
+        let key = SharedString::from(format!("head-{}", item.id));
+        let heading = FocusRow::new(key.clone(), window, cx);
         let mut row = v_flex()
-            .gap(px(8.))
-            .py(px(12.))
+            .gap(px(4.))
+            .py(px(10.))
             .px(px(PAGE_PAD))
             .border_b_1()
             .border_color(t.border2)
-            .child(self.render_head(item, cx));
+            .child(
+                heading.row(
+                    div()
+                        .id(key)
+                        .relative()
+                        .child(self.render_head(item, node, cx)),
+                    &self.scroll,
+                    window,
+                    cx,
+                ),
+            );
         let resolving = self.app.read(cx).ui().resolving_conflict.clone();
         let busy = resolving.is_some() || self.busy.is_some();
         match item.kind {
@@ -196,14 +244,14 @@ impl ConflictsView {
                     let menu_node = item.node_id.clone();
                     let menu_path = path.clone();
                     let target = item.node_id.clone().map(|id| (id, path.clone()));
+                    let key = SharedString::from(format!("conflict-path-{}-{index}", item.id));
+                    let focus = FocusRow::new(key.clone(), window, cx);
                     let mut line = h_flex()
-                        .id(SharedString::from(format!(
-                            "conflict-path-{}-{index}",
-                            item.id
-                        )))
+                        .id(key)
+                        .relative()
                         .gap(px(8.))
                         .min_w_0()
-                        .min_h(px(26.))
+                        .min_h(px(30.))
                         .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             app(cx).update(cx, |model, cx| {
@@ -215,15 +263,15 @@ impl ConflictsView {
                                 )
                             });
                         })
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(Theme::fade(t.danger, 0.7))
-                                .child("×"),
-                        )
+                        .child(file_icon(name, 14., cx))
                         .child(
                             h_flex()
                                 .id(SharedString::from(format!("open-{}-{index}", item.id)))
+                                .h(px(26.))
+                                .px(px(4.))
+                                .ml(px(-4.))
+                                .rounded(px(RADIUS_S))
+                                .tooltip(tooltip(path.clone()))
                                 .when_some(target, |label, (id, file)| {
                                     label
                                         .role(Role::Button)
@@ -231,7 +279,6 @@ impl ConflictsView {
                                         .aria_label(format!("Open {file} in {id}"))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(t.bg_hover))
-                                        .tooltip(tooltip("Open the conflict in the diff"))
                                         .on_click(move |_, _, cx| app(cx).update(cx, |model, cx| {
                                             model.reveal_file(id.clone(), Some(file.clone()), cx);
                                         }))
@@ -241,16 +288,16 @@ impl ConflictsView {
                                 .overflow_hidden()
                                 .child(
                                     div()
-                                        .flex_shrink_0()
+                                        .min_w_0()
                                         .text_color(t.text3)
-                                        .child(dir.to_owned()),
+                                        .child(truncated(dir.to_owned())),
                                 )
                                 .child(
                                     div()
-                                        .min_w(px(20.))
-                                        .flex_shrink_1()
+                                        .max_w(px(240.))
+                                        .flex_shrink_0()
                                         .text_color(t.text1)
-                                        .child(truncated(name.to_owned())),
+                                        .child(file_name(name)),
                                 ),
                         )
                         .child(div().flex_1());
@@ -269,7 +316,7 @@ impl ConflictsView {
                         );
                     }
                     let Some(change) = node.map(|node| node.id.clone()) else {
-                        paths = paths.child(line);
+                        paths = paths.child(focus.row(line, &self.scroll, window, cx));
                         continue;
                     };
                     // Per-path verbs sit together on the row's right edge:
@@ -346,7 +393,7 @@ impl ConflictsView {
                         );
                     }
                     line = line.child(verbs);
-                    paths = paths.child(line);
+                    paths = paths.child(focus.row(line, &self.scroll, window, cx));
                 }
                 if item.more_paths > 0 {
                     paths = paths.child(
@@ -366,6 +413,8 @@ impl ConflictsView {
                     let title = find_node(snapshot, id)
                         .map(|n| summary_of(&n.description))
                         .unwrap_or_default();
+                    let (mark, hue) = mark_for(snapshot, id, &t)
+                        .unwrap_or((Mark::Station { filled: false }, t.text3));
                     let (app, jump) = (self.app.clone(), id.clone());
                     let chip = h_flex()
                         .id(SharedString::from(format!("target-{}-{index}", item.id)))
@@ -373,6 +422,8 @@ impl ConflictsView {
                         .min_w_0()
                         .flex_1()
                         .h(px(26.))
+                        .px(px(4.))
+                        .ml(px(-4.))
                         .rounded(px(RADIUS_S))
                         .text_size(px(TEXT_S))
                         .text_color(t.text2)
@@ -382,10 +433,26 @@ impl ConflictsView {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.bg_hover).text_color(t.accent_strong))
                         .tooltip(tooltip(format!("Go to {id}")))
-                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.reveal_change(jump.clone(), cx)))
-                        .child(div().flex_shrink_0().font_family(t.mono.clone()).child(id.clone()))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |m, cx| m.reveal_change(jump.clone(), cx))
+                        })
+                        .child(node_mark(mark, hue, 10.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(t.mono.clone())
+                                .text_color(t.text1)
+                                .child(id.clone()),
+                        )
                         .child(div().min_w_0().child(truncated(title.to_owned())));
-                    let mut line = h_flex().gap(px(8.)).child(chip);
+                    let key = SharedString::from(format!("candidate-{}-{index}", item.id));
+                    let focus = FocusRow::new(key.clone(), window, cx);
+                    let mut line = h_flex()
+                        .id(key)
+                        .relative()
+                        .gap(px(8.))
+                        .h(px(30.))
+                        .child(chip);
                     if let (Some(name), Some(op)) =
                         (item.bookmark_name(), snapshot.operations.first())
                     {
@@ -417,7 +484,7 @@ impl ConflictsView {
                             )),
                         );
                     }
-                    targets = targets.child(line);
+                    targets = targets.child(focus.row(line, &self.scroll, window, cx));
                 }
                 row = row.child(targets);
             }
@@ -427,44 +494,52 @@ impl ConflictsView {
                 let note = div().text_size(px(TEXT_XS)).text_color(t.text3);
                 if can_recover_workspace(snapshot, item) {
                     let item_id = item.id.clone();
+                    let focus = FocusRow::new("update-workspace", window, cx);
                     row = row.child(
-                        h_flex()
-                            .gap(px(12.))
-                            .pl(px(INSET))
-                            .min_h(px(26.))
-                            .child(note.flex_1().min_w_0().child(
-                                "Local edits are saved first, then the working copy catches up \
-                                 to where the repo moved.",
-                            ))
-                            .child(
-                                btn(
-                                    SharedString::from(format!("update-{}", item.id)),
-                                    if self.busy.as_ref() == Some(&item.id) {
-                                        "Updating…"
-                                    } else {
-                                        "Update workspace"
-                                    },
-                                )
-                                .small()
-                                .armed(true)
-                                .disabled(busy)
-                                .tooltip(
-                                    "Record on-disk edits, then check out the repo's current \
+                        focus.row(
+                            h_flex()
+                                .id("update-workspace")
+                                .relative()
+                                .gap(px(12.))
+                                .pl(px(INSET))
+                                .min_h(px(26.))
+                                .child(note.flex_1().min_w_0().child(
+                                    "Jiji saves local edits before updating the working copy.",
+                                ))
+                                .child(
+                                    btn(
+                                        SharedString::from(format!("update-{}", item.id)),
+                                        if self.busy.as_ref() == Some(&item.id) {
+                                            "Updating…"
+                                        } else {
+                                            "Update workspace"
+                                        },
+                                    )
+                                    .small()
+                                    .armed(true)
+                                    .disabled(busy)
+                                    .tooltip(
+                                        "Record on-disk edits, then check out the repo's current \
                                      position (jj workspace update-stale)",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.run(item_id.clone(), cx, |model, cx| {
-                                            model.mutate(cx, |backend, repo| backend.update_stale_workspace(repo))
-                                        })
-                                    },
-                                )),
-                            ),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.run(item_id.clone(), cx, |model, cx| {
+                                                model.mutate(cx, |backend, repo| {
+                                                    backend.update_stale_workspace(repo)
+                                                })
+                                            })
+                                        },
+                                    )),
+                                ),
+                            &self.scroll,
+                            window,
+                            cx,
+                        ),
                     );
                 } else {
                     row = row.child(note.pl(px(INSET)).child(crate::ui::rich(
-                        "Jiji can only update the workspace it has open — run **jj workspace \
-                         update-stale** inside this one.",
+                        "Run **jj workspace update-stale** in this workspace to bring it up to date.",
                         cx,
                     )));
                 }
@@ -486,8 +561,7 @@ impl ConflictsView {
 }
 
 impl Render for ConflictsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(snapshot) = self.app.read(cx).snapshot().cloned() else {
             return div().into_any_element();
         };
@@ -498,68 +572,55 @@ impl Render for ConflictsView {
             .relative()
             .size_full();
         let groups = group_conflicts(&snapshot);
+        let page = v_flex().size_full().child(page_bar_marked(
+            Some((
+                crate::app::Section::Conflicts.glyph(),
+                crate::app::Section::Conflicts.hue(&theme(cx)),
+            )),
+            "Conflicts",
+            Some(snapshot.conflicts.len().to_string()),
+            cx,
+        ));
         if groups.is_empty() {
             return root
-                .child(all_clear(
+                .child(page.child(all_clear(
                     "No conflicts",
-                    "Everything applies cleanly. Rewrites and syncs that collide land here as \
-                     items to resolve, never as a blocked command.",
+                    "Everything applies cleanly. Conflicts from rewrites and syncs will appear here.",
                     cx,
-                ))
+                )))
                 .into_any_element();
         }
-        // Block flow: see the Operations page's column.
+        // Keep each group's instructions visible while its items scroll.
         let mut column = div().w_full().pb(px(32.));
-        let mut total = 0;
         for group in &groups {
-            total += group.items.len();
-            // The group's name stays in view while its items scroll by;
-            // under it, once, what this kind of conflict is and what to do.
-            let heading = group_head(group.key.title(), Some(group.items.len()), None, cx);
-            let mut section = div().child(
-                div()
-                    .flex()
-                    .max_w(px(820.))
-                    .py(px(10.))
-                    .px(px(PAGE_PAD))
-                    .text_size(px(TEXT_S))
-                    .line_height(gpui::relative(1.5))
-                    .text_color(t.text3)
-                    .child(wrapped(group.key.blurb())),
+            let heading = group_head(
+                group.key.title(),
+                Some(group.items.len()),
+                Some(group.key.blurb().into()),
+                cx,
             );
-            section = section.child(div().h(px(1.)).bg(t.border2));
+            let mut section = div();
             for item in &group.items {
-                section = section.child(self.render_item(item, &snapshot, cx));
+                section = section.child(self.render_item(item, &snapshot, window, cx));
             }
             column = column.child(pinned(heading, section));
         }
         root.child(
-            v_flex()
-                .size_full()
-                .child(page_bar_marked(
-                    Some((
-                        crate::app::Section::Conflicts.glyph(),
-                        crate::app::Section::Conflicts.hue(&theme(cx)),
-                    )),
-                    "Conflicts",
-                    Some(total.to_string()),
-                    cx,
-                ))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            div()
-                                .id("conflicts-scroll")
-                                .size_full()
-                                .scroll_y()
-                                .track_scroll(&self.scroll)
-                                .child(column),
-                        )
-                        .child(scrollbar("conflicts-scrollbar", &self.scroll)),
-                ),
+            page.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("conflicts-scroll")
+                            .size_full()
+                            .scroll_y()
+                            .track_scroll(&self.scroll)
+                            .child(column),
+                    )
+                    .child(scrollbar("conflicts-scrollbar", &self.scroll)),
+            ),
         )
         .into_any_element()
     }

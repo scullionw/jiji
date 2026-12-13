@@ -12,13 +12,16 @@ use crate::logic::autoland::visible_jobs;
 use crate::logic::inspect::find_node;
 use crate::logic::menu::MenuAction;
 use crate::logic::palette::{
-    palette_results, CliState, GlyphTone, OpenTab, PaletteAction, PaletteContext, PaletteItem,
-    ThemeChoice,
+    change_context, palette_results, CliState, GlyphTone, OpenTab, PaletteAction, PaletteContext,
+    PaletteItem, ThemeChoice,
 };
 use crate::theme::{theme, theme_defs, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::a11y::spoken;
 use crate::ui::ScrollY as _;
-use crate::ui::{icon, kbd, truncated, InputEvent, TextInput};
+use crate::ui::{
+    h_flex, icon, kbd, mark_for, node_mark, truncated, IconName, InputEvent, Tabular as _,
+    TextInput,
+};
 use crate::views::workbench::VIEW_PRESETS;
 
 struct Palette {
@@ -232,6 +235,7 @@ impl Palette {
         &self,
         item: &PaletteItem,
         index: usize,
+        shared_hint: Option<&str>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
@@ -258,13 +262,16 @@ impl Palette {
                 .children(glyph.map(|glyph| {
                     let color = match (item.danger, active) {
                         (true, _) => t.danger,
-                        (false, true) => t.text1,
+                        (false, true) => t.accent_strong,
                         (false, false) => t.text3,
                     };
                     icon(glyph, 15., color)
                 })),
         };
-        let mut title = div().flex_shrink_0().max_w(gpui::relative(0.6));
+        let mut title = div()
+            .flex_shrink_0()
+            .max_w(gpui::relative(0.7))
+            .when(active, |el| el.font_weight(FontWeight::MEDIUM));
         if item.glyph.is_some() {
             title = title.font_family(t.mono.clone()).text_size(px(TEXT_S));
         }
@@ -280,7 +287,8 @@ impl Palette {
             .flex_row()
             .items_center()
             .gap(px(10.))
-            .h(px(32.))
+            .h(px(34.))
+            .cursor_pointer()
             .flex_shrink_0()
             .px(px(8.))
             .rounded(px(RADIUS_M))
@@ -292,17 +300,20 @@ impl Palette {
             row = row.bg(if item.danger {
                 t.danger_dim
             } else {
-                t.selected
+                t.accent_dim
             });
         }
-        row = match &item.hint {
+        let hint = item.hint.as_deref().filter(|hint| {
+            !shared_hint.is_some_and(|at| *hint == at || hint.strip_prefix("on ") == Some(at))
+        });
+        row = match hint {
             Some(hint) => row.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(px(TEXT_S))
                     .text_color(t.text3)
-                    .child(truncated(hint.clone())),
+                    .child(truncated(hint.to_owned())),
             ),
             None => row.child(div().flex_1()),
         };
@@ -325,6 +336,11 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let grouped = self.grouped(cx);
+        let model = self.app.read(cx);
+        let context = model.snapshot().and_then(|snapshot| {
+            let node = find_node(snapshot, model.ui().selected_node.as_deref()?)?;
+            Some((mark_for(snapshot, &node.id, &t), change_context(node)))
+        });
 
         let mut list = div()
             .id("palette-list")
@@ -352,20 +368,33 @@ impl Render for Palette {
         }
         for index in 0..self.items.len() {
             let item = &self.items[index];
+            let shared = context
+                .as_ref()
+                .filter(|_| grouped && item.group == "Change");
             if grouped && (index == 0 || self.items[index - 1].group != item.group) {
-                list = list.child(
-                    div()
-                        .flex_shrink_0()
-                        .pt(px(if index == 0 { 8. } else { 12. }))
-                        .px(px(8.))
-                        .pb(px(4.))
-                        .text_size(px(TEXT_XS))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text3)
-                        .child(item.group),
-                );
+                let mut head = h_flex()
+                    .flex_shrink_0()
+                    .gap(px(7.))
+                    .pt(px(if index == 0 { 7. } else { 14. }))
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(TEXT_XS))
+                    .text_color(t.text3)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text2)
+                            .child(item.group),
+                    );
+                if let Some((mark, at)) = shared {
+                    head = head
+                        .children(mark.map(|(kind, hue)| node_mark(kind, hue, 10.)))
+                        .child(div().min_w_0().child(truncated(at.clone())));
+                }
+                list = list.child(head);
             }
-            list = list.child(self.render_row(item, index, cx));
+            list = list.child(self.render_row(item, index, shared.map(|(_, at)| at.as_str()), cx));
         }
 
         // Focus stays in the field while the arrows move the highlight, so
@@ -380,16 +409,31 @@ impl Render for Palette {
             None => "No matching command".to_owned(),
         };
         let panel = super::dialog::picker(
-            ("palette", 620., 480.),
+            ("palette", IconName::Command, 620., 540.),
             &self.input,
             list,
             &self.scroll,
             Self::travel,
-            window,cx,
-        ).aria_label("Command palette")
-            .child(spoken("palette-highlight", highlighted));
+            window,
+            cx,
+        )
+        .aria_label("Command palette")
+        .when_some(self.items.get(self.active), |panel, item| {
+            let position = format!(
+                "{} of {}  ·  {}",
+                self.active + 1,
+                self.items.len(),
+                item.group
+            );
+            panel.child(super::dialog::picker_footer(
+                div().tabular().child(position),
+                Some("Select"),
+                cx,
+            ))
+        })
+        .child(spoken("palette-highlight", highlighted));
 
-        super::dialog::show_picker(panel,cx)
+        super::dialog::show_picker(panel, window, cx)
     }
 }
 

@@ -12,12 +12,12 @@ use jiji_core::snapshot::{HistorySearch, SearchHit};
 
 use crate::app::{app, AppModel};
 use crate::logic::inspect::summary_of;
-use crate::logic::search::{file_hit_label, search_status, HitTone, MIN_QUERY_LENGTH};
+use crate::logic::search::{file_hit_label, hit_path, search_status, HitTone, MIN_QUERY_LENGTH};
 use crate::logic::text::short_id;
-use crate::theme::{theme, Theme, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
+use crate::theme::{theme, RADIUS_M, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::a11y::spoken;
 use crate::ui::ScrollY as _;
-use crate::ui::{short_age, truncated, InputEvent, NodeExt as _, TextInput};
+use crate::ui::{file_icon, short_age, truncated, IconName, InputEvent, NodeExt as _, TextInput};
 
 /// The pickaxe walks and diffs history, so it fires on a settled query,
 /// not per keystroke.
@@ -219,7 +219,8 @@ impl Search {
                     .gap(px(4.))
                     .min_w_0()
                     .font_family(t.mono.clone())
-                    .child(div().min_w_0().child(truncated(file.path.clone())))
+                    .child(file_icon(&file.path, 12., cx))
+                    .child(crate::ui::file_name(hit_path(&file.path, &hit.files)))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -245,7 +246,8 @@ impl Search {
             .flex_col()
             .flex_shrink_0()
             .gap(px(2.))
-            .py(px(6.))
+            .py(px(8.))
+            .cursor_pointer()
             .px(px(8.))
             .rounded(px(RADIUS_M))
             .text_size(px(TEXT_M))
@@ -253,9 +255,17 @@ impl Search {
             .child(head)
             .child(files);
         if index == self.active {
-            row = row.bg(Theme::fade(t.text1, 0.08));
+            row = row.bg(t.accent_dim);
         }
-        row.on_mouse_move(cx.listener(move |this, _, _, cx| {
+        let paths = hit
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        row.when(!paths.is_empty(), |row| {
+            row.tooltip(crate::ui::tooltip(paths.join("\n")))
+        })
+        .on_mouse_move(cx.listener(move |this, _, _, cx| {
             if this.active != index {
                 this.active = index;
                 cx.notify();
@@ -297,9 +307,9 @@ impl Render for Search {
             let short = self.query(cx).chars().count() < MIN_QUERY_LENGTH;
             list = list.child(note(
                 if short {
-                    "Find the changes that introduced or removed a string — or touched a file"
+                    "Find changes that added or removed text, or touched a file."
                 } else {
-                    "No matching change"
+                    "No matching changes. Try a shorter phrase or part of a filename."
                 }
                 .to_owned(),
                 t.text3,
@@ -331,32 +341,29 @@ impl Render for Search {
             })
             .unwrap_or_default();
         let panel = super::dialog::picker(
-            ("history-search", 700., 520.),
+            ("history-search", IconName::Operations, 700., 520.),
             &self.input,
             list,
             &self.scroll,
             Self::travel,
-            window,cx,
-        ).aria_label("Search history")
-            .child(
-                div()
-                    .id("search-status")
-                    .status(status.clone().unwrap_or_default())
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_shrink_0()
-                    .min_h(px(28.))
-                    .px(px(16.))
-                    .border_t_1()
-                    .border_color(t.border2)
-                    .text_size(px(TEXT_XS))
-                    .text_color(t.text3)
-                    .children(status),
-            )
-            .child(spoken("search-highlight", highlighted));
+            window,
+            cx,
+        )
+        .aria_label("Search history")
+        .child(super::dialog::picker_footer(
+            div()
+                .id("search-status")
+                .status(status.clone().unwrap_or_default())
+                .child(
+                    status
+                        .unwrap_or_else(|| format!("Type at least {MIN_QUERY_LENGTH} characters")),
+                ),
+            (!self.hits().is_empty()).then_some("Open change"),
+            cx,
+        ))
+        .child(spoken("search-highlight", highlighted));
 
-        super::dialog::show_picker(panel,cx)
+        super::dialog::show_picker(panel, window, cx)
     }
 }
 

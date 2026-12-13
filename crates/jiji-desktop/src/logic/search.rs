@@ -14,6 +14,20 @@ pub enum HitTone {
     Name,
 }
 
+/// Show just the file name unless another hit shares it. In that case
+/// keep enough parent directories to tell the two apart.
+pub fn hit_path<'a>(path: &'a str, files: &[SearchFileHit]) -> &'a str {
+    for (at, _) in path.rmatch_indices('/') {
+        let tail = &path[at + 1..];
+        if !files.iter().any(|file| {
+            file.path != path && (file.path == tail || file.path.ends_with(&path[at..]))
+        }) {
+            return tail;
+        }
+    }
+    path
+}
+
 /// One file hit's compact label: the occurrence delta the change caused
 /// ("+2" introduced two, "−1" removed one), or "name" when only the file's
 /// path matched the query.
@@ -60,6 +74,25 @@ mod tests {
             removed,
             path_match: false,
         }
+    }
+
+    #[test]
+    fn repeated_file_names_keep_their_distinguishing_parent() {
+        let files = [
+            "src/lib/mod.rs",
+            "tests/lib/mod.rs",
+            "mod.rs",
+            "tests/mod.rs",
+            "src/plots.rs",
+        ]
+        .map(|path| SearchFileHit {
+            path: path.into(),
+            ..file(1, 0)
+        });
+        assert_eq!(hit_path("src/lib/mod.rs", &files), "src/lib/mod.rs");
+        assert_eq!(hit_path("mod.rs", &files), "mod.rs");
+        assert_eq!(hit_path("tests/mod.rs", &files), "tests/mod.rs");
+        assert_eq!(hit_path("src/plots.rs", &files), "plots.rs");
     }
 
     #[test]

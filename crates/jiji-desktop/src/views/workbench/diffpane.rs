@@ -12,13 +12,14 @@ use gpui::{
     div, prelude::*, px, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Window,
 };
-use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode, RegionChoice};
+use jiji_core::snapshot::{ChangeDiff, FileStatus, GraphNode, NodeKind, RegionChoice};
 
 use super::{ShownDiff, WorkbenchView};
 use crate::app::{DiffKey, DiffLayout, DiffRead, UiIntent};
-use crate::diff::model::Prepared;
+use crate::diff::model::{Prepared, HEADER_H};
 use crate::diff::view::{DiffEvent, DiffTarget, ResolveOffer};
 use crate::logic::conflicts::{can_take_side, merge_tool_label};
+use crate::logic::graph::node_row_height;
 use crate::logic::inspect::{find_node, range_compare_from, resolve_compare_from, CompareMode};
 use crate::logic::merge::{drawn_first_parent, is_clean_merge, parent_name};
 use crate::logic::text::short_id;
@@ -27,17 +28,43 @@ use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::splitter::{moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
 use crate::ui::ScrollY as _;
 use crate::ui::{
-    bounds_probe, btn, diffstat, empty_state, h_flex, icon, icon_btn, keyboard_on, lead_bar,
-    popover, ring, scrollbar, segmented, tooltip, truncated, v_flex, IconName, InputEvent,
-    NodeExt as _, Segment, Tabbable as _, TextInput,
+    all_clear, bounds_probe, btn, empty_state, file_name, h_flex, icon, icon_btn, keyboard_on,
+    lead_bar, ring, scrollbar, segmented, tooltip, tree_stat, truncated, v_flex, IconName,
+    InputEvent, NodeExt as _, Segment, Tabbable as _, TextInput,
 };
 
 pub(super) const TREE_MIN: f32 = 160.;
 pub(super) const TREE_MAX: f32 = 400.;
 const TREE_INITIAL: f32 = 220.;
-const TREE_ROW_H: f32 = 26.;
-/// Five seven-point blocks and their four gaps (`ui::diffstat`).
-const DIFFSTAT_W: f32 = 41.;
+const TREE_ROW_H: f32 = 25.;
+const TREE_PADDING: f32 = 4.;
+const TREE_MIN_H: f32 = HEADER_H + TREE_PADDING * 2. + TREE_ROW_H * 3.;
+/// Five five-point blocks and their four gaps (`ui::tree_stat`).
+const DIFFSTAT_W: f32 = 29.;
+
+/// The tree button and the jump menu describe the actual layout, while
+/// the preference survives a narrow window or a single-file change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FileTree {
+    Below,
+    Beside,
+    Hidden,
+    Unavailable(&'static str),
+}
+
+impl FileTree {
+    pub(super) fn visible(self) -> bool {
+        matches!(self, Self::Below | Self::Beside)
+    }
+
+    fn orientation(self) -> gpui::Orientation {
+        if self == Self::Below {
+            gpui::Orientation::Horizontal
+        } else {
+            gpui::Orientation::Vertical
+        }
+    }
+}
 
 gpui::actions!(
     file_tree,
@@ -89,8 +116,13 @@ pub(super) struct DiffState {
     pub(super) layout: DiffLayout,
     pub(super) ignore_whitespace: bool,
     pub(super) tree_on: bool,
+    /// An explicit request for just the files while the graph is hidden.
+    pub(super) tree_only: bool,
+    tree_beside: bool,
     pub(super) tree_width: f32,
-    tree_resizing: bool,
+    tree_height: Option<f32>,
+    tree_resizing: Option<FileTree>,
+    tree_viewport: f32,
     pub(super) tree_rows: Rc<Vec<TreeRow>>,
     pub(super) tree_collapsed: HashSet<String>,
     pub(super) tree_scroll: ScrollHandle,
@@ -113,11 +145,10 @@ pub(super) struct DiffState {
 impl DiffState {
     pub(super) fn new(
         layout: DiffLayout,
-        tree_on: bool,
-        tree_width: f32,
         find_input: Entity<TextInput>,
         tree_focus: gpui::FocusHandle,
         tree_divider: gpui::FocusHandle,
+        store: &crate::store::Store,
     ) -> Self {
         Self {
             tree_focus,
@@ -131,9 +162,18 @@ impl DiffState {
             seq: 0,
             ignore_whitespace: false,
             layout,
-            tree_on,
-            tree_width,
-            tree_resizing: false,
+            tree_on: store.pref("diff.tree").unwrap_or(true),
+            tree_only: false,
+            tree_beside: store.flag("pane.files_beside"),
+            tree_width: store
+                .pref::<f32>("pane.filetree")
+                .filter(|width| (TREE_MIN..=TREE_MAX).contains(width))
+                .unwrap_or(TREE_INITIAL),
+            tree_height: store
+                .pref::<f32>("pane.files_height")
+                .filter(|h| *h >= TREE_MIN_H),
+            tree_resizing: None,
+            tree_viewport: 0.,
             tree_rows: Rc::default(),
             tree_collapsed: HashSet::new(),
             tree_scroll: ScrollHandle::new(),
@@ -144,6 +184,41 @@ impl DiffState {
             open_conflict: None,
             pinned_to: None,
             bounds: Rc::default(),
+        }
+    }
+
+    fn side_limit(&self, width: f32) -> f32 {
+        let code = if self.layout == DiffLayout::Split {
+            800.
+        } else {
+            520.
+        };
+        (width - code - 1.).min(TREE_MAX)
+    }
+
+    fn fits_beside(&self, width: f32) -> bool {
+        self.side_limit(width) >= TREE_INITIAL
+    }
+
+    fn placement(&self, width: f32, files: usize, covered: bool, collapsed: bool) -> FileTree {
+        if covered {
+            FileTree::Unavailable("Return to the diff to see the file tree")
+        } else if files < 2 {
+            FileTree::Unavailable("The file tree appears for changes with multiple files")
+        } else if collapsed {
+            if !self.fits_beside(width) {
+                FileTree::Unavailable("Show the graph (⌘⇧B) to see files below it")
+            } else if self.tree_only {
+                FileTree::Beside
+            } else {
+                FileTree::Hidden
+            }
+        } else if !self.tree_on {
+            FileTree::Hidden
+        } else if self.tree_beside && self.fits_beside(width) {
+            FileTree::Beside
+        } else {
+            FileTree::Below
         }
     }
 
@@ -175,20 +250,6 @@ pub(super) fn status_glyph(status: FileStatus, theme: &Theme) -> (&'static str, 
 }
 
 impl WorkbenchView {
-    pub(super) fn diff_prefs(app: &crate::app::AppModel) -> (DiffLayout, bool, f32) {
-        let layout = match app.store.pref::<String>("diff.layout").as_deref() {
-            Some("split") => DiffLayout::Split,
-            _ => DiffLayout::Unified,
-        };
-        let tree_on = app.store.pref::<bool>("diff.tree").unwrap_or(true);
-        let tree_width = app
-            .store
-            .pref::<f32>("pane.filetree")
-            .filter(|width| (TREE_MIN..=TREE_MAX).contains(width))
-            .unwrap_or(TREE_INITIAL);
-        (layout, tree_on, tree_width)
-    }
-
     pub(super) fn on_diff_event(
         &mut self,
         event: &DiffEvent,
@@ -580,10 +641,23 @@ impl WorkbenchView {
         cx.notify();
     }
 
-    pub(super) fn set_tree(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.diff.tree_on = on;
-        self.app
-            .update(cx, |model, _| model.store.set_pref("diff.tree", &on));
+    fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        if self.app.read(cx).graph_collapsed {
+            self.diff.tree_only = !self.diff.tree_only;
+        } else {
+            self.diff.tree_on = !self.diff.tree_on;
+            self.app.update(cx, |model, _| {
+                model.store.set_pref("diff.tree", &self.diff.tree_on)
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dock_tree(&mut self, beside: bool, cx: &mut Context<Self>) {
+        self.diff.tree_beside = beside;
+        self.app.update(cx, |model, _| {
+            model.store.set_pref("pane.files_beside", &beside)
+        });
         cx.notify();
     }
 
@@ -668,7 +742,7 @@ impl WorkbenchView {
     ) {
         match intent {
             UiIntent::Layout(layout) => self.set_layout(layout, cx),
-            UiIntent::FileTree => self.set_tree(!self.diff.tree_on, cx),
+            UiIntent::FileTree => self.toggle_tree(cx),
             UiIntent::Conflict(path) => {
                 self.show_editable_diff(cx);
                 if let Some(key) = &self.diff.want {
@@ -688,51 +762,158 @@ impl WorkbenchView {
         }
     }
 
-    fn drag_tree_divider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.diff.tree_resizing {
-            return;
+    /// Keep the two lists together if the whole graph fits. Otherwise
+    /// give the files only the space their rows need, up to two fifths
+    /// of the pane. Folding folders never moves the divider.
+    fn automatic_tree_height(&self, space: f32) -> f32 {
+        let rows = &self.model.rows;
+        if self.mode == super::WorkbenchMode::Graph
+            && !self.snapshot.truncated
+            && !self.snapshot.workstreams.is_empty()
+            && rows.len() as f32 * super::ELISION_ROW_HEIGHT <= space
+        {
+            let graph =
+                2. * super::GRAPH_PAD_Y + rows.iter().map(|row| self.row_height(row)).sum::<f32>();
+            if space - graph >= space / 3. {
+                return space - graph;
+            }
         }
+        let natural = HEADER_H + 2. * TREE_PADDING + self.diff.tree_rows.len() as f32 * TREE_ROW_H;
+        natural.min((space * 0.40).round())
+    }
+
+    fn tree_size(&self, place: FileTree) -> (f32, f32, f32) {
+        if place == FileTree::Below {
+            let space = self.workbench_height - crate::theme::TOOLBAR_H - 1.;
+            let max =
+                (space - 2. * super::GRAPH_PAD_Y - 6. * node_row_height(self.density)).max(0.);
+            let min = TREE_MIN_H.min(max);
+            let height = self
+                .diff
+                .tree_height
+                .unwrap_or_else(|| self.automatic_tree_height(space));
+            (height.clamp(min, max), min, max)
+        } else {
+            let max = self.diff.side_limit(self.diff_width).max(TREE_MIN);
+            (self.diff.tree_width.min(max), TREE_MIN, max)
+        }
+    }
+
+    fn size_tree(&mut self, place: FileTree, size: f32) {
+        let (_, min, max) = self.tree_size(place);
+        let size = size.round().clamp(min, max);
+        if place == FileTree::Below {
+            self.diff.tree_height = Some(size);
+        } else {
+            self.diff.tree_width = size;
+        }
+    }
+
+    pub(super) fn drag_tree_divider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(place) = self.diff.tree_resizing else {
+            return;
+        };
         if event.pressed_button != Some(MouseButton::Left) {
             self.end_tree_resize(cx);
             return;
         }
-        let left: f32 = self.diff.bounds.get().left().into();
-        let x: f32 = event.position.x.into();
-        self.diff.tree_width = (x - left).clamp(TREE_MIN, TREE_MAX);
+        let size = if place == FileTree::Below {
+            self.bounds.get().bottom() - event.position.y
+        } else {
+            event.position.x - self.diff.bounds.get().left()
+        };
+        self.size_tree(place, size.into());
         cx.notify();
     }
 
-    fn end_tree_resize(&mut self, cx: &mut Context<Self>) {
-        if !self.diff.tree_resizing {
-            return;
+    pub(super) fn end_tree_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(place) = self.diff.tree_resizing.take() {
+            self.keep_tree_size(place, cx);
         }
-        self.diff.tree_resizing = false;
-        self.keep_tree_width(cx);
     }
 
-    /// The tree's divider moved from the keyboard.
-    fn nudge_tree(&mut self, by: f32, cx: &mut Context<Self>) {
-        self.diff.tree_width = moved(self.diff.tree_width, TREE_MIN, TREE_MAX, by);
-        self.keep_tree_width(cx);
+    fn nudge_tree(&mut self, place: FileTree, by: f32, cx: &mut Context<Self>) {
+        let (size, min, max) = self.tree_size(place);
+        self.size_tree(place, moved(size, min, max, by));
+        self.keep_tree_size(place, cx);
     }
 
-    fn keep_tree_width(&mut self, cx: &mut Context<Self>) {
-        let width = self.diff.tree_width.round();
-        self.app
-            .update(cx, |model, _| model.store.set_pref("pane.filetree", &width));
+    fn keep_tree_size(&mut self, place: FileTree, cx: &mut Context<Self>) {
+        self.app.update(cx, |model, _| {
+            if place == FileTree::Below {
+                if let Some(height) = self.diff.tree_height {
+                    model.store.set_pref("pane.files_height", &height);
+                } else {
+                    model.store.clear_pref("pane.files_height");
+                }
+            } else {
+                model.store.set_pref("pane.filetree", &self.diff.tree_width);
+            }
+        });
         cx.notify();
+    }
+
+    fn tree_divider(
+        &self,
+        place: FileTree,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (size, min, max) = self.tree_size(place);
+        let press = cx.listener(move |this: &mut Self, _: &MouseDownEvent, _, cx| {
+            this.diff.tree_resizing = Some(place);
+            cx.notify();
+        });
+        let click = cx.listener(move |this: &mut Self, event: &gpui::ClickEvent, _, cx| {
+            if event.click_count() == 2 {
+                if place == FileTree::Below {
+                    this.diff.tree_height = None;
+                } else {
+                    this.diff.tree_width = TREE_INITIAL;
+                }
+                this.keep_tree_size(place, cx);
+            }
+        });
+        splitter(
+            "tree-divider",
+            "Resize file tree",
+            &self.diff.tree_divider,
+            place.orientation(),
+            size,
+            min,
+            max,
+            self.diff.tree_resizing == Some(place),
+            window,
+            cx,
+            |grip| grip.on_mouse_down(MouseButton::Left, press).on_click(click),
+        )
+        .debug_selector(|| "tree-divider".into())
+        .on_action(cx.listener(move |this, _: &Narrower, _, cx| this.nudge_tree(place, -STEP, cx)))
+        .on_action(cx.listener(move |this, _: &Wider, _, cx| this.nudge_tree(place, STEP, cx)))
+        .on_action(cx.listener(move |this, _: &Narrowest, _, cx| {
+            this.nudge_tree(place, f32::NEG_INFINITY, cx)
+        }))
+        .on_action(
+            cx.listener(move |this, _: &Widest, _, cx| this.nudge_tree(place, f32::INFINITY, cx)),
+        )
     }
 
     // ── Rendering ──
 
-    pub(super) fn diff_toggles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn diff_toggles(
+        &mut self,
+        tree: FileTree,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ignore = self.diff.ignore_whitespace;
         let spaces = icon_btn("ignore-whitespace", IconName::Space)
             .size(24., 14.)
             .on(ignore)
             .pressed(ignore)
             .disabled(self.header.tray == super::header::Tray::Split)
-            .tooltip(if ignore {
+            .tooltip(if self.header.tray == super::header::Tray::Split {
+                "Splitting needs all whitespace changes visible"
+            } else if ignore {
                 "Show whitespace changes"
             } else {
                 "Ignore whitespace changes (read only)"
@@ -742,17 +923,19 @@ impl WorkbenchView {
                 this.sync_diff(cx);
                 cx.notify();
             }));
-        let on = self.diff.tree_on;
+        let on = tree.visible();
         let tree = icon_btn("toggle-tree", IconName::ListTree)
-            .size(24., 13.)
+            .size(24., 14.)
+            .label("File tree")
             .on(on)
             .pressed(on)
-            .tooltip(if on {
-                "Hide the file tree"
-            } else {
-                "Show the file tree"
+            .disabled(matches!(tree, FileTree::Unavailable(_)))
+            .tooltip(match tree {
+                FileTree::Below | FileTree::Beside => "Hide the file tree",
+                FileTree::Hidden => "Show the file tree",
+                FileTree::Unavailable(reason) => reason,
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.set_tree(!on, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx)));
         let wrap = self.surface.read(cx).wrap;
         let wrapping = icon_btn("soft-wrap", IconName::Wrap)
             .size(24., 14.)
@@ -915,9 +1098,77 @@ impl WorkbenchView {
         self.open_diff_menu(position, target, window, cx);
     }
 
-    fn render_tree(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Fold only the outer folders. Opening one again reveals its files.
+    fn fold_tree(&mut self, fold: bool, cx: &mut Context<Self>) {
+        self.diff.tree_collapsed.clear();
+        if fold {
+            for row in self.diff.tree_rows.iter() {
+                if let TreeRow::Dir(dir) = row {
+                    if dir.depth == 0 {
+                        self.diff.tree_collapsed.insert(dir.path.clone());
+                    }
+                }
+            }
+        }
+        self.diff.tree_cursor = None;
+        self.diff.tree_revealed = None;
+        cx.notify();
+    }
+
+    fn render_tree(
+        &mut self,
+        place: FileTree,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = theme(cx);
         let rows = self.diff.tree_rows.clone();
+        let can_dock = !self.app.read(cx).graph_collapsed && self.diff.fits_beside(self.diff_width);
+        let folders = rows.iter().any(|row| matches!(row, TreeRow::Dir(_)));
+        let room = width - 12. - (can_dock as u8 + folders as u8) as f32 * 24.;
+        let mut head = h_flex()
+            .h(px(HEADER_H))
+            .flex_shrink_0()
+            .px(px(6.))
+            .bg(t.file_head)
+            .border_b_1()
+            .border_color(t.border2)
+            .text_size(px(TEXT_S))
+            .children(self.render_files_menu(Some(room), window, cx))
+            .child(div().flex_1());
+        if folders {
+            let fold = self.diff.tree_collapsed.is_empty();
+            let (glyph, tip) = if fold {
+                (IconName::CollapseFolders, "Collapse all folders")
+            } else {
+                (IconName::ExpandFolders, "Expand all folders")
+            };
+            head = head.child(
+                div().debug_selector(|| "fold-tree".into()).child(
+                    icon_btn("fold-tree", glyph)
+                        .size(24., 15.)
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, _, cx| this.fold_tree(fold, cx))),
+                ),
+            );
+        }
+        if can_dock {
+            let beside = place == FileTree::Below;
+            let (glyph, tip) = if beside {
+                (IconName::FilesBeside, "Move files next to the diff")
+            } else {
+                (IconName::FilesBelow, "Move files below the graph")
+            };
+            head = head.child(
+                div().debug_selector(|| "dock-tree".into()).child(
+                    icon_btn("dock-tree", glyph)
+                        .size(24., 15.)
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, _, cx| this.dock_tree(beside, cx))),
+                ),
+            );
+        }
         let active_path = self
             .surface
             .read(cx)
@@ -947,18 +1198,31 @@ impl WorkbenchView {
             .clone()
             .unwrap_or_else(|| active.clone());
         let ringed = keyboard_on(&self.diff.tree_focus, window);
-        // Counts close each row as the five-block diffstat, in a column of
-        // its own so names keep one width; the numbers are in the tooltip.
+        // Keep a fixed right edge for the five-block diffstat, with exact
+        // counts where they leave enough room for a useful filename.
+        let counts = width >= 310.;
         let stat = |added: u32, removed: u32| {
-            div()
-                .w(px(DIFFSTAT_W))
+            let number = |sign: &str, n: u32, color| {
+                (counts && n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+            };
+            h_flex()
                 .flex_shrink_0()
-                .when(added + removed > 0, |el| {
-                    el.child(diffstat(added, removed, cx))
-                })
+                .gap(px(6.))
+                .font_family(t.mono.clone())
+                .text_size(px(TEXT_XS))
+                .children(number("+", added, t.add_fg))
+                .children(number("−", removed, t.del_fg))
+                .child(
+                    div()
+                        .w(px(DIFFSTAT_W))
+                        .when(added > 0 || removed > 0, |el| {
+                            el.child(tree_stat(added, removed, cx))
+                        }),
+                )
         };
         let mut tree = div()
             .id("file-tree")
+            .debug_selector(|| "file-tree".into())
             .role(gpui::Role::Tree)
             .aria_label("Changed files")
             .key_context("FileTree")
@@ -973,12 +1237,14 @@ impl WorkbenchView {
                 cx.listener(|this, _: &TreeActivate, _, cx| this.tree_key(TreeKey::Activate, cx)),
             )
             .size_full()
-            .pt(px(4.))
-            .pb(px(24.))
+            .py(px(TREE_PADDING))
             .scroll_y()
             .track_scroll(&self.diff.tree_scroll);
         for (ix, row) in visible.into_iter().enumerate() {
-            let depth = row.depth();
+            // Leave room for a name even in deep directories on a narrow tree.
+            let depth = row
+                .depth()
+                .min(((width - if counts { 206. } else { 136. }) / 14.) as usize);
             let mut guides = h_flex().flex_shrink_0().h_full();
             for _ in 0..depth {
                 // One cell per ancestor level, each threading a hairline
@@ -999,7 +1265,7 @@ impl WorkbenchView {
             let base = h_flex()
                 .id(("tree-row", ix))
                 .role(gpui::Role::TreeItem)
-                .aria_level(depth + 1)
+                .aria_level(row.depth() + 1)
                 .aria_selected(active == row.path())
                 .when(focused && here, |el| el.aria_active_descendant())
                 .when(ringed && here, |el| el.shadow(ring(t.accent)))
@@ -1007,8 +1273,8 @@ impl WorkbenchView {
                 .w_full()
                 .h(px(TREE_ROW_H))
                 .pl(px(8.))
-                .pr(px(10.))
-                .text_size(px(TEXT_M))
+                .pr(px(12.))
+                .text_size(px(TEXT_S))
                 .cursor_pointer()
                 .child(guides);
             let el = match row {
@@ -1043,6 +1309,7 @@ impl WorkbenchView {
                             div()
                                 .ml(px(5.))
                                 .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.text2)
                                 .child(truncated(dir.label.clone())),
                         );
@@ -1063,7 +1330,7 @@ impl WorkbenchView {
                         );
                     }
                     if active == dir.path {
-                        el.bg(t.selected).child(lead_bar(cx))
+                        el.bg(t.accent_dim).child(lead_bar(cx))
                     } else {
                         el.hover(|style| style.bg(t.bg_hover))
                     }
@@ -1094,12 +1361,11 @@ impl WorkbenchView {
                                 .child(crate::ui::file_icon(&file.name, 14., cx)),
                         )
                         .child(
-                            div()
+                            file_name(&file.name)
                                 .ml(px(5.))
-                                .min_w_0()
-                                .text_color(if gone { t.text2 } else { t.text1 })
+                                .text_color(if gone { t.text3 } else { t.text1 })
                                 .when(gone, |el| el.line_through())
-                                .child(truncated(file.name.clone())),
+                                .when(active == file.path, |el| el.font_weight(FontWeight::MEDIUM)),
                         );
                     if file.has_conflict {
                         el = el.child(div().ml(px(6.)).child(crate::ui::dot(t.danger, 5.)));
@@ -1123,7 +1389,7 @@ impl WorkbenchView {
                             .child(stat(file.added, file.removed)),
                     );
                     if active == file.path {
-                        el.bg(t.selected).child(lead_bar(cx))
+                        el.bg(t.accent_dim).child(lead_bar(cx))
                     } else {
                         el.hover(|style| style.bg(t.bg_hover))
                     }
@@ -1140,16 +1406,19 @@ impl WorkbenchView {
                 }),
             ));
         }
-        div()
-            .relative()
-            .size_full()
-            .child(tree)
-            .child(scrollbar("file-tree-scrollbar", &self.diff.tree_scroll))
+        v_flex().size_full().bg(t.gutter_surface).child(head).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(tree)
+                .child(scrollbar("file-tree-scrollbar", &self.diff.tree_scroll)),
+        )
     }
 
-    /// The find bar floats over the surface's top-right, clear of the
-    /// pinned file headers. Enter/⇧Enter cycle, esc closes.
-    fn render_find_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The find controls occupy the header's existing space. Enter and
+    /// Shift-Enter cycle, Escape restores the change details.
+    fn render_find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (current, count) = self.surface.read(cx).find_position();
         let typed = !self.diff.find_input.read(cx).is_empty();
@@ -1167,25 +1436,29 @@ impl WorkbenchView {
                 .disabled(!enabled)
                 .tooltip(tip)
         };
-        popover(cx)
+        let focused = self.diff.find_input.read(cx).is_focused(window);
+        h_flex()
             .id("find-bar")
+            .debug_selector(|| "find-bar".into())
             .role(gpui::Role::Search)
             .aria_label("Find in diff")
             .key_context("FindBar")
-            .absolute()
-            .top(px(8.))
-            .right(px(16.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .h(px(32.))
-            .pl(px(10.))
-            .pr(px(4.))
+            .w_full()
+            .min_w_0()
+            .gap(px(4.))
+            .h(px(25.))
+            .pl(px(7.))
+            .pr(px(2.))
+            .bg(t.bg_well)
+            .rounded(px(RADIUS_S))
+            .border_1()
+            .border_color(if focused { t.accent } else { t.border1 })
             .child(icon(IconName::Search, 12., t.text3))
             .child(
                 div()
-                    .w(px(180.))
+                    .flex_1()
+                    .min_w_0()
+                    .ml(px(3.))
                     .flex()
                     .text_size(px(TEXT_M))
                     .line_height(px(20.))
@@ -1249,6 +1522,33 @@ impl WorkbenchView {
         crate::ui::motion::breathing("diff-skeleton", el)
     }
 
+    fn render_clean_copy(&self, cx: &mut Context<Self>) -> Div {
+        let state = all_clear(
+            "Working copy is clean",
+            "Edit files in this workspace to see your changes here.",
+            cx,
+        )
+        .debug_selector(|| "clean-working-copy".into());
+        let model = self.app.read(cx);
+        let Some(editor) = model.editor_choices().into_iter().next() else {
+            return state;
+        };
+        let app = self.app.clone();
+        let path = self.snapshot.repo_path.clone();
+        state.child(
+            div().mt(px(16.)).child(
+                btn("clean-open-editor", format!("Open in {}", editor.label))
+                    .icon(IconName::Code)
+                    .tooltip(format!("Open {path} in {}", editor.label))
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |model, cx| {
+                            model.open_in_editor(editor.id, path.clone(), None, cx)
+                        });
+                    }),
+            ),
+        )
+    }
+
     /// The diff pane for a merge that changes nothing of its own: an
     /// empty diff here is the merge having gone cleanly, and reads as
     /// nothing having happened unless it is said. What the merge brought
@@ -1283,15 +1583,46 @@ impl WorkbenchView {
         )
     }
 
+    /// A layout change can remove the control that owned the keys. In a
+    /// full-width workbench the diff is also the default when returning
+    /// from another section. Editors and search fields keep their focus.
+    fn focus_visible_pane(
+        &self,
+        files: bool,
+        code: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let collapsed = self.app.read(cx).graph_collapsed;
+        if !collapsed && files && code {
+            return;
+        }
+        let surface = self.surface.focus_handle(cx);
+        let left_graph = collapsed
+            && (self.navigation_focus.contains_focused(window, cx)
+                || self.divider_focus.is_focused(window));
+        let left_tree = !files
+            && (self.diff.tree_focus.is_focused(window)
+                || self.diff.tree_divider.is_focused(window));
+        if left_graph
+            || left_tree
+            || (!code && surface.is_focused(window))
+            || (collapsed && code && self.focus.is_focused(window))
+        {
+            window.focus(if code { &surface } else { &self.focus }, cx);
+        }
+    }
+
     pub(super) fn render_diff_pane(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Option<(f32, AnyElement)>) {
         let t = theme(cx);
         let (range, node) = self.subject(cx);
         let Some(node_id) = node else {
-            return self.render_inspector(window, cx).into_any_element();
+            self.focus_visible_pane(false, false, window, cx);
+            return (self.render_inspector(window, cx).into_any_element(), None);
         };
         let picks = self.split_picks();
         self.surface
@@ -1300,16 +1631,6 @@ impl WorkbenchView {
             .as_ref()
             .and_then(|ids| ids.last())
             .unwrap_or(&node_id);
-        let header = self.render_change_header(root, window, cx);
-        // Below these widths the tree would squeeze the diff into a ribbon
-        // (side-by-side needs room for two columns of code); it steps
-        // aside.
-        let narrow = self.diff_width
-            < if self.diff.layout == DiffLayout::Split {
-                1040.
-            } else {
-                760.
-            };
         let current = self.diff.current().cloned();
         // What the body renders. While a switch's fetch is in flight the
         // previous diff stays on screen (dimmed) instead of blanking to
@@ -1323,9 +1644,24 @@ impl WorkbenchView {
         } else {
             self.diff.loaded.as_ref().map(|(_, diff)| diff.clone())
         };
-        let tree_visible = self.diff.tree_on
-            && !narrow
-            && displayed.as_ref().is_some_and(|diff| diff.files.len() > 1);
+        let over = if range.is_none() {
+            self.render_annotate(window, cx)
+                .or_else(|| self.render_evolution(window, cx))
+        } else {
+            None
+        };
+        let covered = over.is_some();
+        let files = displayed.as_ref().map_or(0, |diff| diff.files.len());
+        let tree = self.diff.placement(
+            self.diff_width,
+            files,
+            covered,
+            self.app.read(cx).graph_collapsed,
+        );
+        self.focus_visible_pane(tree.visible(), !covered && files > 0, window, cx);
+        let find = (self.diff.find_open && !covered)
+            .then(|| self.render_find_bar(window, cx).into_any_element());
+        let header = self.render_change_header(root, tree, find, window, cx);
         let node = crate::logic::inspect::find_node(&self.snapshot, &node_id);
 
         let body: AnyElement = match &displayed {
@@ -1340,6 +1676,15 @@ impl WorkbenchView {
                 let merge = node.filter(|node| own_diff && is_clean_merge(node));
                 let state = match merge {
                     Some(merge) => self.render_clean_merge(merge, cx),
+                    None if own_diff
+                        && node.is_some_and(|node| {
+                            node.kind == NodeKind::WorkingCopy
+                                && node.is_empty
+                                && !node.has_conflict
+                        }) =>
+                    {
+                        self.render_clean_copy(cx)
+                    }
                     None => empty_state(
                         IconName::Commit,
                         "No file changes",
@@ -1398,64 +1743,50 @@ impl WorkbenchView {
             .min_h_0()
             .flex()
             .flex_row()
-            .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_tree_divider(event, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.end_tree_resize(cx)),
-            )
             .child(bounds_probe(self.diff.bounds.clone()));
-        if tree_visible {
-            let resizing = self.diff.tree_resizing;
-            let press = cx.listener(|this: &mut Self, _: &MouseDownEvent, _, cx| {
-                this.diff.tree_resizing = true;
-                cx.notify();
-            });
+        let mut below = None;
+        let (size, _, _) = self.tree_size(tree);
+        let viewport = match tree {
+            FileTree::Below => size,
+            FileTree::Beside => self.workbench_height,
+            _ => 0.,
+        };
+        if self.diff.tree_viewport != viewport {
+            self.diff.tree_viewport = viewport;
+            self.diff.tree_revealed = None;
+        }
+        if tree == FileTree::Below {
+            let panel = v_flex()
+                .w_full()
+                .h(px(size + 1.))
+                .flex_shrink_0()
+                .child(self.tree_divider(tree, window, cx))
+                .child(div().flex_1().min_h_0().child(self.render_tree(
+                    tree,
+                    self.shown_width(),
+                    window,
+                    cx,
+                )));
+            below = Some((size + 1., panel.into_any_element()));
+        } else if tree == FileTree::Beside {
             surface_area = surface_area
                 .child(
                     div()
-                        .w(px(self.diff.tree_width))
+                        .w(px(size))
                         .flex_shrink_0()
                         .h_full()
-                        .child(self.render_tree(window, cx)),
+                        .child(self.render_tree(tree, size, window, cx)),
                 )
-                .child(
-                    splitter(
-                        "tree-divider",
-                        "Resize file tree",
-                        &self.diff.tree_divider,
-                        self.diff.tree_width,
-                        TREE_MIN,
-                        TREE_MAX,
-                        resizing,
-                        window,
-                        cx,
-                        |grip| grip.on_mouse_down(MouseButton::Left, press),
-                    )
-                    .on_action(cx.listener(|this, _: &Narrower, _, cx| this.nudge_tree(-STEP, cx)))
-                    .on_action(cx.listener(|this, _: &Wider, _, cx| this.nudge_tree(STEP, cx)))
-                    .on_action(cx.listener(|this, _: &Narrowest, _, cx| {
-                        this.nudge_tree(f32::NEG_INFINITY, cx)
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &Widest, _, cx| this.nudge_tree(f32::INFINITY, cx)),
-                    ),
-                );
+                .child(self.tree_divider(tree, window, cx));
         }
-        let mut right = div().relative().flex_1().min_w_0().h_full().child(body);
-        if self.diff.find_open {
-            right = right.child(self.render_find_bar(cx));
-        }
+        let right = div()
+            .debug_selector(|| "diff-viewport".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(body);
         surface_area = surface_area.child(right);
-        // A reading pane over the diff takes its place while open.
-        let over = if range.is_none() {
-            match self.render_annotate(window, cx) {
-                Some(pane) => Some(pane),
-                None => self.render_evolution(window, cx),
-            }
-        } else {
-            None
-        };
-        let covered = over.is_some();
         let surface_area = match over {
             Some(pane) => pane,
             None => surface_area.into_any_element(),
@@ -1540,6 +1871,6 @@ impl WorkbenchView {
                     ),
             );
         }
-        pane.child(surface_area).into_any_element()
+        (pane.child(surface_area).into_any_element(), below)
     }
 }

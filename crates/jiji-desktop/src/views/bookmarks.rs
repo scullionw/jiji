@@ -313,17 +313,19 @@ impl BookmarksView {
                     .border_t_1()
                     .border_color(t.border2)
                     .text_color(t.text2)
-                    .child(checkbox(
-                        "cleanup-also-remote",
-                        "Also delete tracked ones on their remote",
-                        Some(self.also_remote),
-                        cx,
-                        cx.listener(|this, _, _, cx| {
-                            this.also_remote = !this.also_remote;
-                            cx.notify();
-                        }),
-                    ))
-                    .child("Also delete tracked ones on their remote"),
+                    .child(
+                        checkbox(
+                            "cleanup-also-remote",
+                            "Also delete tracked ones on their remote",
+                            Some(self.also_remote),
+                            cx,
+                            cx.listener(|this, _, _, cx| {
+                                this.also_remote = !this.also_remote;
+                                cx.notify();
+                            }),
+                        )
+                        .child("Also delete tracked ones on their remote"),
+                    ),
             );
         }
         let count = merged

@@ -68,15 +68,24 @@ pub fn middot(cx: &App) -> Div {
 /// The five-block diffstat beside a "+a −r" count: the split between
 /// lines added and removed, read before the numbers are.
 pub fn diffstat(added: u32, removed: u32, cx: &App) -> Div {
+    stat_blocks(added, removed, 7., 1.5, cx)
+}
+
+/// In the file tree the blocks share a column with even very deep paths.
+pub fn tree_stat(added: u32, removed: u32, cx: &App) -> Div {
+    stat_blocks(added, removed, 5., 1., cx)
+}
+
+fn stat_blocks(added: u32, removed: u32, size: f32, gap: f32, cx: &App) -> Div {
     let t = theme(cx);
     let mut row = div()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(1.5));
+        .gap(px(gap));
     for block in diffstat_blocks(added, removed) {
-        row = row.child(div().size(px(7.)).rounded(px(1.5)).bg(match block {
+        row = row.child(div().size(px(size)).rounded(px(1.)).bg(match block {
             Block::Added => t.add_fg,
             Block::Removed => t.del_fg,
             Block::Unchanged => t.border1,

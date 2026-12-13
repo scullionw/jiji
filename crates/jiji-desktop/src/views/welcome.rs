@@ -12,6 +12,7 @@ use crate::theme::{
     theme, Theme, RADIUS_L, RADIUS_M, RADIUS_S, STATUSBAR_H, TEXT_L, TEXT_M, TEXT_S, TEXT_XL,
     TEXT_XS, TITLEBAR_H,
 };
+use crate::ui::focus::FocusRow;
 use crate::ui::ScrollY as _;
 use crate::ui::{
     btn, h_flex, icon, kbd, ring, scrollbar, tooltip, truncated, v_flex, wrapped, IconName,
@@ -44,134 +45,110 @@ pub(super) fn short_path(path: &str) -> String {
     path.to_owned()
 }
 
-/// The map the app draws, told left to right: a trunk of history, one
-/// line that branched and landed, the working line with you on it, and one
-/// more under way. Drawn in the palette's own lane hues.
+/// A small horizontal version of the graph. Its tracks pass behind the
+/// app mark and use the current palette, including during a theme change.
 fn transit_map(t: &Theme) -> impl IntoElement {
-    const W: f32 = 640.;
-    const H: f32 = 132.;
-    let trunk = Theme::blend(t.text3, 0.7, t.bg1);
-    let (landed, working, other) = (t.lane(1), t.lane(0), t.lane(4));
-    let (wc, bg) = (t.working_copy, t.bg1);
-    canvas(
+    const W: f32 = 624.;
+    const H: f32 = 128.;
+    let (bg, grid, trunk) = (t.bg1, t.border1, Theme::blend(t.text3, 0.65, t.bg1));
+    let (working, landed, other, wc) = (t.lane(0), t.lane(1), t.lane(4), t.working_copy);
+    let tracks = canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, (), window, _| {
             let o = bounds.origin;
             let at = |x: f32, y: f32| -> Point<Pixels> { point(o.x + px(x), o.y + px(y)) };
-            let line = |window: &mut Window, color: Hsla, dashed: bool, points: &[(f32, f32)]| {
-                let mut builder = PathBuilder::stroke(px(3.));
-                if dashed {
-                    builder = builder.dash_array(&[px(3.), px(4.)]);
+            let disc =
+                |x: f32, y: f32, r: f32| Bounds::from_corners(at(x - r, y - r), at(x + r, y + r));
+            for i in 1..39 {
+                for j in 1..8 {
+                    let center = disc(i as f32 * 16., j as f32 * 16., 0.8);
+                    window.paint_quad(fill(center, grid).corner_radii(px(1.)));
                 }
-                builder.move_to(at(points[0].0, points[0].1));
-                for pair in points[1..].chunks(1) {
-                    builder.line_to(at(pair[0].0, pair[0].1));
+            }
+            let track = |window: &mut Window, color: Hsla, points: &[(f32, f32)]| {
+                let mut line = PathBuilder::stroke(px(3.));
+                line.move_to(at(points[0].0, points[0].1));
+                for pair in points.windows(2) {
+                    let [(x, y), (end, level)] = [pair[0], pair[1]];
+                    let mid = (x + end) / 2.;
+                    if y == level {
+                        line.line_to(at(end, level));
+                    } else {
+                        line.cubic_bezier_to(at(end, level), at(mid, y), at(mid, level));
+                    }
                 }
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            // An S-bend between two tracks, as the graph draws lane changes.
-            let bend = |window: &mut Window, color: Hsla, from: (f32, f32), to: (f32, f32)| {
-                let mid = (from.0 + to.0) / 2.;
-                let mut builder = PathBuilder::stroke(px(3.));
-                builder.move_to(at(from.0, from.1));
-                builder.cubic_bezier_to(at(to.0, to.1), at(mid, from.1), at(mid, to.1));
-                if let Ok(path) = builder.build() {
+                if let Ok(path) = line.build() {
                     window.paint_path(path, color);
                 }
             };
             let station = |window: &mut Window, color: Hsla, x: f32, y: f32| {
-                let r = 6.;
                 window.paint_quad(quad(
-                    Bounds::from_corners(at(x - r, y - r), at(x + r, y + r)),
-                    px(r),
+                    disc(x, y, 6.),
+                    px(6.),
                     bg,
                     px(2.5),
                     color,
                     BorderStyle::Solid,
                 ));
             };
-            let diamond = |window: &mut Window, x: f32, y: f32| {
-                let d = 6.;
-                let mut builder = PathBuilder::fill();
-                builder.move_to(at(x, y - d));
-                builder.line_to(at(x + d, y));
-                builder.line_to(at(x, y + d));
-                builder.line_to(at(x - d, y));
-                builder.close();
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, trunk);
-                }
-            };
-            let (base, mid_track, top_track) = (112., 72., 28.);
-
-            // The trunk, its far history and its future dashed.
-            line(window, trunk, true, &[(0., base), (36., base)]);
-            line(window, trunk, false, &[(36., base), (W - 36., base)]);
-            line(window, trunk, true, &[(W - 36., base), (W, base)]);
-
-            // A line that branched and landed.
-            bend(window, landed, (104., base), (158., mid_track));
-            line(
+            track(window, trunk, &[(32., 96.), (592., 96.)]);
+            track(
                 window,
                 landed,
-                false,
-                &[(158., mid_track), (290., mid_track)],
+                &[(80., 96.), (144., 64.), (384., 64.), (448., 96.)],
             );
-            bend(window, landed, (290., mid_track), (344., base));
-            // The working line: you are at its head.
-            bend(window, working, (236., base), (290., top_track));
-            line(
-                window,
-                working,
-                false,
-                &[(290., top_track), (484., top_track)],
-            );
-            // One more under way.
-            bend(window, other, (404., base), (458., mid_track));
-            line(
-                window,
-                other,
-                false,
-                &[(458., mid_track), (530., mid_track)],
-            );
-
-            for x in [104., 236., 344., 404., 560.] {
-                diamond(window, x, base);
+            track(window, working, &[(160., 96.), (224., 32.), (496., 32.)]);
+            track(window, other, &[(432., 96.), (496., 64.), (544., 64.)]);
+            for x in [80., 160., 432., 544.] {
+                let mut mark = PathBuilder::fill();
+                mark.move_to(at(x, 89.));
+                mark.line_to(at(x + 7., 96.));
+                mark.line_to(at(x, 103.));
+                mark.line_to(at(x - 7., 96.));
+                mark.close();
+                if let Ok(path) = mark.build() {
+                    window.paint_path(path, trunk);
+                }
             }
-            for x in [184., 226.] {
-                station(window, landed, x, mid_track);
+            for x in [144., 240., 384.] {
+                station(window, landed, x, 64.);
             }
-            for x in [316., 372., 428.] {
-                station(window, working, x, top_track);
+            for x in [224., 416.] {
+                station(window, working, x, 32.);
             }
-            for x in [484., 530.] {
-                station(window, other, x, mid_track);
+            for x in [496., 544.] {
+                station(window, other, x, 64.);
             }
-            // You are here.
-            let (x, y) = (484., top_track);
-            let r = 7.5;
             window.paint_quad(quad(
-                Bounds::from_corners(at(x - r, y - r), at(x + r, y + r)),
-                px(r),
+                disc(496., 32., 8.),
+                px(8.),
                 bg,
                 px(2.5),
                 wc,
                 BorderStyle::Solid,
             ));
-            window.paint_quad(
-                fill(
-                    Bounds::from_corners(at(x - 3.5, y - 3.5), at(x + 3.5, y + 3.5)),
-                    wc,
-                )
-                .corner_radii(px(3.5)),
-            );
+            window.paint_quad(fill(disc(496., 32., 4.), wc).corner_radii(px(4.)));
         },
     )
-    .w(px(W))
-    .h(px(H))
-    .flex_shrink_0()
+    .absolute()
+    .size_full();
+    h_flex()
+        .relative()
+        .w(px(W))
+        .h(px(H))
+        .flex_shrink_0()
+        .justify_center()
+        .child(tracks)
+        .child(emblem(t, 80.))
+}
+
+fn emblem(t: &Theme, size: f32) -> gpui::Div {
+    h_flex()
+        .size(px(size))
+        .justify_center()
+        .rounded(px(size * 0.24))
+        .bg(t.accent)
+        .child(icon(IconName::Logo, size * 0.76, t.accent_contrast))
 }
 
 /// "just now", "5m ago", "3h ago", "2d ago" for a unix-ms instant.
@@ -216,97 +193,101 @@ impl Render for WelcomeView {
 
         let open_app = self.app.clone();
         let palette_app = self.app.clone();
+        let actions = h_flex()
+            .gap(px(10.))
+            .justify_center()
+            .child(
+                btn(
+                    "open-repo",
+                    if opening {
+                        "Opening…"
+                    } else {
+                        "Open Repository…"
+                    },
+                )
+                .primary()
+                .large()
+                .icon(IconName::Folder)
+                .disabled(opening)
+                .tooltip("Open repository (⌘O)")
+                .trailing(
+                    kbd("⌘O", cx)
+                        .ml(px(6.))
+                        .text_color(t.accent_contrast)
+                        .border_color(Theme::fade(t.accent_contrast, 0.35)),
+                )
+                .on_click(move |_, _, cx| open_app.update(cx, |m, cx| m.choose_repo(cx))),
+            )
+            .child(
+                btn("open-palette", "Command Palette")
+                    .large()
+                    .trailing(kbd("⌘K", cx).ml(px(6.)))
+                    .on_click(move |_, _, cx| palette_app.update(cx, |m, cx| m.toggle_palette(cx))),
+            );
+        // Leave the recent list close to the top on shorter windows.
+        let compact = !recents.is_empty() && (recents.len() >= 4 || pane_height < 670.);
+        let wordmark = div()
+            .id("welcome-title")
+            .role(Role::Heading)
+            .aria_label("Jiji")
+            .aria_level(1)
+            .text_size(px(if compact { TEXT_XL + 4. } else { TEXT_XL + 14. }))
+            .font_weight(FontWeight::BOLD)
+            .line_height(gpui::relative(1.15))
+            .child("Jiji");
+        let intro = if compact {
+            h_flex()
+                .gap(px(12.))
+                .child(emblem(&t, 40.))
+                .child(wordmark)
+                .child(div().flex_1())
+                .child(actions)
+        } else {
+            v_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(transit_map(&t))
+                .child(wordmark)
+                .child(
+                    div()
+                        .text_size(px(TEXT_L))
+                        .text_color(t.text2)
+                        .child("A workbench for Jujutsu repositories"),
+                )
+                .child(actions.mt(px(18.)))
+        };
+        let intro_focus = FocusRow::new("welcome-intro", window, cx);
         let mut stage = v_flex()
-            .w(px(640.))
+            .w(px(672.))
             .max_w_full()
             .gap(px(24.))
             .px(px(24.))
-            .pt(px(24.))
-            .pb(px(96.))
-            .child(transit_map(&t))
-            .child(
-                h_flex()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .justify_center()
-                            .size(px(52.))
-                            .rounded(px(13.))
-                            .bg(t.bg2)
-                            .border_1()
-                            .border_color(t.border1)
-                            .child(icon(IconName::Logo, 32., t.accent_strong)),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_XL + 8.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .line_height(gpui::relative(1.15))
-                                    .child("Jiji"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(5.))
-                                    .text_size(px(TEXT_L))
-                                    .text_color(t.text2)
-                                    .child("A workbench for")
-                                    .child(
-                                        div()
-                                            .font_family(t.mono.clone())
-                                            .text_size(px(TEXT_M))
-                                            .text_color(t.text1)
-                                            .child("jj"),
-                                    )
-                                    .child("repositories"),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        btn(
-                            "open-repo",
-                            if opening {
-                                "Opening…"
-                            } else {
-                                "Open Repository…"
-                            },
-                        )
-                        .primary()
-                        .large()
-                        .icon(IconName::Folder)
-                        .disabled(opening)
-                        .on_click(move |_, _, cx| open_app.update(cx, |m, cx| m.choose_repo(cx))),
-                    )
-                    .child(
-                        btn("open-palette", "Command Palette")
-                            .large()
-                            .trailing(kbd("⌘K", cx))
-                            .on_click(move |_, _, cx| {
-                                palette_app.update(cx, |m, cx| m.toggle_palette(cx))
-                            }),
-                    ),
-            )
-            .child(match error {
-                Some(error) => div()
-                    .id("welcome-error")
-                    .alert(error.clone())
-                    .text_size(px(TEXT_S))
-                    .text_color(t.danger)
-                    .child(error),
-                None => div()
-                    .id("welcome-hint")
-                    .text_size(px(TEXT_S))
-                    .text_color(t.text3)
-                    .child("A plain Git repository works too: Jiji offers to set jj up in it."),
-            });
+            .pt(px(32.))
+            .pb(px(if compact { 32. } else { 68. }))
+            .child(intro_focus.row(
+                v_flex()
+                    .id("welcome-intro")
+                    .relative()
+                    .gap(px(14.))
+                    .child(intro)
+                    .child(match error {
+                        Some(error) => div()
+                            .id("welcome-error")
+                            .alert(error.clone())
+                            .text_size(px(TEXT_S))
+                            .text_color(t.danger)
+                            .child(wrapped(error)),
+                        None => div()
+                            .id("welcome-hint")
+                            .when(!compact, |el| el.text_center())
+                            .text_size(px(TEXT_S))
+                            .text_color(t.text3)
+                            .child("Drop a folder here to open it. Jiji can also set up jj in a Git repository."),
+                    }),
+                &self.scroll,
+                window,
+                cx,
+            ));
 
         if !recents.is_empty() {
             // A plain list: rows reach a little past the column on both
@@ -318,14 +299,17 @@ impl Render for WelcomeView {
                 let open_app = self.app.clone();
                 let forget_app = self.app.clone();
                 let (open_path, forget_path) = (repo.path.clone(), repo.path.clone());
+                let focus = FocusRow::new(("welcome-recent", ix), window, cx);
                 let row = h_flex()
                     .id(("recent", ix))
+                    .relative()
                     .role(Role::Button)
                     .aria_label(format!("Open {}", repo.name))
                     .aria_description(repo.path.clone())
+                    .tooltip(tooltip(repo.path.clone()))
                     .tabbable(cx)
                     .group(group.clone())
-                    .h(px(36.))
+                    .h(px(50.))
                     .pl(px(10.))
                     .pr(px(4.))
                     .gap(px(12.))
@@ -342,26 +326,27 @@ impl Render for WelcomeView {
                             .chars()
                             .take(1)
                             .collect::<String>(),
-                        20.,
+                        30.,
                         false,
                         cx,
                     ))
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(150.))
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(repo.name.clone()),
-                    )
-                    .child(
-                        div()
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .font_family(t.mono.clone())
-                            .text_size(px(TEXT_XS))
-                            .text_color(t.text3)
-                            .child(truncated(short_path(&repo.path))),
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(truncated(repo.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .font_family(t.mono.clone())
+                                    .text_size(px(TEXT_XS))
+                                    .text_color(t.text3)
+                                    .child(truncated(short_path(&repo.path))),
+                            ),
                     )
                     .child(
                         div()
@@ -394,7 +379,7 @@ impl Render for WelcomeView {
                             })
                             .child(icon(IconName::Close, 11., t.text3)),
                     );
-                list = list.child(row);
+                list = list.child(focus.stop(row, &self.scroll, window, cx));
             }
             stage = stage.child(
                 v_flex()
@@ -420,7 +405,7 @@ impl Render for WelcomeView {
                 .rounded(px(RADIUS_L))
                 .border_1()
                 .border_color(t.border2)
-                .bg(t.bg2);
+                .bg(t.gutter_surface);
             let badge = |glyph, color| {
                 div()
                     .flex()
@@ -482,19 +467,19 @@ impl Render for WelcomeView {
                 let dismiss_app = self.app.clone();
                 let install_app = self.app.clone();
                 card = card
-                    .child(badge(IconName::Terminal, t.text3))
+                    .child(badge(IconName::Terminal, t.accent_strong))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(title("Open repos from your terminal".into_any_element()))
+                            .child(title(
+                                "Open repositories from your terminal".into_any_element(),
+                            ))
                             .child(body(vec![
-                                "Install the".into_any_element(),
-                                code("jiji").into_any_element(),
-                                "command — running".into_any_element(),
-                                code("jiji").into_any_element(),
-                                "in a repository opens it here.".into_any_element(),
+                                "Run".into_any_element(),
+                                code("jiji .").into_any_element(),
+                                "in a repository to open it here.".into_any_element(),
                             ])),
                     )
                     .child(
@@ -525,24 +510,14 @@ impl Render for WelcomeView {
                             ),
                     );
             }
-            stage = stage.child(card);
+            let focus = FocusRow::new("welcome-cli", window, cx);
+            stage = stage.child(focus.row(
+                v_flex().id("welcome-cli").relative().child(card),
+                &self.scroll,
+                window,
+                cx,
+            ));
         }
-
-        let hint = |keys: &'static str, label: &'static str| {
-            h_flex()
-                .gap(px(6.))
-                .text_size(px(TEXT_S))
-                .text_color(t.text3)
-                .child(kbd(keys, cx))
-                .child(label)
-        };
-        stage = stage.child(
-            h_flex()
-                .gap(px(16.))
-                .child(hint("⌘O", "Open"))
-                .child(hint("⌘T", "New tab"))
-                .child(hint("⌘⇧T", "Reopen closed tab")),
-        );
 
         div()
             .relative()

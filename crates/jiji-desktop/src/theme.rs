@@ -25,9 +25,9 @@ use crate::diff::highlight::Syn;
 use crate::logic::inspect::Tone;
 
 pub const TITLEBAR_H: f32 = 36.;
-pub const STATUSBAR_H: f32 = 24.;
+pub const STATUSBAR_H: f32 = 22.;
 pub const RAIL_W: f32 = 44.;
-pub const TOOLBAR_H: f32 = 36.;
+pub const TOOLBAR_H: f32 = 34.;
 /// A list row: one line of text with room to breathe.
 pub const ROW_H: f32 = 28.;
 
@@ -172,18 +172,18 @@ const PALETTES: [Pal; 10] = [
         id: "midnight",
         label: "Midnight",
         scheme: Scheme::Dark,
-        bg: [0x0c0d10, 0x17181d, 0x1e1f25, 0x272830],
+        bg: [0x0d0f16, 0x171a23, 0x1e222e, 0x2a2f3e],
         hover: (0xffffff, 0.045),
-        border: (0xffffff, 0.125, 0.084),
-        text: [0xeceef3, 0xb3b6c3, 0x9599a6],
-        accent: 0x7078ee,
-        accent_strong: 0xa6abff,
+        border: (0xc9d3ff, 0.18, 0.113),
+        text: [0xeff2fa, 0xbbc2d4, 0x9da6bb],
+        accent: 0x878fff,
+        accent_strong: 0xb2b8ff,
         accent_dim: 0.17,
-        accent_contrast: 0xffffff,
-        working_copy: 0x3fc6a4,
-        ok: 0x4fb77a,
-        warn: 0xd9a441,
-        danger: 0xe5564e,
+        accent_contrast: 0x0e1021,
+        working_copy: 0x49d3b1,
+        ok: 0x5dcd90,
+        warn: 0xe6b557,
+        danger: 0xff796f,
         scrollbar: (0xffffff, 0.13, 0.24),
         shadow: (0x000000, 0.55, 0.3),
     },
@@ -267,18 +267,18 @@ const PALETTES: [Pal; 10] = [
         id: "paper",
         label: "Paper",
         scheme: Scheme::Light,
-        bg: [0xeeeef2, 0xffffff, 0xffffff, 0xffffff],
+        bg: [0xeceef5, 0xffffff, 0xffffff, 0xffffff],
         hover: (0x141628, 0.045),
         border: (0x141628, 0.154, 0.096),
-        text: [0x1b1c22, 0x42454e, 0x595c66],
-        accent: 0x4e54d6,
-        accent_strong: 0x3b40c2,
+        text: [0x191d2a, 0x404657, 0x565e72],
+        accent: 0x5057cf,
+        accent_strong: 0x393eb7,
         accent_dim: 0.10,
         accent_contrast: 0xffffff,
-        working_copy: 0x007c61,
-        ok: 0x077e41,
-        warn: 0x966300,
-        danger: 0xcf2d2d,
+        working_copy: 0x007a60,
+        ok: 0x077c40,
+        warn: 0x936100,
+        danger: 0xcc2b2b,
         scrollbar: (0x141628, 0.18, 0.32),
         shadow: (0x141628, 0.22, 0.08),
     },
@@ -464,7 +464,7 @@ impl Pal {
             del_word: alpha(del, if dark { 0.36 } else { 0.26 }),
             gutter_surface: mix(bg0, if dark { 0.45 } else { 0.40 }, bg1),
             recess: mix(bg0, if dark { 0.60 } else { 0.65 }, bg1),
-            file_head: if dark { hex(bg2) } else { mix(bg0, 0.45, bg1) },
+            file_head: if dark { hex(bg2) } else { mix(bg0, 0.54, bg1) },
             // Strong enough to read as "selected", not as a mystery tint.
             selection: alpha(self.accent, 0.32),
             scrollbar: alpha(self.scrollbar.0, self.scrollbar.1),
@@ -483,7 +483,9 @@ pub struct ThemeDef {
     pub label: &'static str,
     pub scheme: Scheme,
     pub bg: Hsla,
+    pub text: Hsla,
     pub accent: Hsla,
+    pub working_copy: Hsla,
 }
 
 pub fn theme_defs() -> Vec<ThemeDef> {
@@ -494,7 +496,9 @@ pub fn theme_defs() -> Vec<ThemeDef> {
             label: p.label,
             scheme: p.scheme,
             bg: hex(p.bg[1]),
+            text: hex(p.text[0]),
             accent: hex(p.accent),
+            working_copy: hex(p.working_copy),
         })
         .collect()
 }
@@ -552,6 +556,12 @@ impl Theme {
 
     pub fn is_dark(&self) -> bool {
         self.scheme == Scheme::Dark
+    }
+
+    /// White glyphs and labels need a deeper red than inline warnings.
+    pub fn danger_fill(&self) -> Hsla {
+        let strength = if self.is_dark() { 0.72 } else { 0.94 };
+        Self::blend(self.danger, strength, gpui::black())
     }
 
     /// The one shadow: floating surfaces only.
@@ -783,4 +793,46 @@ pub fn fade_to(next: Theme, cx: &mut App) {
 
 pub fn has_theme(cx: &App) -> bool {
     cx.has_global::<ActiveTheme>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Hsla) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let c = Rgba::from(color);
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    #[test]
+    fn every_palette_preserves_text_and_button_contrast() {
+        for palette in PALETTES {
+            let t = palette.build("monospace".into());
+            let check = |fg: Hsla, bg: Hsla, min: f32| {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(
+                    ratio >= min,
+                    "{}: {fg:?} on {bg:?} gives {ratio}, want {min}",
+                    t.id
+                );
+            };
+            for surface in [t.bg0, t.bg1, t.bg2] {
+                check(t.text2, surface, 8.);
+                check(t.text3, surface, 5.5);
+                for ink in [t.accent_strong, t.working_copy, t.ok, t.warn, t.danger] {
+                    check(ink, surface, 4.5);
+                }
+            }
+            check(t.accent_contrast, t.accent, 4.5);
+            check(gpui::white(), t.danger_fill(), 4.5);
+        }
+    }
 }

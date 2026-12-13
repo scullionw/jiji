@@ -241,20 +241,22 @@ impl PublishView {
                     .gap(px(8.))
                     .text_size(px(TEXT_S))
                     .text_color(if bypass { t.warn } else { t.text2 })
-                    .child(checkbox(
-                        "land-bypass",
-                        "Bypass checks & reviews",
-                        Some(bypass),
-                        cx,
-                        cx.listener(|this, _, _, cx| {
-                            if this.executing() {
-                                return;
-                            }
-                            this.land_bypass = !this.land_bypass;
-                            this.replan_land(cx);
-                        }),
-                    ))
-                    .child("Bypass checks & reviews"),
+                    .child(
+                        checkbox(
+                            "land-bypass",
+                            "Bypass checks & reviews",
+                            Some(bypass),
+                            cx,
+                            cx.listener(|this, _, _, cx| {
+                                if this.executing() {
+                                    return;
+                                }
+                                this.land_bypass = !this.land_bypass;
+                                this.replan_land(cx);
+                            }),
+                        )
+                        .child("Bypass checks & reviews"),
+                    ),
             )
             .child(self.para(
                 "Auto picks squash, then rebase, then a merge commit, from what the repository \
@@ -388,21 +390,23 @@ impl PublishView {
                 .gap(px(8.))
                 .text_size(px(TEXT_S))
                 .text_color(t.text2)
-                .child(checkbox(
-                    id,
-                    label,
-                    Some(checked),
-                    cx,
-                    cx.listener(move |this, _, _, cx| {
-                        if !this.executing() {
-                            this.submit_options = options;
-                            if let Some(head) = this.plan_head.clone() {
-                                this.load_plan(head, cx);
+                .child(
+                    checkbox(
+                        id,
+                        label,
+                        Some(checked),
+                        cx,
+                        cx.listener(move |this, _, _, cx| {
+                            if !this.executing() {
+                                this.submit_options = options;
+                                if let Some(head) = this.plan_head.clone() {
+                                    this.load_plan(head, cx);
+                                }
                             }
-                        }
-                    }),
-                ))
-                .child(label)
+                        }),
+                    )
+                    .child(label),
+                )
         };
         if plan
             .actions
