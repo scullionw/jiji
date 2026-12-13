@@ -54,6 +54,9 @@ impl Page {
         expansion: &Expansion,
         cancelled: &AtomicBool,
     ) -> Result<Option<Prepared>, BackendError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let reader = self.reader.clone().resolve_renames()?;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
@@ -61,19 +64,33 @@ impl Page {
         let provisional = self.reader.renames_pending();
         let n = reader.file_count();
         let at = if provisional {
-            self.reader
-                .path(at)
-                .and_then(|path| (0..n).find(|&ix| reader.path(ix) == Some(path)))
-                .unwrap_or(0)
+            let path = self.reader.path(at);
+            if let Some(index) = (0..n).find(|&ix| reader.path(ix) == path) {
+                index
+            } else {
+                // A deletion in the draft may be the source of a rename.
+                // Resolve that one path from headers, without reading bodies.
+                let Some(headers) = reader.page(0..0, false, cancelled)? else {
+                    return Ok(None);
+                };
+                headers
+                    .files
+                    .iter()
+                    .position(|f| f.renamed_from.as_deref() == path)
+                    .unwrap_or_default()
+            }
         } else {
             at
         };
-        let start = if expand {
+        // Pairing can itself take a frame or more. Show the requested
+        // paired hunk before formatting an entire window of other files.
+        let preview = provisional && !expand && jiji_core::reader::initial_end(n, false) < n;
+        let start = if expand || preview {
             at
         } else {
             at.saturating_sub(BEFORE).min(n.saturating_sub(WINDOW))
         };
-        let end = if expand {
+        let end = if expand || preview {
             at + 1
         } else {
             (start + WINDOW).min(n)
@@ -112,7 +129,7 @@ impl Page {
         }
         let page = Self {
             reader,
-            preview: false,
+            preview,
             expanded: expand.then_some(at),
         };
         Ok(Some(Prepared::with_page(
@@ -120,5 +137,87 @@ impl Page {
             expansion,
             Some(page),
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiji_core::{JjBackend, RepoBackend as _};
+    use std::{fs, path::Path};
+
+    #[test]
+    fn a_click_on_a_provisional_deletion_opens_its_renamed_hunk_first() {
+        let temp = crate::testing::scratch("rename-pages");
+        let root = crate::testing::jj_repo(&temp, "repo");
+        let root = Path::new(&root);
+        let backend = JjBackend::default();
+        let write_files = |side: &str| {
+            fs::create_dir(root.join(side)).unwrap();
+            for index in 0..110 {
+                let mut body = format!("version {side}\n");
+                for row in 0..20 {
+                    body.push_str(&format!("file {index} row {row}\n"));
+                }
+                fs::write(root.join(format!("{side}/{index:03}")), body).unwrap();
+            }
+        };
+        write_files("a");
+        let parent = backend.refresh(root).unwrap();
+        backend.new_change(root, &parent.working_copy).unwrap();
+        fs::remove_dir_all(root.join("a")).unwrap();
+        write_files("b");
+        let snapshot = backend.refresh(root).unwrap();
+        let session = backend
+            .diff_session(
+                root,
+                &snapshot.operations[0].id,
+                None,
+                &snapshot.working_copy,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        let draft = Page::first(session).unwrap();
+        assert!(draft.page().unwrap().reader.renames_pending());
+        assert_eq!(draft.diff().files[93].path, "a/093");
+        let read = |prepared: &Prepared, cancelled: bool| {
+            prepared
+                .page()
+                .unwrap()
+                .around(
+                    93,
+                    false,
+                    &[],
+                    prepared.diff(),
+                    &Expansion::new(),
+                    &AtomicBool::new(cancelled),
+                )
+                .unwrap()
+        };
+        assert!(read(&draft, true).is_none());
+        let preview = read(&draft, false).unwrap();
+        let files = &preview.diff().files;
+        assert_eq!(files.len(), 110);
+        assert!(preview.page().unwrap().preview);
+        assert!(!preview.page().unwrap().reader.renames_pending());
+        assert_eq!(files[93].path, "b/093");
+        assert_eq!(files[93].renamed_from.as_deref(), Some("a/093"));
+        assert!(matches!(files[93].content, FileDiffContent::Text { .. }));
+        assert_eq!(
+            files
+                .iter()
+                .filter(|f| matches!(f.content, FileDiffContent::Omitted))
+                .count(),
+            109
+        );
+        let window = read(&preview, false).unwrap();
+        assert!(!window.page().unwrap().preview);
+        assert_eq!(window.diff().files[93], files[93]);
+        assert!(window
+            .diff()
+            .files
+            .iter()
+            .all(|f| matches!(f.content, FileDiffContent::Text { .. })));
     }
 }

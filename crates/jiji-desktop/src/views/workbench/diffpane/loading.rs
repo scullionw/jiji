@@ -142,12 +142,25 @@ impl WorkbenchView {
         self.diff.loading.request = Some((index, request));
         let keep = self.keep_picked_files(&old);
         let expansion = self.surface.read(cx).expansion().clone();
-        let work = cx.background_spawn(async move {
-            crate::headless::timing("page-start", &old.id, index);
-            let result = page.around(index, expand, &keep, &old, &expansion, &stop);
-            crate::headless::timing("page-ready", &old.id, index);
-            result.map(|result| result.map(|doc| (doc, expansion)))
-        });
+        let priority = if expand
+            || page.reader.renames_pending()
+            || old
+                .files
+                .get(index)
+                .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
+        {
+            gpui::Priority::High
+        } else {
+            gpui::Priority::Medium
+        };
+        let work = cx
+            .background_executor()
+            .spawn_with_priority(priority, async move {
+                crate::headless::timing("page-start", &old.id, index);
+                let result = page.around(index, expand, &keep, &old, &expansion, &stop);
+                crate::headless::timing("page-ready", &old.id, index);
+                result.map(|result| result.map(|doc| (doc, expansion)))
+            });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -193,10 +206,14 @@ impl WorkbenchView {
                 let active = path
                     .as_ref()
                     .and_then(|path| {
-                        diff.files.iter().position(|f| {
-                            f.path == path.as_ref()
-                                || f.renamed_from.as_deref() == Some(path.as_ref())
-                        })
+                        diff.files
+                            .iter()
+                            .position(|f| f.path == path.as_ref())
+                            .or_else(|| {
+                                diff.files
+                                    .iter()
+                                    .position(|f| f.renamed_from.as_deref() == Some(path.as_ref()))
+                            })
                     })
                     .unwrap_or_default();
                 this.diff.active_file = active;
@@ -218,7 +235,7 @@ impl WorkbenchView {
                 this.rebuild_tree(cx);
                 this.sync_resolve_offer(cx);
                 this.sync_review(cx);
-                this.count_diff(cx);
+                this.start_loading(cx);
                 if pairing
                     || this.diff.current().is_some_and(|d| {
                         d.files

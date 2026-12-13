@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::{FutureExt as _, Shared};
-use gpui::{AppContext as _, Context, Task};
+use gpui::{Context, Priority, Task};
 
 use super::AppModel;
 use crate::diff::model::Prepared;
@@ -108,7 +108,7 @@ impl AppModel {
     pub fn fetch_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) -> DiffRead {
         match self.diffs.get(&key) {
             Some(prepared) => DiffRead::Ready(prepared),
-            None => DiffRead::Pending(self.read_diff(key, cx)),
+            None => DiffRead::Pending(self.read_diff(key, Priority::High, cx)),
         }
     }
 
@@ -116,13 +116,18 @@ impl AppModel {
     pub fn prefetch_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
         if !self.diffs.contains(&key) {
             // Nobody waits on it: the read lands in the cache by itself.
-            drop(self.read_diff(key, cx));
+            drop(self.read_diff(key, Priority::Medium, cx));
         }
     }
 
     /// The backend read and the layout, both off the UI thread, started
     /// once however many ask; the result lands in the cache.
-    fn read_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) -> PendingDiff {
+    fn read_diff(
+        &mut self,
+        key: DiffKey,
+        priority: Priority,
+        cx: &mut Context<Self>,
+    ) -> PendingDiff {
         if let Some(pending) = self.diffs.inflight.get(&key) {
             return pending.clone();
         }
@@ -130,7 +135,8 @@ impl AppModel {
         let host = self.host.clone();
         let read = key.clone();
         let pending = cx
-            .background_spawn(async move {
+            .background_executor()
+            .spawn_with_priority(priority, async move {
                 let path = Path::new(&read.repo);
                 if let Some(reader) = host.backend_for(path).paged_diff(
                     path,
