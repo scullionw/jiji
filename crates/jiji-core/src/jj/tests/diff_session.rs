@@ -511,3 +511,65 @@ fn sparse_edited_renames_agree_with_the_full_backend_including_ties_and_repeated
     let normal = with_sources.resolve_renames().unwrap();
     assert_eq!(normal.detail(), with_sources.full_pairing_for_test(false));
 }
+
+#[test]
+fn a_pinned_reader_survives_repacking_and_mixed_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    let write = |tag: &str| {
+        for i in 0..32 {
+            std::fs::write(root.join(format!("item{i:02}")), format!("{tag} {i}\n")).unwrap();
+        }
+    };
+    write("old");
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    write("new");
+    let loose = pinned(&backend, root);
+    let stop = AtomicBool::new(false);
+    let first = loose.file(0, false).unwrap();
+    // Repack the disposable fixture after the first pair has been read.
+    // Remaining pairs must use the same immutable versions even though
+    // the original loose files are now gone.
+    git(root, &["repack", "-a", "-d", "-q"]);
+    assert!(git(root, &["count-objects", "-v"])
+        .lines()
+        .any(|s| s == "count: 0"));
+    let repacked = loose.page(0..32, false, &stop).unwrap().unwrap();
+    assert_eq!(first, repacked.files[0]);
+    let expected = vec![
+        DiffStat::Text {
+            added: 1,
+            removed: 1
+        };
+        32
+    ];
+    assert_eq!(loose.stats(&stop).unwrap().unwrap(), expected);
+    assert_eq!(
+        pinned(&test_backend(), root)
+            .page(0..32, false, &stop)
+            .unwrap()
+            .unwrap(),
+        repacked
+    );
+    let wc = backend.refresh(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    write("latest");
+    let mixed = pinned(&backend, root);
+    assert_eq!(mixed.stats(&stop).unwrap().unwrap(), expected);
+    let diff = mixed.page(0..32, false, &stop).unwrap().unwrap();
+    for (i, f) in diff.files.iter().enumerate() {
+        let hunk = &text_hunks(&diff, &f.path)[0];
+        let text = |k: usize| {
+            hunk.lines[k]
+                .segments
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(text(0), format!("new {i}"));
+        assert_eq!(text(1), format!("latest {i}"));
+    }
+}

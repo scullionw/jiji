@@ -144,16 +144,54 @@ fn root(groups: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Overlap header and blob reads using the same small pool as change
-/// statistics. Only the local Git handle sees these objects. The platform
-/// still does binary classification and all similarity scoring. Reserve the
-/// bytes from the header before reading, including across concurrent workers.
+/// Reserve space before inflating. The loose reader enforces the maximum
+/// itself, so we can return the unused part of the reservation afterwards.
+fn read_candidate(
+    id: gix::ObjectId,
+    git: &gix::Repository,
+    loose: Option<&blobs::Loose>,
+    remaining: &AtomicUsize,
+) -> Option<Vec<u8>> {
+    let reserve = |amount| {
+        remaining
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(amount)
+            })
+            .is_ok()
+    };
+    if let Some(loose) = loose.filter(|_| reserve(MAX_DIFF_FILE_BYTES)) {
+        if let Some(data) = loose.read(id) {
+            remaining.fetch_add(
+                MAX_DIFF_FILE_BYTES.checked_sub(data.len())?,
+                Ordering::Relaxed,
+            );
+            return Some(data);
+        }
+        remaining.fetch_add(MAX_DIFF_FILE_BYTES, Ordering::Relaxed);
+    }
+    let size = usize::try_from(git.find_header(id).ok()?.size()).ok()?;
+    if !(1..=MAX_DIFF_FILE_BYTES).contains(&size) || !reserve(size) {
+        return None;
+    }
+    let data = git.find_blob(id).ok()?.take_data();
+    (data.len() == size).then_some(data)
+}
+
+/// Overlap blob reads using the same small pool as change statistics.
+/// Only the local Git handle sees these objects. The platform still does
+/// binary classification and all similarity scoring.
 fn preload(
     inputs: &Inputs,
+    git: &gix::Repository,
     files: &[Candidate],
     pool: &rayon::ThreadPool,
 ) -> Option<gix::odb::memory::Storage> {
-    let bytes = AtomicUsize::new(0);
+    let remaining = AtomicUsize::new(MAX_BYTES);
+    let sides = [false, true].map(|side| {
+        let sample = files.iter().find(|f| f.added == side)?;
+        let header = git.find_header(sample.change.id()).ok()?;
+        blobs::Loose::for_header(git, &header)
+    });
     let store = inputs.repo.store();
     let objects: Vec<_> = pool.install(|| {
         files
@@ -162,16 +200,14 @@ fn preload(
             .map_init(
                 || git::get_git_repo(store).ok(),
                 |git, file| {
-                    let git = git.as_ref()?;
                     let id = file.change.id().to_owned();
-                    let size = usize::try_from(git.find_header(id).ok()?.size()).ok()?;
-                    if !(1..=MAX_DIFF_FILE_BYTES).contains(&size)
-                        || bytes.fetch_add(size, Ordering::Relaxed) + size > MAX_BYTES
-                    {
-                        return None;
-                    }
-                    let data = git.find_blob(id).ok()?.take_data();
-                    (data.len() == size).then_some((id, (gix::objs::Kind::Blob, data)))
+                    let data = read_candidate(
+                        id,
+                        git.as_ref()?,
+                        sides[file.added as usize].as_ref(),
+                        &remaining,
+                    )?;
+                    Some((id, (gix::objs::Kind::Blob, data)))
                 },
             )
             .collect::<Option<Vec<_>>>()
@@ -270,7 +306,7 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
     if files.len() >= 64 {
         if let Some(pool) = super::scan::workers() {
             git.objects
-                .set_object_memory(preload(inputs, &files, pool)?);
+                .set_object_memory(preload(inputs, &git, &files, pool)?);
         }
     }
     let mut cache = platform(&git)?;

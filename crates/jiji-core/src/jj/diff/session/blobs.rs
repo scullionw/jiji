@@ -12,6 +12,53 @@ use jj_lib::diff_presentation::FileContent;
 
 use super::*;
 
+/// Header and body lookups each open and inflate a loose object. Read
+/// small loose blobs in one pass with gix's allocation cap. Only try this
+/// on sides where the first header was loose. The normal database handles
+/// packs, alternates, replacements and custom allocation limits.
+pub(super) struct Loose(gix::odb::loose::Store);
+
+impl Loose {
+    pub(super) fn for_header(
+        git: &gix::Repository,
+        header: &gix::odb::find::Header,
+    ) -> Option<Self> {
+        let db = git.objects.store_ref();
+        let config = git.config_snapshot();
+        if !matches!(header, gix::odb::find::Header::Loose { .. })
+            || db.replacements().next().is_some()
+            || git.objects.num_objects_in_memory() > 0
+            || config.string("gitoxide.objects.allocLimit").is_some()
+            || config
+                .string("gitoxide.objects.allocLimitIfReducedTrust")
+                .is_some()
+        {
+            return None;
+        }
+        Some(Self(gix::odb::loose::Store::at_opts(
+            db.path(),
+            git.object_hash(),
+            gix::odb::loose::Options {
+                alloc_limit_bytes: Some(MAX_DIFF_FILE_BYTES),
+                ..Default::default()
+            },
+        )))
+    }
+
+    pub(super) fn read(&self, id: gix::ObjectId) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        let blob = self.0.try_find(&id, &mut data).ok()??;
+        // A repack can leave two copies. Verify that even an old loose
+        // copy supplies exactly the requested object, or consult the ODB.
+        if blob.kind != gix::objs::Kind::Blob
+            || gix::objs::compute_hash(id.kind(), blob.kind, blob.data).ok()? != id
+        {
+            return None;
+        }
+        Some(data)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Blobs {
     git: OnceCell<Option<gix::Repository>>,
@@ -41,7 +88,11 @@ impl Blob {
         }
     }
 
-    fn read(git: &gix::Repository, blob: Option<Self>) -> Result<GitDiffPart, BackendError> {
+    fn read(
+        git: &gix::Repository,
+        blob: Option<Self>,
+        loose: Option<Vec<u8>>,
+    ) -> Result<GitDiffPart, BackendError> {
         let Some(blob) = blob else {
             return Ok(GitDiffPart {
                 mode: None,
@@ -52,12 +103,10 @@ impl Blob {
                 },
             });
         };
-        let data = git
-            .find_object(blob.id)
-            .map_err(snapshot_err)?
-            .try_into_blob()
-            .map_err(snapshot_err)?
-            .take_data();
+        let data = match loose {
+            Some(data) => data,
+            None => git.find_blob(blob.id).map_err(snapshot_err)?.take_data(),
+        };
         Ok(GitDiffPart {
             mode: Some(if blob.executable { "100755" } else { "100644" }),
             hash: blob.id.to_hex_with_len(10).to_string(),
@@ -72,7 +121,7 @@ impl Blob {
 impl Blobs {
     pub(super) fn pair(
         &self,
-        store: &Store,
+        inputs: &Inputs,
         entry: &Entry,
         background: bool,
     ) -> Result<Pair, BackendError> {
@@ -82,12 +131,27 @@ impl Blobs {
         ) else {
             return Ok(Pair::General);
         };
-        let Some(git) = self.git.get_or_init(|| git::get_git_repo(store).ok()) else {
+        let Some(git) = self
+            .git
+            .get_or_init(|| git::get_git_repo(inputs.repo.store()).ok())
+        else {
             return Ok(Pair::General);
         };
         let mut largest = 0;
-        for blob in [old, new].into_iter().flatten() {
+        let mut bodies = [None, None];
+        for (index, file) in [old, new].into_iter().enumerate() {
+            let Some(blob) = file else { continue };
+            let side = &inputs.loose[index];
+            if let Some(data) = side
+                .get()
+                .and_then(Option::as_ref)
+                .and_then(|db| db.read(blob.id))
+            {
+                bodies[index] = Some(data);
+                continue;
+            }
             let header = git.find_header(blob.id).map_err(snapshot_err)?;
+            side.get_or_init(|| Loose::for_header(git, &header));
             largest = largest.max(header.size());
             if largest > EXPANDED_BYTES as u64 {
                 return Ok(Pair::TooLarge);
@@ -98,9 +162,10 @@ impl Blobs {
         static LARGE: Mutex<()> = Mutex::new(());
         let permit = (background && largest > MAX_DIFF_FILE_BYTES as u64)
             .then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+        let [left, right] = bodies;
         Ok(Pair::Files(
-            Blob::read(git, old)?,
-            Blob::read(git, new)?,
+            Blob::read(git, old, left)?,
+            Blob::read(git, new, right)?,
             permit,
         ))
     }

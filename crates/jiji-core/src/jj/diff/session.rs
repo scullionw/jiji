@@ -77,6 +77,8 @@ pub enum DiffStat {
 }
 
 struct Inputs {
+    // Per side, since a checkout often has a packed base and loose edits.
+    loose: [OnceLock<Option<blobs::Loose>>; 2],
     cache: Option<(Arc<Path>, Arc<FileCache>)>,
     repo: Arc<ReadonlyRepo>,
     to: Commit,
@@ -159,6 +161,7 @@ impl DiffSession {
             )
         };
         let inputs = Arc::new(Inputs {
+            loose: Default::default(),
             cache: shared.map(|(path, cache)| (path.into(), cache.files.clone())),
             repo: repo.clone(),
             after: to.tree(),
@@ -449,7 +452,7 @@ impl DiffSession {
         }
         let (lines, context) = (budget.lines, budget.context);
         budget.skipped_context = false;
-        let content = match blobs.pair(self.inputs.repo.store(), entry, false)? {
+        let content = match blobs.pair(&self.inputs, entry, false)? {
             Pair::General => file_diff_content(
                 path,
                 source,

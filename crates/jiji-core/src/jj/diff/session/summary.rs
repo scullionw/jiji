@@ -100,7 +100,7 @@ impl DiffSession {
         blobs: &Blobs,
         shared: Option<(&FileCache, Key)>,
     ) -> Result<Arc<Summary>, BackendError> {
-        let (left, right, _permit) = match blobs.pair(self.inputs.repo.store(), entry, true)? {
+        let (left, right, _permit) = match blobs.pair(&self.inputs, entry, true)? {
             Pair::Files(left, right, permit) => (left, right, permit),
             Pair::TooLarge => return Ok(Arc::new(Summary::plain(DiffStat::Unavailable))),
             Pair::General => {
