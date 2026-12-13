@@ -579,6 +579,10 @@ impl DiffSurface {
         cx.notify();
     }
 
+    pub fn tree_index(&self, include: Option<&dyn Fn(usize) -> bool>) -> super::model::TreeIndex {
+        self.doc.tree_index(include)
+    }
+
     pub fn files(&self) -> &[FileModel] {
         &self.doc.files
     }

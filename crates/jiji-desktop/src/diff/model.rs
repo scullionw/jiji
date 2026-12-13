@@ -20,6 +20,7 @@ use jiji_core::snapshot::{
 
 use crate::diff::highlight::{lang_for_path, HighlightJob, Mark};
 use crate::diff::page::Page;
+use crate::logic::tree::{indexed_tree, TreeFile, TreeRow};
 use crate::diff::picture::{format_for, Picture, Undrawable};
 
 pub type LineId = u32;
@@ -520,6 +521,7 @@ fn image_side(content: &jiji_core::snapshot::ImageContent) -> ImageSide {
 }
 
 pub struct DiffDoc {
+    tree: OnceLock<TreeIndex>,
     pub files: Vec<FileModel>,
     pub lines: Vec<Line>,
     pub unified: Layout,
@@ -544,7 +546,53 @@ struct Numbered {
     pair: Option<u32>,
 }
 
+#[derive(Clone)]
+pub struct TreeIndex {
+    pub rows: Arc<Vec<TreeRow>>,
+    pub totals: Option<(u32, u32)>,
+}
+
 impl DiffDoc {
+    /// The paths and counts are immutable once every file is accounted
+    /// for. Cache that tree on exactly this document. While counting,
+    /// or when the review filter changes, keep the original file indices.
+    pub fn tree_index(&self, include: Option<&dyn Fn(usize) -> bool>) -> TreeIndex {
+        if include.is_none() {
+            if let Some(ready) = self.tree.get() {
+                return ready.clone();
+            }
+        }
+        let mut totals = Some((0u32, 0u32));
+        let files = self.files.iter().enumerate().filter_map(|(index, file)| {
+            let counts = file.counts();
+            totals = totals.and_then(|(a, r)| {
+                let (added, removed) = counts?;
+                Some((a.checked_add(added)?, r.checked_add(removed)?))
+            });
+            if include.is_some_and(|show| !show(index)) {
+                return None;
+            }
+            let (added, removed) = counts.unwrap_or_default();
+            Some((
+                index,
+                TreeFile {
+                    path: &file.path,
+                    renamed_from: file.renamed_from.as_deref(),
+                    status: file.status,
+                    has_conflict: file.has_conflict,
+                    added,
+                    removed,
+                },
+            ))
+        });
+        let rows = Arc::new(indexed_tree(files));
+        let index = TreeIndex { rows, totals };
+        if index.totals.is_some() && include.is_none() {
+            let _ = self.tree.set(index.clone());
+        }
+        index
+    }
+
     /// A document with nothing in it: the surface before its first diff.
     pub fn empty() -> Self {
         Self {
@@ -557,6 +605,7 @@ impl DiffDoc {
             removed: 0,
             jobs: Vec::new(),
             marks: Box::default(),
+            tree: OnceLock::new(),
         }
     }
 
@@ -584,6 +633,7 @@ impl DiffDoc {
             removed: 0,
             jobs: Vec::new(),
             marks: Box::default(),
+            tree: OnceLock::new(),
         };
         let mut max_no = 1u32;
         for (index, file) in diff.files.iter().enumerate() {
@@ -960,8 +1010,8 @@ impl Prepared {
                         1
                     };
                     copies * f.content.estimated_bytes()
-                        + 960
-                        + 6 * (f.path.len() + f.renamed_from.as_ref().map_or(0, String::len))
+                        + 1344 // file model, file row and a possible directory
+                        + 10 * (f.path.len() + f.renamed_from.as_ref().map_or(0, String::len))
                 })
                 .sum::<usize>()
             + [&doc.unified, &doc.split]
@@ -1388,6 +1438,28 @@ mod tests {
             files,
             truncated: false,
         })
+    }
+
+    #[test]
+    fn tree_cache_preserves_the_complete_tree_when_a_filter_hides_files() {
+        let mut doc = file_doc(vec![
+            text_file("one/a.rs", vec![]),
+            text_file("two/b.rs", vec![]),
+        ]);
+        doc.files[0].added = 7;
+        doc.files[1].removed = 3;
+        doc.files[1].incomplete = true;
+        let pending = doc.tree_index(None);
+        assert!(pending.totals.is_none());
+        doc.files[1].incomplete = false;
+        let complete = doc.tree_index(None);
+        assert_eq!(complete.totals, Some((7, 3)));
+        assert!(!Arc::ptr_eq(&pending.rows, &complete.rows));
+        let filtered = doc.tree_index(Some(&|i| i == 1));
+        assert_eq!(filtered.totals, complete.totals);
+        assert_eq!(filtered.rows.len(), 2);
+        assert!(matches!(&filtered.rows[1], TreeRow::File(f) if f.index == 1));
+        assert!(Arc::ptr_eq(&complete.rows, &doc.tree_index(None).rows));
     }
 
     /// The split layout's line rows as (left, right) texts.

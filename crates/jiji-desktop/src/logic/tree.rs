@@ -75,6 +75,7 @@ impl FileRow {
 }
 
 /// One file as the tree needs it.
+#[derive(Clone, Copy)]
 pub struct TreeFile<'a> {
     pub path: &'a str,
     pub renamed_from: Option<&'a str>,
@@ -85,10 +86,9 @@ pub struct TreeFile<'a> {
 }
 
 #[derive(Default)]
-struct DirNode {
-    path: String,
-    label: String,
-    dirs: BTreeMap<String, DirNode>,
+struct DirNode<'a> {
+    path: &'a str,
+    dirs: BTreeMap<&'a str, DirNode<'a>>,
     files: Vec<FileRow>,
 }
 
@@ -96,26 +96,22 @@ struct DirNode {
 /// before files at each level, both alphabetical — the file-browser
 /// convention, which may differ from the diff's own file order; `index`
 /// keeps each file pointed at its section regardless.
-pub fn build_tree_rows(files: &[TreeFile]) -> Vec<TreeRow> {
+pub fn indexed_tree<'a>(files: impl Iterator<Item = (usize, TreeFile<'a>)>) -> Vec<TreeRow> {
     let mut root = DirNode::default();
-    for (index, file) in files.iter().enumerate() {
-        let mut segments: Vec<&str> = file.path.split('/').collect();
-        let name = segments.pop().unwrap_or_default();
+    let mut rows = Vec::with_capacity(files.size_hint().0);
+    for (index, file) in files {
+        let mut segments = file.path.split('/');
+        let name = segments.next_back().unwrap_or_default();
         let mut node = &mut root;
+        let mut prefix = 0;
         for segment in segments {
-            let parent = node.path.clone();
-            node = node
-                .dirs
-                .entry(segment.to_owned())
-                .or_insert_with(|| DirNode {
-                    path: if parent.is_empty() {
-                        segment.to_owned()
-                    } else {
-                        format!("{parent}/{segment}")
-                    },
-                    label: segment.to_owned(),
-                    ..DirNode::default()
-                });
+            prefix += segment.len();
+            let path = &file.path[..prefix];
+            prefix += 1;
+            node = node.dirs.entry(segment).or_insert_with(|| DirNode {
+                path,
+                ..DirNode::default()
+            });
         }
         node.files.push(FileRow {
             path: file.path.to_owned(),
@@ -129,29 +125,25 @@ pub fn build_tree_rows(files: &[TreeFile]) -> Vec<TreeRow> {
             removed: file.removed,
         });
     }
-    let mut rows = Vec::new();
-    walk(&root, 0, &mut rows);
+    walk(root, 0, &mut rows);
     rows
 }
 
 /// (file count, added, removed, has conflict) of everything under `node`.
-fn walk(node: &DirNode, depth: usize, out: &mut Vec<TreeRow>) -> (usize, u32, u32, bool) {
+fn walk(mut node: DirNode, depth: usize, out: &mut Vec<TreeRow>) -> (usize, u32, u32, bool) {
     let mut total = (0, 0, 0, false);
-    for dir in node.dirs.values() {
+    for (label, mut dir) in node.dirs {
         // Compact pass-through levels: a chain of directories with a
         // single child each renders as one row, so depth is spent on real
         // branching.
-        let mut dir = dir;
-        let mut label = dir.label.clone();
+        let start = dir.path.len() - label.len();
         while dir.dirs.len() == 1 && dir.files.is_empty() {
-            let only = dir.dirs.values().next().unwrap();
-            label = format!("{label}/{}", only.label);
-            dir = only;
+            dir = dir.dirs.pop_first().unwrap().1;
         }
         let at = out.len();
         out.push(TreeRow::Dir(DirRow {
-            path: dir.path.clone(),
-            label,
+            path: dir.path.to_owned(),
+            label: dir.path[start..].to_owned(),
             depth,
             file_count: 0,
             added: 0,
@@ -172,24 +164,26 @@ fn walk(node: &DirNode, depth: usize, out: &mut Vec<TreeRow>) -> (usize, u32, u3
             total.3 || sub.3,
         );
     }
-    let mut files: Vec<&FileRow> = node.files.iter().collect();
-    files.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.name.cmp(&b.name))
+    // Most filenames are ASCII. Compare those without allocating two
+    // lowercase strings per comparison. Preserve Unicode ordering otherwise.
+    node.files.sort_by(|a, b| {
+        let order = if a.name.is_ascii() && b.name.is_ascii() {
+            let lower = |c: u8| c.to_ascii_lowercase();
+            a.name.bytes().map(lower).cmp(b.name.bytes().map(lower))
+        } else {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+        };
+        order.then_with(|| a.name.cmp(&b.name))
     });
-    for file in files {
-        out.push(TreeRow::File(FileRow {
-            depth,
-            ..file.clone()
-        }));
+    for mut file in node.files {
         total = (
             total.0 + 1,
             total.1 + file.added,
             total.2 + file.removed,
             total.3 || file.has_conflict,
         );
+        file.depth = depth;
+        out.push(TreeRow::File(file));
     }
     total
 }
@@ -249,6 +243,10 @@ pub fn active_row_key<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build_tree_rows(files: &[TreeFile]) -> Vec<TreeRow> {
+        indexed_tree(files.iter().copied().enumerate())
+    }
 
     fn file(path: &str, added: u32) -> TreeFile<'_> {
         TreeFile {

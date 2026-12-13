@@ -2,7 +2,7 @@
 //! target and accessibility node. Its guides, icon, name, badges and
 //! statistics share a baseline and available width, so measure them once.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     canvas, fill, font, point, prelude::*, px, size, App, Bounds, Font, FontWeight, Hsla, Pixels,
@@ -16,7 +16,7 @@ use crate::logic::tree::TreeRow;
 use crate::theme::{theme, FONT_UI, TEXT_S, TEXT_XS};
 
 pub struct TreeLine {
-    pub rows: Rc<Vec<TreeRow>>,
+    pub rows: Arc<Vec<TreeRow>>,
     pub index: usize,
     pub selected: bool,
     pub counts: bool,

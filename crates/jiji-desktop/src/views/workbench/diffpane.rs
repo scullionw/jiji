@@ -26,7 +26,7 @@ use crate::logic::graph::node_row_height;
 use crate::logic::inspect::{find_node, range_compare_from, resolve_compare_from, CompareMode};
 use crate::logic::merge::{drawn_first_parent, is_clean_merge, parent_name};
 use crate::logic::text::short_id;
-use crate::logic::tree::{active_row_key, build_tree_rows, visible_tree_rows, TreeFile, TreeRow};
+use crate::logic::tree::{active_row_key, visible_tree_rows, TreeRow};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_M, TEXT_S, TEXT_XS};
 use crate::ui::splitter::{moved, splitter, Narrower, Narrowest, Wider, Widest, STEP};
 use crate::ui::vertical_only;
@@ -106,7 +106,7 @@ pub(super) enum TreeKey {
 }
 
 struct TreeViewport {
-    rows: Rc<Vec<TreeRow>>,
+    rows: Arc<Vec<TreeRow>>,
     // Only folds need a map from visible positions to the source rows.
     visible: Option<Vec<usize>>,
     active: String,
@@ -146,7 +146,7 @@ pub(super) struct DiffState {
     tree_height: Option<f32>,
     tree_resizing: Option<FileTree>,
     tree_viewport: f32,
-    pub(super) tree_rows: Rc<Vec<TreeRow>>,
+    pub(super) tree_rows: Arc<Vec<TreeRow>>,
     pub(super) tree_collapsed: HashSet<String>,
     pub(super) tree_scroll: UniformListScrollHandle,
     pub(super) tree_focus: gpui::FocusHandle,
@@ -201,7 +201,7 @@ impl DiffState {
                 .filter(|h| *h >= TREE_MIN_H),
             tree_resizing: None,
             tree_viewport: 0.,
-            tree_rows: Rc::default(),
+            tree_rows: Arc::default(),
             tree_collapsed: HashSet::new(),
             tree_scroll: UniformListScrollHandle::new(),
             active_file: 0,
@@ -634,49 +634,21 @@ impl WorkbenchView {
 
     pub(super) fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let surface = self.surface.read(cx);
-        let files: Vec<TreeFile> = surface
-            .files()
-            .iter()
-            .map(|file| TreeFile {
-                path: &file.path,
-                renamed_from: file.renamed_from.as_deref(),
-                status: file.status,
-                has_conflict: file.has_conflict,
-                added: file.counts().map_or(0, |counts| counts.0),
-                removed: file.counts().map_or(0, |counts| counts.1),
-            })
-            .collect();
-        self.diff.totals = surface
-            .files()
-            .iter()
-            .try_fold((0u32, 0u32), |(added, removed), f| {
-                let (a, r) = f.counts()?;
-                Some((added.checked_add(a)?, removed.checked_add(r)?))
-            });
-        if let Some(status) = self.review_status().filter(|_| self.review.only_pending) {
-            let indices: Vec<_> = status
-                .files
-                .iter()
-                .enumerate()
-                .filter_map(|(i, file)| (!file.reviewed_by(jiji_core::review::HUMAN)).then_some(i))
-                .collect();
-            let shown: Vec<_> = files
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, f)| indices.binary_search(&i).is_ok().then_some(f))
-                .collect();
-            let mut rows = build_tree_rows(&shown);
-            for row in &mut rows {
-                if let TreeRow::File(file) = row {
-                    file.index = indices[file.index];
-                }
-            }
-            self.diff.tree_rows = Rc::new(rows);
+        let tree = if let Some(status) = self.review_status().filter(|_| self.review.only_pending) {
+            let filtered = surface.tree_index(Some(&|i| {
+                status
+                    .files
+                    .get(i)
+                    .is_some_and(|f| !f.reviewed_by(jiji_core::review::HUMAN))
+            }));
             self.diff.tree_revealed = None;
             self.diff.tree_cursor = None;
+            filtered
         } else {
-            self.diff.tree_rows = Rc::new(build_tree_rows(&files));
-        }
+            surface.tree_index(None)
+        };
+        self.diff.tree_rows = tree.rows;
+        self.diff.totals = tree.totals;
     }
 
     /// Resolve on conflicted file headers: only on the change's own diff —
