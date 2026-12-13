@@ -17,6 +17,7 @@ use crate::ui::{
 };
 
 struct Runner {
+    owner: gpui::Entity<crate::app::AppModel>,
     path: String,
     expected: String,
     input: Entity<TextInput>,
@@ -35,7 +36,7 @@ impl Drop for Runner {
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Runner>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let seed = model.update(cx, |m, _| std::mem::take(&mut m.command_seed));
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -46,7 +47,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
             InputEvent::Submit => this.run(cx),
-            InputEvent::Cancel => dialog::close(cx),
+            InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
             InputEvent::Change => {
                 this.status = None;
                 this.output.clear();
@@ -58,6 +59,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         let model = model.read(cx);
         let snapshot = model.snapshot();
         Runner {
+            owner: app(window, cx),
             path: model.repo_path().unwrap_or_default(),
             expected: snapshot
                 .and_then(|s| s.operations.first())
@@ -97,7 +99,7 @@ impl Runner {
         self.output.clear();
         self.scroll.set_offset(Default::default());
         self.input.update(cx, |f, cx| f.set_disabled(true, cx));
-        let model = app(cx);
+        let model = self.owner.clone();
         let path = self.path.clone();
         let expected = self.expected.clone();
         let task = model.read(cx).bg(cx, move |host| {

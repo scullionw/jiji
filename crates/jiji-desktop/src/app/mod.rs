@@ -1,4 +1,4 @@
-//! The app model: one entity holding everything the interface shares —
+//! One model per window, holding everything its interface shares —
 //! the open-repo tabs, each tab's selection and breadcrumbs, the forge
 //! connection, upstream checks, auto-land jobs and preferences. Views read
 //! it and call its methods; only this module (and its submodules) writes
@@ -14,16 +14,17 @@ mod mutations;
 mod navigation;
 mod prefs;
 mod tabs;
+mod windows;
+
+pub use windows::{all, app, try_app, focused, attach, activated, closed, quit};
+use windows::AppGlobal;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt as _;
-use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString,
-    Task,
-};
+use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use jiji_core::snapshot::{MutationOutcome, RepoSnapshot, SnapshotView};
 
 pub use self::diffs::{DiffCache, DiffKey, DiffRead};
@@ -378,11 +379,10 @@ pub struct AppModel {
     pub upstream: UpstreamUi,
     pub autoland: AutoLandUi,
     pub cli: CliUi,
-    pub navigation: Option<Task<()>>,
     pub editors: Vec<AppInfo>,
     pub terminals: Vec<AppInfo>,
     pub license: LicenseUi,
-    pub update: UpdateUi,
+    pub update: Entity<UpdateUi>,
     /// The registration popover in the top bar.
     pub registration_open: bool,
     /// The last session ended in a panic (its record is in the log): the
@@ -413,20 +413,6 @@ pub struct DragHint {
 
 impl EventEmitter<AppEvent> for AppModel {}
 
-struct AppGlobal(Entity<AppModel>);
-
-impl Global for AppGlobal {}
-
-/// Standalone tool windows have no app model or repository session.
-pub fn try_app(cx: &App) -> Option<Entity<AppModel>> {
-    cx.try_global::<AppGlobal>().map(|value| value.0.clone())
-}
-
-/// The app model.
-pub fn app(cx: &App) -> Entity<AppModel> {
-    cx.global::<AppGlobal>().0.clone()
-}
-
 impl AppModel {
     /// Build the model, restore the previous session's tabs and start the
     /// background rhythms.
@@ -438,15 +424,32 @@ impl AppModel {
     /// `install` over a host of the caller's making: tests serve the mock
     /// backend through one.
     pub(crate) fn install_over(
-        (host, mut events): (Arc<Host>, UnboundedReceiver<HostEvent>),
-        mut store: Store,
+        host: (Arc<Host>, UnboundedReceiver<HostEvent>),
+        store: Store,
         mono_font: SharedString,
         cx: &mut App,
     ) -> Entity<Self> {
         crate::shortcuts::load(&store, cx);
+        let model = Self::build_over(host, store, mono_font, true, cx);
+        cx.set_global(AppGlobal::new(model.clone()));
+        model
+    }
+
+    pub(crate) fn build_over(
+        (host, mut events): (Arc<Host>, UnboundedReceiver<HostEvent>),
+        mut store: Store,
+        mono_font: SharedString,
+        first: bool,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let license = LicenseUi::load(&mut store);
-        let crashed = crate::diagnostics::take_crash_mark(store.dir());
+        let crashed = first && crate::diagnostics::take_crash_mark(store.dir());
         let offline = host.forge.api.offline();
+        let update = if first {
+            cx.new(|_| UpdateUi::new(&store))
+        } else {
+            focused(cx).read(cx).update.clone()
+        };
         let model = cx.new(|cx| {
             let mut this = Self {
                 sidebar_collapsed: store.flag("rail.hidden"),
@@ -454,8 +457,7 @@ impl AppModel {
                 recent_repos: store.recent_repos(),
                 upstream: UpstreamUi::new(&store, offline),
                 cli: CliUi::new(&store),
-                navigation: None,
-                update: UpdateUi::new(&store),
+                update,
                 license,
                 host,
                 store,
@@ -486,10 +488,10 @@ impl AppModel {
                 drafts: Default::default(),
                 mono_font,
             };
-            this.bootstrap(cx);
+            cx.observe(&this.update, |_, _, cx| cx.notify()).detach();
+            this.bootstrap(first, cx);
             this
         });
-        cx.set_global(AppGlobal(model.clone()));
 
         // App-lifetime subscription: every snapshot the host publishes
         // lands on the tab of the repo it belongs to.
@@ -510,7 +512,7 @@ impl AppModel {
         model
     }
 
-    fn bootstrap(&mut self, cx: &mut Context<Self>) {
+    fn bootstrap(&mut self, first: bool, cx: &mut Context<Self>) {
         self.apply_theme(cx);
         self.autoland.jobs = self.host.autoland_state();
 
@@ -534,10 +536,14 @@ impl AppModel {
 
         self.sync_cli_status(cx);
         self.sync_integrations(cx);
-        self.revalidate_license(cx);
+        if first {
+            self.revalidate_license(cx);
+        }
         self.reread_license(cx);
         self.start_upstream_checks(cx);
-        self.start_update_checks(cx);
+        if first {
+            self.start_update_checks(cx);
+        }
     }
 
     /// Run a blocking host call off the UI thread.

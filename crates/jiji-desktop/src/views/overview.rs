@@ -65,6 +65,7 @@ struct Row {
 }
 
 struct Overview {
+    owner: gpui::Entity<crate::app::AppModel>,
     input: Entity<TextInput>,
     projects: Vec<Project>,
     rows: Vec<Row>,
@@ -107,7 +108,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         // horizontal movement free to traverse the tree.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != target
-                || app(cx).read(cx).overlay != Some(crate::app::Overlay::Overview)
+                || app(window, cx).read(cx).overlay != Some(crate::app::Overlay::Overview)
             {
                 return;
             }
@@ -145,6 +146,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             });
         });
         let mut view = Overview {
+            owner: app(window, cx),
             _keys: keys,
             input,
             projects: Vec::new(),
@@ -170,7 +172,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
 
 impl Overview {
     fn load(&mut self, cx: &mut Context<Self>) {
-        let model = app(cx);
+        let model = self.owner.clone();
         let model = model.read(cx);
         let host = model.host.clone();
         let recent: HashMap<_, _> = model
@@ -180,11 +182,28 @@ impl Overview {
             .collect();
         let mut seen = HashSet::new();
         let mut paths = Vec::new();
+        // SSH transports and Metro lifetimes belong to their owner.
+        // Permanent local checkouts can also be inspected here.
+        let mut others = Vec::new();
+        for entity in crate::app::all(cx) {
+            if entity == self.owner {
+                continue;
+            }
+            let m = entity.read(cx);
+            others.extend(
+                m.tabs
+                    .iter()
+                    .filter_map(|tab| tab.path.as_ref())
+                    .filter(|p| !m.is_demo(p) && !jiji_core::remote::is_remote(p))
+                    .cloned(),
+            );
+        }
         for path in model
             .tab()
             .path
             .iter()
             .chain(model.tabs.iter().filter_map(|t| t.path.as_ref()))
+            .chain(others.iter())
             .chain(
                 model
                     .recent_repos
@@ -329,7 +348,7 @@ impl Overview {
             project.operation.clone(),
             node.id.clone(),
         );
-        let host = app(cx).read(cx).host.clone();
+        let host = self.owner.read(cx).host.clone();
         let selection = self.selection;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -388,7 +407,7 @@ impl Overview {
             .min_by_key(|w| (w.depth.abs_diff(depth), w.path.as_ref() != Some(&p.path)))
             .and_then(|w| w.path.as_ref())
             .unwrap_or(&p.path);
-        app(cx).update(cx, |m, cx| {
+        self.owner.update(cx, |m, cx| {
             m.close_overlay(cx);
             m.open_target(path, node.id.clone(), intent, cx);
         });
@@ -582,36 +601,35 @@ impl Overview {
         } else {
             node.title.clone()
         };
-        let mut info =
-            v_flex()
-                .gap(px(8.))
-                .p(px(13.))
-                .flex_shrink_0()
-                .child(div().text_color(t.text2).child(wrapped(
-                    if app(cx).read(cx).is_demo(&p.path) {
-                        "Metro Demo  ·  temporary".to_owned()
-                    } else {
-                        super::welcome::short_path(&p.path)
-                    },
-                )))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(wrapped(title)),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(7.))
-                        .child(div().font_family(t.mono.clone()).child(selectable(
-                            "overview-id",
-                            format!("{}  {}", node.change_id, node.commit_id),
-                        )))
-                        .child(
-                            div()
-                                .text_color(t.text2)
-                                .child(crate::ui::from_now(&node.timestamp)),
-                        ),
-                );
+        let mut info = v_flex()
+            .gap(px(8.))
+            .p(px(13.))
+            .flex_shrink_0()
+            .child(div().text_color(t.text2).child(wrapped(
+                if self.owner.read(cx).is_demo(&p.path) {
+                    "Metro Demo  ·  temporary".to_owned()
+                } else {
+                    super::welcome::short_path(&p.path)
+                },
+            )))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(wrapped(title)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(7.))
+                    .child(div().font_family(t.mono.clone()).child(selectable(
+                        "overview-id",
+                        format!("{}  {}", node.change_id, node.commit_id),
+                    )))
+                    .child(
+                        div()
+                            .text_color(t.text2)
+                            .child(crate::ui::from_now(&node.timestamp)),
+                    ),
+            );
         if !lane.base.is_empty() {
             let base = lane
                 .base
@@ -659,8 +677,8 @@ impl Overview {
                             .small()
                             .ghost()
                             .tooltip(path.clone())
-                            .on_click(move |_, _, cx| {
-                                app(cx).update(cx, |m, cx| {
+                            .on_click(move |_, window, cx| {
+                                app(window, cx).update(cx, |m, cx| {
                                     m.close_overlay(cx);
                                     m.open_workspace(&path, cx);
                                 })
@@ -811,7 +829,7 @@ impl Render for Overview {
             .child(
                 icon_btn("overview-close", IconName::Close)
                     .tooltip("Close · Esc")
-                    .on_click(|_, _, cx| dialog::close(cx)),
+                    .on_click(|_, window, cx| dialog::close(window, cx)),
             );
         let mut list = v_flex()
             .relative()

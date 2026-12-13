@@ -36,6 +36,7 @@ pub enum PaletteAction {
     OpenRecent(String),
     Pin(String),
     OpenWorkspace(String),
+    NewWindow(Option<String>),
     NewTab,
     CloseTab,
     ReopenTab,
@@ -181,6 +182,8 @@ pub struct PaletteContext<'a> {
     pub recent_repos: &'a [RecentRepo],
     /// Whether the breadcrumb's undo target is still around.
     pub can_undo: bool,
+    /// Only a permanent local workspace can open in another window.
+    pub can_reopen: bool,
     /// Themes are a supporter perk; unregistered copies get no theme rows.
     pub registered: bool,
     pub themes: &'a [ThemeChoice],
@@ -926,6 +929,31 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
     }
     items.push(
         item(
+            "window.new",
+            "Repository",
+            "New window",
+            IconName::Plus,
+            PaletteAction::NewWindow(None),
+        )
+        .keywords("window open blank")
+        .shortcut("⌘N")
+        .secondary(true),
+    );
+    if let Some(snapshot) = ctx.snapshot.filter(|_| ctx.can_reopen) {
+        items.push(
+            item(
+                "window.repo",
+                "Repository",
+                "Open this repository in a new window",
+                IconName::Folder,
+                PaletteAction::NewWindow(Some(snapshot.repo_path.clone())),
+            )
+            .keywords("second compare side by side")
+            .secondary(true),
+        );
+    }
+    items.push(
+        item(
             "tab.new",
             "Repository",
             "New tab",
@@ -1457,6 +1485,7 @@ mod tests {
             selected,
             recent_repos: &[],
             can_undo: false,
+            can_reopen: true,
             registered: false,
             themes: &[],
             lenses: &[],

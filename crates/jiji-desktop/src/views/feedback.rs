@@ -12,15 +12,16 @@ use gpui::{
 use jiji_forge::github::feedback::Feedback;
 
 pub fn show(number: u64) -> impl Fn(&ClickEvent, &mut Window, &mut App) {
-    move |_, _, cx| {
+    move |_, window, cx| {
         cx.stop_propagation();
-        app(cx).update(cx, |model, cx| model.open_feedback(number, cx));
+        app(window, cx).update(cx, |model, cx| model.open_feedback(number, cx));
     }
 }
 
 pub fn build(number: u64, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut panel = Panel {
+            owner: app(window, cx),
             number,
             trap: Trap::new(cx),
             scroll: ScrollHandle::new(),
@@ -36,6 +37,7 @@ pub fn build(number: u64, window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Panel {
+    owner: gpui::Entity<crate::app::AppModel>,
     number: u64,
     trap: Trap,
     scroll: ScrollHandle,
@@ -63,7 +65,7 @@ fn link(id: impl Into<gpui::ElementId>, label: &str, url: &str) -> crate::ui::Bt
 
 impl Panel {
     fn load(&mut self, cx: &mut Context<Self>) {
-        let app = app(cx);
+        let app = self.owner.clone();
         let Some(path) = app.read(cx).repo_path() else {
             return;
         };

@@ -89,8 +89,8 @@ impl WorkbenchView {
                 btn("editor-generate", "Suggest…")
                     .disabled(saving)
                     .tooltip("Preview a generated description")
-                    .on_click(|_, _, cx| {
-                        crate::app::app(cx).update(cx, |m, cx| {
+                    .on_click(|_, window, cx| {
+                        crate::app::app(window, cx).update(cx, |m, cx| {
                             m.send_intent(
                                 crate::app::UiIntent::Show(crate::app::Overlay::Description),
                                 cx,

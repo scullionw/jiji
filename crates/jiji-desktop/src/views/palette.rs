@@ -35,7 +35,7 @@ struct Palette {
 
 impl Palette {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         let placeholder = if app.read(cx).snapshot().is_some() {
             "Type a command, jj log, change ID or bookmark…"
         } else {
@@ -123,6 +123,9 @@ impl Palette {
                 selected,
                 recent_repos: &model.recent_repos,
                 can_undo: model.can_undo(),
+                can_reopen: model
+                    .repo_path()
+                    .is_some_and(|p| !model.on_remote() && !model.is_demo(&p)),
                 registered: model.license.registered,
                 themes: &themes,
                 lenses: &VIEW_PRESETS,
@@ -212,6 +215,9 @@ impl Palette {
                 PaletteAction::Pin(path) => model.toggle_pin(&path, cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
                 PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),
+                PaletteAction::NewWindow(path) => {
+                    cx.defer(move |cx| crate::windows::open(path, cx))
+                }
                 PaletteAction::NewTab => model.new_tab(cx),
                 PaletteAction::CloseTab => model.close_active_tab(cx),
                 PaletteAction::ReopenTab => model.reopen_closed_tab(cx),

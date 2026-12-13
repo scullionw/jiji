@@ -16,6 +16,7 @@ use crate::theme::{theme, TEXT_S};
 use crate::ui::{btn, focus::Trap, h_flex, selectable, v_flex, wrapped};
 
 struct Formatters {
+    owner: gpui::Entity<crate::app::AppModel>,
     path: String,
     plan: Option<Plan>,
     running: Option<Arc<AtomicBool>>,
@@ -33,7 +34,7 @@ impl Drop for Formatters {
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Formatters>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let m = model.read(cx);
         let path = m.repo_path().unwrap_or_default();
         let commits = m.selected_commits();
@@ -58,6 +59,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         let trap = Trap::new(cx);
         trap.focus(window, cx);
         Formatters {
+            owner: app(window, cx),
             path,
             plan: None,
             running: None,
@@ -84,7 +86,7 @@ impl Formatters {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        let model = app(cx);
+        let model = self.owner.clone();
         if model.read(cx).repo_path().as_ref() != Some(&self.path) {
             self.error = Some("The active repository changed. Reopen Run formatters.".into());
             cx.notify();
@@ -163,7 +165,9 @@ impl Render for Formatters {
             if result.failed_versions > result.failures.len() {
                 body = body.child(format!("Showing {} failures.", result.failures.len()));
             }
-            bar = bar.child(btn("finish-format", "Done").on_click(|_, _, cx| dialog::close(cx)));
+            bar = bar.child(
+                btn("finish-format", "Done").on_click(|_, window, cx| dialog::close(window, cx)),
+            );
         } else if let Some(plan) = &self.plan {
             let selected = plan
                 .commits

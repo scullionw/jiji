@@ -34,12 +34,14 @@ impl Job {
 
 pub struct AutoLandHost {
     job: Mutex<Weak<Job>>,
+    closed: AtomicBool,
 }
 
 impl AutoLandHost {
     pub fn new() -> Self {
         Self {
             job: Mutex::default(),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -47,6 +49,12 @@ impl AutoLandHost {
     // the slot automatically. Focus and Stop never wait on disk or a fetch.
     fn reserve(&self, path: &str, head: &str) -> HostResult<Arc<Job>> {
         let mut slot = self.job.lock().expect("auto-land job lock poisoned");
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CommandError::new(
+                "window_closed",
+                "This window has closed.",
+            ));
+        }
         if let Some(job) = slot.upgrade() {
             return Err(CommandError::new(
                 "autoland_running",
@@ -71,6 +79,16 @@ impl AutoLandHost {
             .lock()
             .expect("auto-land job lock poisoned")
             .upgrade()
+    }
+
+    /// A closed window cannot leave an unattended worker merging
+    /// requests or accept a start that reached its thread late.
+    pub fn detach_window(&self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(job) = self.active() {
+            job.detached.store(true, Ordering::SeqCst);
+            job.stop.stop();
+        }
     }
 
     pub fn detach_for(&self, repo_path: &str) {
@@ -251,4 +269,16 @@ fn closing_a_tab_only_suppresses_the_interrupted_stop() {
     }));
     drop(job);
     assert!(host.reserve("other", "branch").is_ok());
+}
+
+#[test]
+fn closing_a_window_interrupts_its_watch_and_prevents_a_late_start() {
+    let host = AutoLandHost::new();
+    let job = host.reserve("repo", "head").unwrap();
+    host.detach_window();
+    assert!(job.stop.is_stopped());
+    assert!(!job.persist(&AutoLandPhase::Stopped));
+    assert!(job.persist(&AutoLandPhase::Done));
+    drop(job);
+    assert!(host.reserve("repo", "head").is_err());
 }

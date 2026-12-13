@@ -40,7 +40,7 @@ struct Search {
 
 impl Search {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         // The last query comes back selected: re-running a search is one
         // keystroke and a new one is just typing.
         let seed = {

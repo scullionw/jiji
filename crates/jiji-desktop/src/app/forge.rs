@@ -207,6 +207,11 @@ impl AppModel {
 
     pub fn set_auto_prs(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.store.set_pref("forge.auto", &enabled);
+        self.change_connection_policy(cx);
+        super::windows::others(cx, Self::change_connection_policy);
+    }
+
+    fn change_connection_policy(&mut self, cx: &mut Context<Self>) {
         self.forge.cache.clear();
         if let Some(remotes) = self.forge.remotes_key.take() {
             self.sync_forge_connection(remotes, cx);
@@ -428,6 +433,7 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             changed.await?;
             let _ = this.update(cx, |this, cx| {
+                super::windows::others(cx, Self::change_connection_policy);
                 this.forge.cache.clear();
                 if let Some(remotes) = this.forge.remotes_key.take() {
                     let connect = this.auto_prs()
@@ -463,12 +469,21 @@ impl AppModel {
         self.store.set_pref("upstream.interval", &minutes);
         self.store
             .set_pref("upstream.check-only", &self.upstream.check_only);
+        super::windows::others(cx, Self::reload_upstream_policy);
         cx.notify();
     }
 
     pub fn set_check_only(&mut self, check_only: bool, cx: &mut Context<Self>) {
         self.upstream.check_only = check_only;
         self.store.set_pref("upstream.check-only", &check_only);
+        super::windows::others(cx, Self::reload_upstream_policy);
+        cx.notify();
+    }
+
+    fn reload_upstream_policy(&mut self, cx: &mut Context<Self>) {
+        let configured = UpstreamUi::new(&self.store, self.upstream.offline);
+        self.upstream.interval_minutes = configured.interval_minutes;
+        self.upstream.check_only = configured.check_only;
         cx.notify();
     }
 

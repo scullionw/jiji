@@ -15,6 +15,7 @@ use gpui::{div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, Win
 use jiji_core::checkout::{clone_into, suggested_name};
 
 struct Checkout {
+    owner: gpui::Entity<crate::app::AppModel>,
     source: Entity<TextInput>,
     destination: Entity<TextInput>,
     parent: Option<PathBuf>,
@@ -54,7 +55,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                             .update(cx, |field, cx| field.focus(window, cx));
                     }
                     InputEvent::Submit => this.start(cx),
-                    InputEvent::Cancel => dialog::close(cx),
+                    InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
                     InputEvent::Change => {
                         this.error = None;
                         if first {
@@ -69,17 +70,18 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             )
             .detach();
         }
-        let parent = app(cx)
+        let parent = app(window, cx)
             .read(cx)
             .repo_path()
             .and_then(|root| {
-                if jiji_core::remote::is_remote(&root) || app(cx).read(cx).is_demo(&root) {
+                if jiji_core::remote::is_remote(&root) || app(window, cx).read(cx).is_demo(&root) {
                     return None;
                 }
                 PathBuf::from(root).parent().map(PathBuf::from)
             })
             .or_else(std::env::home_dir);
         Checkout {
+            owner: app(window, cx),
             source,
             destination,
             parent,
@@ -152,7 +154,7 @@ impl Checkout {
             cx.notify();
             return;
         }
-        if app(cx).read(cx).is_demo(&dest.to_string_lossy()) {
+        if self.owner.read(cx).is_demo(&dest.to_string_lossy()) {
             self.error = Some("Choose a permanent folder outside the demo.".into());
             cx.notify();
             return;
@@ -161,7 +163,7 @@ impl Checkout {
         let cancel = Arc::new(AtomicBool::new(false));
         self.active = Some(cancel.clone());
         self.disable(true, cx);
-        let job = app(cx).read(cx).bg(cx, move |host| {
+        let job = self.owner.read(cx).bg(cx, move |host| {
             clone_into(
                 host.backend(),
                 &source,
@@ -176,7 +178,7 @@ impl Checkout {
                 this.active = None;
                 this.disable(false, cx);
                 match result {
-                    Ok(root) => app(cx).update(cx, |app, cx| {
+                    Ok(root) => this.owner.update(cx, |app, cx| {
                         app.close_overlay(cx);
                         app.open_repo_at(root.to_string_lossy().into_owned(), cx);
                     }),

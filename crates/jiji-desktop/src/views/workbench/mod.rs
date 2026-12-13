@@ -226,7 +226,7 @@ impl WorkbenchView {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         let model = app.read(cx);
         let snapshot = model
             .snapshot()

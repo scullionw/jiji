@@ -873,7 +873,7 @@ impl TextInput {
         // A masked field never gives its text away.
         let has_selection = !self.selection.is_empty() && !self.masked;
         let position = event.position;
-        let Some(app) = crate::app::try_app(cx) else {
+        let Some(app) = crate::app::try_app(window, cx) else {
             return;
         };
         app.update(cx, |model, cx| {

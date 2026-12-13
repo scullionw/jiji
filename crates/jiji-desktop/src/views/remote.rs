@@ -19,6 +19,7 @@ use gpui::{
 use jiji_core::remote::{self, Browser, Folder};
 
 struct Remote {
+    owner: gpui::Entity<crate::app::AppModel>,
     host: Entity<TextInput>,
     folder: Entity<TextInput>,
     aliases: Vec<String>,
@@ -59,7 +60,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                         this.connect(false, cx)
                     }
                     InputEvent::Submit => this.browse(cx),
-                    InputEvent::Cancel => dialog::close(cx),
+                    InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
                     InputEvent::Change => {
                         if first {
                             this.session = None;
@@ -90,6 +91,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         })
         .detach();
         Remote {
+            owner: app(window, cx),
             host,
             folder,
             aliases: Vec::new(),
@@ -117,7 +119,7 @@ impl Drop for Remote {
 impl Remote {
     fn prepare(&mut self, cx: &mut Context<Self>) {
         let host = self.host.read(cx).text().trim().to_owned();
-        if self.pending.is_some() || app(cx).read(cx).host.forge.api.offline() {
+        if self.pending.is_some() || self.owner.read(cx).host.forge.api.offline() {
             return;
         }
         self.busy(Some("Checking host platform…"), cx);
@@ -138,7 +140,7 @@ impl Remote {
     }
 
     fn install(&mut self, cx: &mut Context<Self>) {
-        if self.pending.is_some() || app(cx).read(cx).host.forge.api.offline() {
+        if self.pending.is_some() || self.owner.read(cx).host.forge.api.offline() {
             return;
         }
         let Some(plan) = self.plan.take() else { return };
@@ -255,7 +257,7 @@ impl Remote {
                 this.busy(None, cx);
                 this.listing = None;
                 match result {
-                    Ok(connection) => app(cx).update(cx, |m, cx| m.open_remote(connection, cx)),
+                    Ok(connection) => this.owner.update(cx, |m, cx| m.open_remote(connection, cx)),
                     Err(e) => this.error = Some(e.to_string()),
                 }
             });
@@ -298,7 +300,7 @@ impl Render for Remote {
         }
         if self.error.is_some()
             && deploy::supported()
-            && !app(cx).read(cx).host.forge.api.offline()
+            && !self.owner.read(cx).host.forge.api.offline()
             && remote::validate_host(&host).is_ok()
         {
             body = body.child(
@@ -418,7 +420,7 @@ impl Render for Remote {
                 body = body.child("More folders available. Enter the path above.");
             }
         } else {
-            let recent = app(cx).read(cx).store.remote_repos();
+            let recent = self.owner.read(cx).store.remote_repos();
             for (ix, item) in recent
                 .into_iter()
                 .filter(|item| item.host.contains(&host))
@@ -451,8 +453,8 @@ impl Render for Remote {
                         .child(
                             icon_btn(("forget-ssh", ix), IconName::Close)
                                 .tooltip("Forget this remote folder")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    app(cx).update(cx, |m, _| m.store.forget_remote(&item));
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    app(window, cx).update(cx, |m, _| m.store.forget_remote(&item));
                                     cx.notify();
                                 })),
                         ),

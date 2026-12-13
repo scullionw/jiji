@@ -18,7 +18,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 
-use crate::app::{app, AppEvent, AppModel, Overlay, Section, UiIntent, SECTIONS};
+use crate::app::{AppEvent, AppModel, Overlay, Section, UiIntent, SECTIONS};
 use crate::views::workbench::{LargerDiffText, ResetDiffText, SmallerDiffText};
 use crate::theme::{theme, FONT_UI, RADIUS_M, RAIL_W, TEXT_M};
 use crate::ui::focus::{FocusNext, FocusPrev, Return, Trap};
@@ -40,6 +40,8 @@ actions!(
         Refresh,
         ToggleSidebar,
         ToggleGraph,
+        NewWindow,
+        CloseWindow,
         NewTab,
         ReopenTab,
         CloseTab,
@@ -96,6 +98,8 @@ pub fn bind_keys(cx: &mut App) {
         // ⌘⇧B pairs with ⌘B: the graph pane joins the rail out of the
         // way, leaving the diff the whole window.
         crate::shortcuts::binding(cx, "cmd-shift-b", ToggleGraph, None),
+        crate::shortcuts::binding(cx, "cmd-n", NewWindow, None),
+        crate::shortcuts::binding(cx, "cmd-shift-w", CloseWindow, None),
         // Tabs, like every browser.
         crate::shortcuts::binding(cx, "cmd-t", NewTab, None),
         crate::shortcuts::binding(cx, "cmd-shift-t", ReopenTab, None),
@@ -123,6 +127,8 @@ pub fn bind_keys(cx: &mut App) {
 
 /// App-level actions: they act with or without a window in front.
 pub fn register_app_actions(cx: &mut App) {
+    crate::windows::register(cx);
+    cx.on_action(|_: &NewWindow, cx| crate::windows::open(None, cx));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -130,16 +136,16 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Help, cx| crate::open_url(cx, REPO_URL));
     cx.on_action(|_: &About, _| crate::appkit::about_panel(crate::host::update::CURRENT_VERSION));
     cx.on_action(|_: &CheckUpdates, cx| {
-        app(cx).update(cx, |model, cx| model.check_for_update_now(cx));
+        crate::app::focused(cx).update(cx, |model, cx| model.check_for_update_now(cx));
     });
     cx.on_action(|_: &OpenRemote, cx| {
-        app(cx).update(cx, |model, cx| model.show_remote(cx));
+        crate::app::focused(cx).update(cx, |model, cx| model.show_remote(cx));
     });
     cx.on_action(|_: &Reconnect, cx| {
-        app(cx).update(cx, |model, cx| model.change_connection(true, cx));
+        crate::app::focused(cx).update(cx, |model, cx| model.change_connection(true, cx));
     });
     cx.on_action(|_: &OpenRepo, cx| {
-        app(cx).update(cx, |model, cx| model.choose_repo(cx));
+        crate::app::focused(cx).update(cx, |model, cx| model.choose_repo(cx));
     });
 }
 
@@ -169,12 +175,14 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
             name: "File".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("New Window", NewWindow),
                 MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open Repository…", OpenRepo),
                 MenuItem::action("Open Remote Repository…", OpenRemote),
                 MenuItem::action("Reconnect", Reconnect),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Close Window", CloseWindow),
                 MenuItem::action("Reopen Closed Tab", ReopenTab),
             ],
         },
@@ -297,8 +305,11 @@ impl Focusable for Shell {
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let model = app(cx);
-        model.update(cx, |model, _| model.window = Some(window.window_handle()));
+        Self::for_model(crate::app::focused(cx), window, cx)
+    }
+
+    pub fn for_model(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::app::attach(window.window_handle(), &model, cx);
         let license_input = cx
             .new(|cx| crate::ui::TextInput::new(window, cx).placeholder("Paste your license key"));
         let subscriptions = vec![
@@ -322,6 +333,7 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
+                    crate::app::activated(window.window_handle(), cx);
                     this.app.update(cx, |model, cx| model.window_activated(cx));
                     // Reduce Motion is changed in System Settings, away
                     // from here.
@@ -866,6 +878,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Section4, _, cx| this.go_to(3, cx)))
             .on_action(cx.listener(|this, _: &Section5, _, cx| this.go_to(4, cx)))
             .on_action(cx.listener(|this, _: &Section6, _, cx| this.go_to(5, cx)))
+            .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -957,6 +970,65 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn two_windows_route_keys_and_overlays_to_their_own_models(cx: &mut TestAppContext) {
+        use crate::app::{self, Overlay};
+        let (dir, first, one) = mock_shell("two-windows", cx);
+        let second = cx.update(|cx| {
+            let store = first.read(cx).store.new_window();
+            let host = crate::host::Host::with_backend(
+                Box::new(jiji_core::MockBackend::default()),
+                Box::new(crate::host::forge::Offline),
+                store.dir().into(),
+            );
+            AppModel::build_over(host, store, "Menlo".into(), false, cx)
+        });
+        let other = second.clone();
+        let two = cx.add_window(move |w, cx| Shell::for_model(other, w, cx));
+        cx.run_until_parked();
+        let overlay =
+            |m: &gpui::Entity<AppModel>, cx: &mut TestAppContext| m.read_with(cx, |m, _| m.overlay);
+        let first_path = first
+            .read_with(cx, |m, _| m.repo_path())
+            .expect("workbench");
+        assert!(second.read_with(cx, |m, _| m.repo_path()).is_none());
+        // Keyboard focus in the platform test double need not follow
+        // either of the windows to which we deliver commands.
+        press(one.into(), "cmd-k", cx);
+        press(two.into(), "cmd-/", cx);
+        assert_eq!(overlay(&first, cx), Some(Overlay::Palette));
+        assert_eq!(overlay(&second, cx), Some(Overlay::Shortcuts));
+        press(one.into(), "escape", cx);
+        assert_eq!(overlay(&first, cx), None);
+        assert_eq!(overlay(&second, cx), Some(Overlay::Shortcuts));
+        press(two.into(), "escape cmd-t", cx);
+        assert_eq!(second.read_with(cx, |m, _| m.tabs.len()), 2);
+        assert_eq!(first.read_with(cx, |m, _| m.tabs.len()), 1);
+        assert_eq!(first.read_with(cx, |m, _| m.repo_path()), Some(first_path));
+        let path = dir.join("other");
+        std::fs::create_dir_all(path.join(".jj")).unwrap();
+        second.update(cx, |m, cx| {
+            m.open_repo_at(path.to_string_lossy().into_owned(), cx)
+        });
+        cx.run_until_parked();
+        assert!(first.read_with(cx, |m, _| m
+            .recent_repos
+            .iter()
+            .any(|r| Path::new(&r.path) == path)));
+        second.update(cx, |m, cx| m.set_check_only(false, cx));
+        cx.run_until_parked();
+        assert!(!first.read_with(cx, |m, _| m.upstream.check_only));
+        cx.update(|cx| app::closed(gpui::AnyWindowHandle::from(one).window_id(), cx));
+        assert!(first.read_with(cx, |m, _| m.window.is_none()));
+        assert_eq!(cx.update(|cx| app::focused(cx)), second);
+        assert_eq!(
+            crate::store::Store::at(dir.join("data")).tabs().repos[0].path,
+            path.to_string_lossy()
+        );
+        press(two.into(), "cmd-k", cx);
+        assert_eq!(overlay(&second, cx), Some(Overlay::Palette));
     }
 
     #[gpui::test]

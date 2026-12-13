@@ -927,13 +927,13 @@ impl Shell {
         let check_only = model.upstream.check_only;
         let auto_prs = model.auto_prs();
         let link_new_stacks = model.link_new_stacks();
-        let allow_navigation = model.navigation.is_some();
+        let allow_navigation = crate::app::AppModel::navigation_enabled(cx);
         let config_path = model.repo_path().filter(|path| {
             !model.is_demo(path) && model.snapshot().is_some_and(|s| s.backend == "jj-lib")
         });
         let cli = model.cli.status.clone();
         let installing = model.cli.installing;
-        let update_alpha = model.update.alpha;
+        let update_alpha = model.update.read(cx).alpha;
         let (registered, plan, display_key) = (
             model.license.registered,
             model.license.plan.clone(),
@@ -1153,8 +1153,8 @@ impl Shell {
                     "Allow desktop navigation",
                     Some(allow_navigation),
                     cx,
-                    move |_, window, cx| {
-                        app.update(cx, |m, cx| m.toggle_navigation(window.window_handle(), cx));
+                    move |_, _, cx| {
+                        app.update(cx, |m, cx| m.toggle_navigation(cx));
                     },
                 )
                 .mx(px(8.))

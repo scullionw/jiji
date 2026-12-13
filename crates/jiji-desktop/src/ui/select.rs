@@ -358,7 +358,7 @@ impl Element for Selectable {
                         let has_selection = !s.selection.is_empty();
                         drop(s);
                         let position = event.position;
-                        crate::app::app(cx).update(cx, |model, cx| {
+                        crate::app::app(window, cx).update(cx, |model, cx| {
                             model.open_editable_menu(has_selection, true, None, position, cx)
                         });
                     }

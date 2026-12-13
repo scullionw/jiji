@@ -95,7 +95,7 @@ fn folder_path(text: &str, repo_folder: &str) -> PathBuf {
 
 impl WorkspacesView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&app, window, |this, _, event: &AppEvent, window, cx| {
             if *event == AppEvent::Intent {

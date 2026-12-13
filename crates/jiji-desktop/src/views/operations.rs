@@ -67,8 +67,8 @@ impl Focusable for OperationsView {
 }
 
 impl OperationsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let app = app(window, cx);
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         Self {
             app,
@@ -497,12 +497,15 @@ impl OperationsView {
             .gap(px(8.))
             .pl(px(PAGE_PAD))
             .pr(px(12.))
-            .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                app(cx).update(cx, |model, cx| {
-                    model.open_operation_menu(&id, event.position, cx)
-                });
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    app(window, cx).update(cx, |model, cx| {
+                        model.open_operation_menu(&id, event.position, cx)
+                    });
+                },
+            )
             .child(time)
             .child(self.rail(up, down, 11., glyph, cx))
             .child(body);
@@ -658,8 +661,8 @@ impl Render for OperationsView {
                                 btn("hidden", "Hidden changes…")
                                     .small()
                                     .icon(IconName::Restore)
-                                    .on_click(|_, _, cx| {
-                                        app(cx).update(cx, |model, cx| {
+                                    .on_click(|_, window, cx| {
+                                        app(window, cx).update(cx, |model, cx| {
                                             model.send_intent(UiIntent::Show(Overlay::Hidden), cx)
                                         })
                                     }),

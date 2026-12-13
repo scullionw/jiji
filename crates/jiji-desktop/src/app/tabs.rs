@@ -561,10 +561,10 @@ impl AppModel {
             .iter()
             .find(|w| w.is_default)
             .and_then(|w| w.path.clone());
-        self.recent_repos = self
+        let recent = self
             .store
             .remember_repo(&repo_path, &snapshot.repo_name, project);
-        cx.notify();
+        self.update_recents(recent, cx);
 
         if self.active_id == tab_id && self.ui().opening_commit.is_some() {
             self.select_review_head(cx);
@@ -660,15 +660,33 @@ impl AppModel {
         }
     }
 
-    pub fn toggle_pin(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.recent_repos = self.store.toggle_pin(path);
+    fn update_recents(&mut self, recent: Vec<crate::store::RecentRepo>, cx: &mut Context<Self>) {
+        let same = self.recent_repos.len() == recent.len()
+            && self
+                .recent_repos
+                .iter()
+                .zip(&recent)
+                .all(|(a, b)| a.name == b.name && a.path == b.path && a.pinned == b.pinned);
+        if !same {
+            crate::windows::sync_dock(&recent, cx);
+        }
+        self.recent_repos = recent;
+        super::windows::others(cx, |m, cx| {
+            m.recent_repos = m.store.recent_repos();
+            cx.notify();
+        });
         cx.notify();
+    }
+
+    pub fn toggle_pin(&mut self, path: &str, cx: &mut Context<Self>) {
+        let recent = self.store.toggle_pin(path);
+        self.update_recents(recent, cx);
     }
 
     /// Remove a repo from the recents list (the welcome screen's ×).
     pub fn forget_recent_repo(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.recent_repos = self.store.forget_repo(path);
-        cx.notify();
+        let recent = self.store.forget_repo(path);
+        self.update_recents(recent, cx);
     }
 
     /// The open dialog: a folder, opened like any other route.

@@ -51,8 +51,8 @@ pub struct WelcomeView {
 }
 
 impl WelcomeView {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let app = app(window, cx);
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         Self {
             app,

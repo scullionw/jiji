@@ -12,7 +12,7 @@ use std::path::Path;
 
 pub fn build(kind: Overlay, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let app = app(cx);
+        let app = app(window, cx);
         let model = app.read(cx);
         let action = model
             .ui()
@@ -24,6 +24,7 @@ pub fn build(kind: Overlay, window: &mut Window, cx: &mut App) -> AnyView {
                 stack: false,
             });
         let mut panel = Panel {
+            owner: app.clone(),
             path: model.repo_path().unwrap_or_default(),
             op: String::new(),
             trap: Trap::new(cx),
@@ -41,6 +42,7 @@ pub fn build(kind: Overlay, window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Panel {
+    owner: gpui::Entity<crate::app::AppModel>,
     path: String,
     op: String,
     trap: Trap,
@@ -68,7 +70,7 @@ impl Panel {
     }
 
     fn run(&mut self, apply: bool, cx: &mut Context<Self>) {
-        let app = app(cx);
+        let app = self.owner.clone();
         if (apply && !self.ready()) || app.read(cx).repo_path().as_ref() != Some(&self.path) {
             return;
         }
@@ -289,7 +291,7 @@ impl Render for Panel {
                     if restore {
                         this.load(None, cx)
                     } else {
-                        dialog::close(cx)
+                        dialog::dismiss(&this.owner, cx)
                     }
                 }));
             let apply = btn("apply", label)

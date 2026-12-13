@@ -118,8 +118,8 @@ impl WorkbenchView {
                         icon_btn("range-bisect", IconName::Search)
                             .size(24., 14.)
                             .tooltip("Bisect between the oldest and newest selected commits")
-                            .on_click(|_, _, cx| {
-                                crate::app::app(cx).update(cx, |m, cx| {
+                            .on_click(|_, window, cx| {
+                                crate::app::app(window, cx).update(cx, |m, cx| {
                                     m.send_intent(
                                         crate::app::UiIntent::Show(crate::app::Overlay::Bisect),
                                         cx,
@@ -137,8 +137,8 @@ impl WorkbenchView {
                             .size(24., 14.)
                             .disabled(!enabled)
                             .tooltip("Run formatters on selection and descendants")
-                            .on_click(|_, _, cx| {
-                                crate::app::app(cx).update(cx, |m, cx| {
+                            .on_click(|_, window, cx| {
+                                crate::app::app(window, cx).update(cx, |m, cx| {
                                     m.send_intent(
                                         crate::app::UiIntent::Show(crate::app::Overlay::Formatters),
                                         cx,

@@ -45,8 +45,8 @@ impl Focusable for ConflictsView {
 }
 
 impl ConflictsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+    pub fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let app = app(window, cx);
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         Self {
             app,
@@ -252,17 +252,20 @@ impl ConflictsView {
                         .gap(px(8.))
                         .min_w_0()
                         .min_h(px(30.))
-                        .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            app(cx).update(cx, |model, cx| {
-                                model.open_conflict_menu(
-                                    menu_node.as_deref(),
-                                    &menu_path,
-                                    event.position,
-                                    cx,
-                                )
-                            });
-                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            move |event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                app(window, cx).update(cx, |model, cx| {
+                                    model.open_conflict_menu(
+                                        menu_node.as_deref(),
+                                        &menu_path,
+                                        event.position,
+                                        cx,
+                                    )
+                                });
+                            },
+                        )
                         .child(file_icon(name, 14., cx))
                         .child(
                             h_flex()
@@ -279,9 +282,15 @@ impl ConflictsView {
                                         .aria_label(format!("Open {file} in {id}"))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(t.bg_hover))
-                                        .on_click(move |_, _, cx| app(cx).update(cx, |model, cx| {
-                                            model.reveal_file(id.clone(), Some(file.clone()), cx);
-                                        }))
+                                        .on_click(move |_, window, cx| {
+                                            app(window, cx).update(cx, |model, cx| {
+                                                model.reveal_file(
+                                                    id.clone(),
+                                                    Some(file.clone()),
+                                                    cx,
+                                                );
+                                            })
+                                        })
                                 })
                                 .min_w(px(40.))
                                 .flex_shrink_1()
@@ -310,7 +319,7 @@ impl ConflictsView {
                             )
                             .small()
                             .tooltip("Open the earlier conflict. Resolving it there can fix dependent changes too.")
-                            .on_click(move |_, _, cx| app(cx).update(cx, |model, cx| {
+                            .on_click(move |_, window, cx| app(window,cx).update(cx, |model, cx| {
                                 model.reveal_file(origin.clone(), Some(file.clone()), cx);
                             }))),
                         );

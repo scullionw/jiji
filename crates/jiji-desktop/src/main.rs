@@ -33,11 +33,11 @@ mod ui;
 #[cfg(target_os = "macos")]
 mod upgrade;
 mod views;
+mod windows;
 
-use gpui::{point, prelude::*, px, App, SharedString, TitlebarOptions, WindowOptions};
+use gpui::{prelude::*, App, SharedString};
 
 use crate::app::AppModel;
-use crate::shell::{placement, Shell};
 use crate::store::Store;
 
 /// The system's monospaced face: SF Mono, under the hidden name AppKit's
@@ -200,34 +200,25 @@ fn main() {
         };
         // A headless run always starts at the default size: its
         // screenshots should not depend on where a window was last left.
-        let saved = store.window().filter(|_| !headless);
-        let placed = placement::restore(saved.as_ref(), &placement::screens(cx));
+        let options = windows::options(store.window(), !headless, headless, cx);
+        let siblings = store.additional_windows();
         let model = AppModel::install(store, mono_font(cx), cx);
         if !open_at_launch.is_empty() {
             model.update(cx, |model, cx| model.open_paths(open_at_launch, cx));
         }
 
-        let options = WindowOptions {
-            window_bounds: Some(placed.bounds),
-            display_id: placed.display,
-            window_min_size: Some(placement::MIN_SIZE),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Jiji".into()),
-                appears_transparent: cfg!(target_os = "macos"),
-                // Centers the traffic lights on the tab band (the title
-                // bar below its top six points).
-                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(14.))),
-            }),
-            focus: !headless,
-            show: !headless,
-            ..Default::default()
-        };
         // The window opens on the next turn of the main thread, not here.
-        let opening = cx.open_window(options, |window, cx| cx.new(|cx| Shell::new(window, cx)));
+        let opening = cx.open_window(options, |window, cx| {
+            cx.new(|cx| shell::Shell::new(window, cx))
+        });
         cx.spawn(async move |cx| {
             let window = opening.await.expect("the main window opens");
             cx.update(|cx| {
-                app::app(cx).update(cx, |model, cx| model.start_navigation(window.into(), cx));
+                model.update(cx, |m, cx| m.start_navigation(cx));
+                windows::sync_dock(&model.read(cx).recent_repos, cx);
+                for store in siblings {
+                    windows::restore(store, cx);
+                }
                 if headless {
                     headless::pump_frames(window.into(), cx);
                 } else {
@@ -239,7 +230,8 @@ fn main() {
             });
         })
         .detach();
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(|cx, id| {
+            app::closed(id, cx);
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -248,28 +240,18 @@ fn main() {
         // A panic the session lived through is in the log; only one that
         // ended it is news at the next launch.
         cx.on_app_quit(|cx| {
-            diagnostics::take_crash_mark(app::app(cx).read(cx).store.dir());
-            // GPUI may keep the app global alive until process exit.
-            app::app(cx).update(cx, |m, _| {
-                m.navigation = None;
-                for tab in &mut m.tabs {
-                    tab.ui.bisect = None;
-                }
-                drop(m.demo.take());
-            });
+            app::quit(cx);
             async {}
         })
         .detach();
 
         // Drain folders handed over before (and after) the window existed.
-        let weak = model.downgrade();
         cx.spawn(async move |cx| loop {
             let pending: Vec<_> = PENDING_OPEN.lock().unwrap().drain(..).collect();
             if !pending.is_empty() {
-                let delivered = weak.update(cx, |model, cx| model.open_paths(pending, cx));
-                if delivered.is_err() {
-                    break;
-                }
+                cx.update(|cx| {
+                    app::focused(cx).update(cx, |model, cx| model.open_paths(pending, cx))
+                });
                 if !headless {
                     cx.update(|cx| cx.activate(true));
                 }

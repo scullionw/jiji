@@ -15,6 +15,7 @@ use crate::ui::focus::Trap;
 use crate::ui::{btn, h_flex, input::field, selectable, v_flex, wrapped, InputEvent, TextInput};
 
 struct Import {
+    owner: gpui::Entity<crate::app::AppModel>,
     root: String,
     remotes: Vec<String>,
     request: Entity<TextInput>,
@@ -38,7 +39,7 @@ impl Drop for Import {
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Import>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let seed = model.update(cx, |m, _| std::mem::take(&mut m.request_seed));
         let mut input = |name: &'static str, hint: &'static str| {
             cx.new(|cx| TextInput::new(window, cx).label(name).placeholder(hint))
@@ -63,7 +64,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cx.subscribe_in(input, window, move |this, _, event, _, cx| match event {
                 InputEvent::Submit if resets => this.preview(cx),
                 InputEvent::Submit => this.create(cx),
-                InputEvent::Cancel => dialog::close(cx),
+                InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
                 InputEvent::Change => {
                     if resets {
                         this.plan = None;
@@ -82,6 +83,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             .flat_map(|s| s.git_remotes.iter().map(|r| r.name.clone()))
             .collect();
         Import {
+            owner: app(window, cx),
             root: m.repo_path().unwrap_or_default(),
             remotes,
             request,
@@ -118,7 +120,7 @@ impl Import {
         let cancel = Arc::new(AtomicBool::new(false));
         self.plan = None;
         self.busy(Some(cancel.clone()), cx);
-        let task = app(cx).read(cx).bg(cx, move |host| {
+        let task = self.owner.read(cx).bg(cx, move |host| {
             host.backend_for(&root).preview_request(
                 &root,
                 &url,
@@ -155,7 +157,7 @@ impl Import {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        let model = app(cx);
+        let model = self.owner.clone();
         let name = self.name.read(cx).text().trim().to_owned();
         let folder = self.folder.read(cx).text().trim().to_owned();
         if model.read(cx).repo_path().as_ref() != Some(&self.root)
@@ -197,7 +199,7 @@ impl Import {
     }
 
     fn open(&self, folder: &str, head: String, cx: &mut Context<Self>) {
-        app(cx).update(cx, |m, cx| {
+        self.owner.update(cx, |m, cx| {
             m.close_overlay(cx);
             m.open_review(folder, head, cx);
         });

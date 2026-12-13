@@ -12,6 +12,7 @@ use crate::ui::{
 use super::dialog;
 
 struct Tags {
+    owner: gpui::Entity<crate::app::AppModel>,
     root: String,
     revision: String,
     name: Entity<TextInput>,
@@ -27,7 +28,7 @@ struct Tags {
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Tags>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let (revision, seed) = model.update(cx, |m, _| std::mem::take(&mut m.tag_seed));
         let name = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -41,7 +42,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         cx.subscribe(&name, |this, _, event, cx| match event {
             InputEvent::Submit if this.plan.is_some() => this.apply(cx),
             InputEvent::Submit => this.choose(cx),
-            InputEvent::Cancel if this.plan.is_none() => dialog::close(cx),
+            InputEvent::Cancel if this.plan.is_none() => dialog::dismiss(&this.owner, cx),
             InputEvent::Cancel | InputEvent::Change => {
                 this.plan = None;
                 this.page = 0;
@@ -54,6 +55,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         .detach();
         let m = model.read(cx);
         let mut this = Tags {
+            owner: app(window, cx),
             root: m.repo_path().unwrap_or_default(),
             revision,
             name,
@@ -86,7 +88,8 @@ impl Tags {
         self.error = None;
         self.plan = None;
         let path = PathBuf::from(&self.root);
-        let task = app(cx)
+        let task = self
+            .owner
             .read(cx)
             .bg(cx, move |host| host.backend_for(&path).tags(&path));
         cx.spawn(async move |this, cx| {
@@ -145,7 +148,7 @@ impl Tags {
         let (Some(index), Some((name, action))) = (&self.catalog, &self.plan) else {
             return;
         };
-        let model = app(cx);
+        let model = self.owner.clone();
         if model.read(cx).repo_path().as_ref() != Some(&self.root) {
             self.error = Some("The active repository changed. Reopen Tags.".into());
             cx.notify();
@@ -169,7 +172,7 @@ impl Tags {
                 this.busy = false;
                 this.name.update(cx, |i, cx| i.set_disabled(false, cx));
                 match result {
-                    Ok(_) => dialog::close(cx),
+                    Ok(_) => dialog::dismiss(&this.owner, cx),
                     Err(e) => {
                         // A multi-remote action can partially succeed.
                         // Reload the ledger before allowing another attempt.
@@ -439,8 +442,8 @@ impl Render for Tags {
                 if let [commit] = tag.local.as_slice() {
                     let (root, commit) = (self.root.clone(), commit.clone());
                     row = row.child(btn(("tag-show", i), "Show commit").small().on_click(
-                        move |_, _, cx| {
-                            app(cx).update(cx, |m, cx| {
+                        move |_, window, cx| {
+                            app(window, cx).update(cx, |m, cx| {
                                 m.close_overlay(cx);
                                 m.open_target(&root, commit.clone(), None, cx);
                             });

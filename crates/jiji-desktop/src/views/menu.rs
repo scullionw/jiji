@@ -107,11 +107,15 @@ impl ContextMenu {
         cx: &mut Context<Self>,
     ) -> Self {
         let this = cx.weak_entity();
+        let target = window.window_handle();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != target {
+                return;
+            }
             let _ = this.update(cx, |this, cx| this.on_key(&event.keystroke, window, cx));
         });
         Self {
-            app: crate::app::app(cx),
+            app: crate::app::app(window, cx),
             position,
             rows: flatten(sections),
             active: None,
@@ -453,9 +457,9 @@ type RightClick = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 /// they appear. Each claims the click, so the surface behind stays quiet.
 pub fn change_menu(id: impl Into<String>) -> RightClick {
     let id = id.into();
-    Box::new(move |event, _, cx| {
+    Box::new(move |event, window, cx| {
         cx.stop_propagation();
-        crate::app::app(cx).update(cx, |model, cx| {
+        crate::app::app(window, cx).update(cx, |model, cx| {
             model.open_change_menu(&id, event.position, cx)
         });
     })
@@ -463,18 +467,18 @@ pub fn change_menu(id: impl Into<String>) -> RightClick {
 
 pub fn bookmark_menu(name: impl Into<String>, remote: Option<String>) -> RightClick {
     let name = name.into();
-    Box::new(move |event, _, cx| {
+    Box::new(move |event, window, cx| {
         cx.stop_propagation();
-        crate::app::app(cx).update(cx, |model, cx| {
+        crate::app::app(window, cx).update(cx, |model, cx| {
             model.open_bookmark_menu(&name, remote.as_deref(), event.position, cx)
         });
     })
 }
 
 pub fn pr_menu(number: u64) -> RightClick {
-    Box::new(move |event, _, cx| {
+    Box::new(move |event, window, cx| {
         cx.stop_propagation();
-        crate::app::app(cx).update(cx, |model, cx| {
+        crate::app::app(window, cx).update(cx, |model, cx| {
             model.open_pr_menu(number, event.position, cx)
         });
     })

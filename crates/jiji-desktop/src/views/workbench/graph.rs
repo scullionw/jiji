@@ -687,8 +687,8 @@ impl WorkbenchView {
                             btn("bisect-resume", "Bisect")
                                 .small()
                                 .tooltip("Continue bisect")
-                                .on_click(|_, _, cx| {
-                                    crate::app::app(cx).update(cx, |m, cx| {
+                                .on_click(|_, window, cx| {
+                                    crate::app::app(window, cx).update(cx, |m, cx| {
                                         m.send_intent(
                                             crate::app::UiIntent::Show(crate::app::Overlay::Bisect),
                                             cx,

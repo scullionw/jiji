@@ -16,6 +16,7 @@ use crate::ui::{btn, focus::Trap, h_flex, selectable, v_flex, wrapped};
 
 const ORDER: &str = "description.providers";
 struct Draft {
+    owner: gpui::Entity<crate::app::AppModel>,
     root: String,
     id: String,
     sample: Option<Sample>,
@@ -38,7 +39,7 @@ impl Drop for Draft {
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Draft>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let m = model.read(cx);
         let root = m.repo_path().unwrap_or_default();
         let id = m.ui().selected_node.clone().unwrap_or_default();
@@ -80,6 +81,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
         })
         .detach();
         Draft {
+            owner: app(window, cx),
             root,
             id,
             sample: None,
@@ -118,7 +120,7 @@ impl Draft {
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
-        let model = app(cx);
+        let model = self.owner.clone();
         let Some(sample) = self.sample.as_ref() else {
             return;
         };
@@ -149,7 +151,7 @@ impl Draft {
         let Some(sample) = &self.sample else {
             return;
         };
-        let model = app(cx);
+        let model = self.owner.clone();
         if !self.valid(model.read(cx)) {
             self.error = Some("The selected version changed. Reopen Generate description.".into());
             cx.notify();
@@ -198,7 +200,7 @@ impl Draft {
             self.providers.push(provider);
         }
         if !self.offline {
-            app(cx).update(cx, |m, _| {
+            self.owner.update(cx, |m, _| {
                 if !m.is_demo(&self.root) {
                     m.store.set_pref(ORDER, &self.providers);
                 }

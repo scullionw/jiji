@@ -198,7 +198,7 @@ type NoticeAction = Box<dyn Fn(&mut PublishView, &mut Window, &mut Context<Publi
 
 impl PublishView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         let token = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Access token")

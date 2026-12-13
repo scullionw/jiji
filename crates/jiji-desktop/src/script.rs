@@ -56,6 +56,8 @@ pub enum Step {
     Key(String),
     Type(String),
     Wait(u64),
+    /// One-based index among currently open workbench windows.
+    Window(usize),
     Shot(PathBuf),
     A11y(PathBuf),
     Resize(f32, f32),
@@ -75,6 +77,7 @@ impl Step {
             Step::Key(_)
             | Step::Type(_)
             | Step::Wait(_)
+            | Step::Window(_)
             | Step::Shot(_)
             | Step::A11y(_)
             | Step::Resize(..)
@@ -120,6 +123,15 @@ pub fn parse(script: &str) -> Result<Vec<Step>, String> {
             }
             "motion" if value == "on" => {
                 steps.push(Step::Motion);
+                continue;
+            }
+            "window" => {
+                let slot = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("script step `{op}` expects a window number from 1"))?;
+                steps.push(Step::Window(slot));
                 continue;
             }
             "wait" => {
@@ -405,6 +417,7 @@ async fn run_step(step: Step, window: AnyWindowHandle, cx: &mut AsyncApp) {
             update(cx, &mut |window, _| window.resize(size(px(w), px(h))));
         }
         Step::Motion => cx.update(crate::ui::motion::release),
+        Step::Window(_) => unreachable!("target selection happens before dispatch"),
         Step::Quit => cx.update(|cx| cx.quit()),
     }
 }
@@ -431,7 +444,26 @@ pub fn run(steps: Vec<Step>, window: AnyWindowHandle, quit_after: bool, cx: &mut
         } else {
             120
         };
+        let mut window = window;
         for step in steps {
+            if let Step::Window(slot) = step {
+                let target = cx.update(|cx| {
+                    crate::app::all(cx)
+                        .get(slot - 1)
+                        .and_then(|m| m.read(cx).window)
+                });
+                let Some(target) = target else {
+                    eprintln!("jiji: no workbench window {slot}");
+                    if quit_after {
+                        cx.update(|cx| cx.quit());
+                    }
+                    return;
+                };
+                window = target;
+                pointer = None;
+                send(moved((-1., -1.), None, Modifiers::default()), window, cx);
+                continue;
+            }
             let resized = matches!(step, Step::Resize(..));
             pointer = step.pointer_after().or(pointer);
             let kind = match &step {

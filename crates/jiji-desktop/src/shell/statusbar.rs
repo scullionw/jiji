@@ -158,9 +158,9 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|style| style.text_color(t.accent_strong))
                 .tooltip(tooltip("Show in Operations"))
-                .on_mouse_down(gpui::MouseButton::Right, |event, _, cx| {
+                .on_mouse_down(gpui::MouseButton::Right, |event, window, cx| {
                     cx.stop_propagation();
-                    crate::app::app(cx).update(cx, |model, cx| {
+                    crate::app::app(window, cx).update(cx, |model, cx| {
                         model.open_breadcrumb_menu(event.position, cx)
                     });
                 })
@@ -481,10 +481,10 @@ impl Shell {
             bar = bar.child(wrap);
         }
 
-        if let Some(version) = &model.update.version {
+        if let Some(version) = &model.update.read(cx).version {
             // A downloaded update waits for the user; nothing restarts on
             // its own.
-            let installing = model.update.installing;
+            let installing = model.update.read(cx).installing;
             let app = self.app.clone();
             let mut el = h_flex()
                 .id("app-update")

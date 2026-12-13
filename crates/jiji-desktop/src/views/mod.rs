@@ -58,7 +58,7 @@ pub fn build(
             (view.into(), Some(focus))
         }
         Some(Section::Conflicts) => {
-            let view = cx.new(conflicts::ConflictsView::new);
+            let view = cx.new(|cx| conflicts::ConflictsView::new(window, cx));
             let focus = view.focus_handle(cx);
             (view.into(), Some(focus))
         }
@@ -73,7 +73,7 @@ pub fn build(
             (view.into(), Some(focus))
         }
         Some(Section::Operations) => {
-            let view = cx.new(operations::OperationsView::new);
+            let view = cx.new(|cx| operations::OperationsView::new(window, cx));
             let focus = view.focus_handle(cx);
             (view.into(), Some(focus))
         }

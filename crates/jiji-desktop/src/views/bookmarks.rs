@@ -85,7 +85,7 @@ fn delete_local(name: String) -> Mutation {
 
 impl BookmarksView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app = app(cx);
+        let app = app(window, cx);
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         let filter = cx.new(|cx| {
             TextInput::new(window, cx)

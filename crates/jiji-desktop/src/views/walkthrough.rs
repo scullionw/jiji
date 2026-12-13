@@ -78,7 +78,9 @@ impl Render for Walkthrough {
             .text_size(px(TEXT_M));
         match &self.report {
             None => {
-                bar = bar.child(btn("walk-stop", "Cancel").on_click(|_, _, cx| dialog::close(cx)));
+                bar = bar.child(
+                    btn("walk-stop", "Cancel").on_click(|_, window, cx| dialog::close(window, cx)),
+                );
                 body=body.child(div().id("walk-progress").status("Running the Metro walkthrough")
                         .text_size(px(TEXT_HEAD)).font_weight(FontWeight::SEMIBOLD)
                         .child("Publishing and landing two local branches…"))
@@ -115,7 +117,7 @@ impl Render for Walkthrough {
                     bar.child(
                         btn("walk-finish", "Done")
                             .primary()
-                            .on_click(|_, _, cx| dialog::close(cx)),
+                            .on_click(|_, window, cx| dialog::close(window, cx)),
                     )
                 } else {
                     bar.child(

@@ -2,6 +2,8 @@
 //! them: the theme, registration, the `jiji` launcher, editor and terminal
 //! choices, and app updates.
 
+mod updates;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +45,7 @@ impl ThemeMode {
 
 /// Registration state. The app and all core jj functionality are free; a
 /// one-time license unlocks the theme system.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct LicenseUi {
     pub registered: bool,
     /// "solo", "personal" or "unknown".
@@ -174,6 +176,8 @@ pub struct UpdateUi {
     pub alpha: bool,
     staged: Option<Staged>,
     checking: bool,
+    monitoring: bool,
+    dir: std::path::PathBuf,
     feed: Arc<dyn Updates>,
 }
 
@@ -185,6 +189,8 @@ impl UpdateUi {
             alpha: store.flag(ALPHA_CHANNEL),
             staged: None,
             checking: false,
+            monitoring: false,
+            dir: store.dir().to_path_buf(),
             feed: Arc::new(update::ReleaseFeed),
         }
     }
@@ -305,8 +311,18 @@ impl AppModel {
         .detach();
     }
 
+    fn share_license(&self, cx: &mut Context<Self>) {
+        let current = self.license.clone();
+        super::windows::others(cx, move |m, cx| {
+            m.license = current.clone();
+            m.apply_theme(cx);
+            cx.notify();
+        });
+    }
+
     fn recheck_license(&mut self, cx: &mut Context<Self>) {
         if self.license.unread && self.license.read(&mut self.store) {
+            self.share_license(cx);
             self.apply_theme(cx);
             self.revalidate_license(cx);
             cx.notify();
@@ -341,6 +357,7 @@ impl AppModel {
                     }
                     Refresh::Unknown => {}
                 }
+                this.share_license(cx);
                 this.apply_theme(cx);
                 cx.notify();
             });
@@ -376,6 +393,7 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| {
                 this.store.set_license(&record);
                 this.license.adopt(record);
+                this.share_license(cx);
                 this.apply_theme(cx);
                 cx.notify();
             });
@@ -550,245 +568,6 @@ impl AppModel {
         if let Err(message) = integrations::open_in_terminal(path, choice) {
             self.set_error(message, cx);
         }
-    }
-
-    // ── App updates ──
-
-    /// Checks at startup and every few hours, in builds that update
-    /// themselves (see `update::supported`).
-    pub(super) fn start_update_checks(&mut self, cx: &mut Context<Self>) {
-        if !self.update.feed.supported() {
-            return;
-        }
-        cx.spawn(async move |this, cx| loop {
-            let Ok(check) = this.update(cx, |this, cx| this.check_update_quietly(cx)) else {
-                break;
-            };
-            check.await;
-            cx.background_executor().timer(UPDATE_RECHECK).await;
-        })
-        .detach();
-    }
-
-    /// Settings' App updates choice. A switch starts over on the new
-    /// channel: what the other one downloaded is dropped, and the new one
-    /// is checked right away. Nothing goes back a version, so a copy on an
-    /// alpha that switches to Stable stays on it until a release is newer.
-    pub fn set_update_alpha(&mut self, alpha: bool, cx: &mut Context<Self>) {
-        if self.update.alpha == alpha {
-            return;
-        }
-        self.update.alpha = alpha;
-        self.store.set_pref(ALPHA_CHANNEL, &alpha);
-        if let Some(staged) = self.update.staged.take() {
-            let _ = std::fs::remove_file(&staged.archive);
-            self.update.version = None;
-        }
-        if self.update.feed.supported() {
-            self.check_update_quietly(cx).detach();
-        }
-        cx.notify();
-    }
-
-    fn check_update_quietly(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        if self.update.staged.is_some() || self.update.checking {
-            return Task::ready(());
-        }
-        self.update.checking = true;
-        let alpha = self.update.alpha;
-        let dir = self.store.dir().to_path_buf();
-        let feed = self.update.feed.clone();
-        let staged = cx.background_spawn(async move {
-            match feed.check(alpha) {
-                Ok(Some(found)) => feed.download(&found, &dir).map(Some),
-                Ok(None) => Ok(None),
-                Err(err) => Err(err),
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = staged.await;
-            let _ = this.update(cx, |this, cx| {
-                this.update.checking = false;
-                // The channel changed while this ran: what it found is the
-                // other channel's, so the new one is checked instead.
-                if this.update.alpha != alpha {
-                    if let Ok(Some(staged)) = &result {
-                        let _ = std::fs::remove_file(&staged.archive);
-                    }
-                    this.check_update_quietly(cx).detach();
-                    return;
-                }
-                match result {
-                    Ok(Some(staged)) => {
-                        this.update.version = Some(staged.version.clone());
-                        this.update.staged = Some(staged);
-                        cx.notify();
-                    }
-                    Ok(None) => {}
-                    Err(err) => log::warn!("app update check failed: {err}"),
-                }
-            });
-        })
-    }
-
-    /// Install the downloaded update and relaunch into it.
-    pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
-        let Some(staged) = self.update.staged.clone() else {
-            return;
-        };
-        if self.update.installing {
-            return;
-        }
-        self.update.installing = true;
-        cx.notify();
-        let feed = self.update.feed.clone();
-        let installed = cx.background_spawn(async move { feed.install_and_relaunch(&staged) });
-        cx.spawn(async move |this, cx| {
-            let result = installed.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => cx.quit(),
-                Err(err) => {
-                    this.update.installing = false;
-                    if err == InstallError::Unverified {
-                        // Its archive is gone; fetch the release afresh.
-                        this.update.staged = None;
-                        this.update.version = None;
-                        this.check_update_quietly(cx).detach();
-                    }
-                    log::warn!("app update install failed: {err}");
-                    this.tell(
-                        PromptLevel::Warning,
-                        "Update failed",
-                        &format!("The update could not be installed: {err}"),
-                        cx,
-                    );
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// A one-button native message.
-    fn tell(&mut self, level: PromptLevel, title: &str, detail: &str, cx: &mut Context<Self>) {
-        if let Some(window) = self.window {
-            let _ = cx.update_window(window, |_, window, cx| {
-                drop(window.prompt(level, title, Some(detail), &["OK"], cx));
-            });
-        }
-    }
-
-    /// The menu bar's "Check for Updates…": every outcome gets told to the
-    /// user's face — found (with a choice), already current, or failed.
-    pub fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
-        let Some(window) = self.window else {
-            return;
-        };
-        if !self.update.feed.supported() {
-            self.tell(
-                PromptLevel::Info,
-                "Check for Updates",
-                "This build was not installed as an app bundle, so it cannot update itself.",
-                cx,
-            );
-            return;
-        }
-        if let Some(staged) = &self.update.staged {
-            let answer = cx.update_window(window, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Info,
-                    "Update ready",
-                    Some(&format!(
-                        "Jiji {} is downloaded. Restart now to update?",
-                        staged.version
-                    )),
-                    &["Restart", "Later"],
-                    cx,
-                )
-            });
-            if let Ok(answer) = answer {
-                cx.spawn(async move |this, cx| {
-                    if answer.await == Ok(0) {
-                        let _ = this.update(cx, |this, cx| this.restart_to_update(cx));
-                    }
-                })
-                .detach();
-            }
-            return;
-        }
-        let dir = self.store.dir().to_path_buf();
-        let feed = self.update.feed.clone();
-        let alpha = self.update.alpha;
-        let checked = cx.background_spawn({
-            let feed = feed.clone();
-            async move { feed.check(alpha) }
-        });
-        cx.spawn(async move |this, cx| {
-            let found = match checked.await {
-                Ok(Some(found)) => found,
-                Ok(None) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.tell(
-                            PromptLevel::Info,
-                            "You're up to date",
-                            &format!("Jiji {} is the latest version.", update::CURRENT_VERSION),
-                            cx,
-                        )
-                    });
-                    return;
-                }
-                Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.tell(
-                            PromptLevel::Warning,
-                            "Check for Updates",
-                            &format!("The update check failed: {err}"),
-                            cx,
-                        )
-                    });
-                    return;
-                }
-            };
-            let answer = cx.update_window(window, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Info,
-                    "Update available",
-                    Some(&format!(
-                        "Jiji {} is available — you have {}. Update now?",
-                        found.version,
-                        update::CURRENT_VERSION
-                    )),
-                    &["Update", "Later"],
-                    cx,
-                )
-            });
-            let install_now = match answer {
-                Ok(answer) => answer.await == Ok(0),
-                Err(_) => false,
-            };
-            // Either way it downloads: "Later" keeps it for the status
-            // bar's restart offer.
-            let staged = cx
-                .background_spawn(async move { feed.download(&found, &dir) })
-                .await;
-            let _ = this.update(cx, |this, cx| match staged {
-                Ok(staged) => {
-                    this.update.version = Some(staged.version.clone());
-                    this.update.staged = Some(staged);
-                    cx.notify();
-                    if install_now {
-                        this.restart_to_update(cx);
-                    }
-                }
-                Err(err) => this.tell(
-                    PromptLevel::Warning,
-                    "Check for Updates",
-                    &format!("The update could not be downloaded: {err}"),
-                    cx,
-                ),
-            });
-        })
-        .detach();
     }
 }
 
@@ -980,7 +759,7 @@ mod tests {
             asked: Mutex::new(Vec::new()),
         });
         model.update(cx, |model, cx| {
-            model.update.feed = feed.clone();
+            model.update.update(cx, |ui, _| ui.feed = feed.clone());
             model.start_update_checks(cx);
         });
         cx.run_until_parked();
@@ -990,8 +769,8 @@ mod tests {
     #[gpui::test]
     fn a_found_update_downloads_then_waits_for_the_user_to_restart(cx: &mut gpui::TestAppContext) {
         let (model, feed, _dir) = checking("update-found", Some("9.9.9"), cx);
-        model.read_with(cx, |model, _| {
-            assert_eq!(model.update.version.as_deref(), Some("9.9.9"))
+        model.read_with(cx, |model, cx| {
+            assert_eq!(model.update.read(cx).version.as_deref(), Some("9.9.9"))
         });
         assert_eq!(*feed.asked.lock().unwrap(), ["check", "download"]);
         // Only a restart installs it.
@@ -1006,12 +785,58 @@ mod tests {
     #[gpui::test]
     fn nothing_new_is_nothing_to_say(cx: &mut gpui::TestAppContext) {
         let (model, feed, _dir) = checking("update-none", None, cx);
-        model.read_with(cx, |model, _| assert_eq!(model.update.version, None));
+        model.read_with(cx, |model, cx| {
+            assert_eq!(model.update.read(cx).version, None)
+        });
         assert_eq!(*feed.asked.lock().unwrap(), ["check"]);
         // With nothing waiting, a restart has nothing to install.
         model.update(cx, |model, cx| model.restart_to_update(cx));
         cx.run_until_parked();
         assert_eq!(*feed.asked.lock().unwrap(), ["check"]);
+    }
+
+    #[gpui::test]
+    fn two_windows_share_one_download_and_one_channel(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("update-siblings");
+        let (a, _) = crate::testing::install_mock(&dir, cx);
+        let b = cx.update(|cx| {
+            let store = a.read(cx).store.new_window();
+            let host = crate::host::Host::with_backend(
+                Box::new(jiji_core::MockBackend::default()),
+                Box::new(crate::host::forge::Offline),
+                store.dir().into(),
+            );
+            AppModel::build_over(host, store, "Menlo".into(), false, cx)
+        });
+        let feed = Arc::new(Feed {
+            offer: Some("9.9.9"),
+            asked: Mutex::new(Vec::new()),
+        });
+        a.update(cx, |m, cx| {
+            m.update.update(cx, |ui, cx| {
+                ui.feed = feed.clone();
+                ui.check(None, cx).detach();
+            });
+        });
+        b.update(cx, |m, cx| {
+            m.update.update(cx, |ui, cx| ui.check(None, cx)).detach()
+        });
+        cx.run_until_parked();
+        assert_eq!(*feed.asked.lock().unwrap(), ["check", "download"]);
+        b.read_with(cx, |m, cx| {
+            assert_eq!(m.update.read(cx).version.as_deref(), Some("9.9.9"))
+        });
+        b.update(cx, |m, cx| m.set_update_alpha(true, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            *feed.asked.lock().unwrap(),
+            ["check", "download", "check alpha", "download"]
+        );
+        a.read_with(cx, |m, cx| assert!(m.update.read(cx).alpha));
+        a.update(cx, |m, cx| m.restart_to_update(cx));
+        b.update(cx, |m, cx| m.restart_to_update(cx));
+        cx.run_until_parked();
+        assert_eq!(&feed.asked.lock().unwrap()[4..], ["install and relaunch"]);
     }
 
     /// A switch of channel starts over on the new one: a check still
@@ -1027,8 +852,11 @@ mod tests {
         });
         // Alpha, chosen while Stable's check runs.
         model.update(cx, |model, cx| {
-            model.update.feed = feed.clone();
-            model.check_update_quietly(cx).detach();
+            model.update.update(cx, |ui, _| ui.feed = feed.clone());
+            model
+                .update
+                .update(cx, |ui, cx| ui.check(None, cx))
+                .detach();
             model.set_update_alpha(true, cx);
         });
         cx.run_until_parked();

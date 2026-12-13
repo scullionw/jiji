@@ -22,6 +22,7 @@ use crate::ui::{
 use super::dialog;
 
 struct Bisect {
+    owner: gpui::Entity<crate::app::AppModel>,
     path: String,
     good: Entity<TextInput>,
     bad: Entity<TextInput>,
@@ -122,7 +123,7 @@ fn advance(
 
 pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Bisect>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let m = model.read(cx);
         let path = m.repo_path().unwrap_or_default();
         let commits = m.selected_commits();
@@ -154,7 +155,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cx.subscribe(field, |this, _, event, cx| match event {
                 InputEvent::Submit if this.stage.is_none() => this.start(cx),
                 InputEvent::Submit => this.run(false, cx),
-                InputEvent::Cancel => dialog::close(cx),
+                InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
                 InputEvent::Change => {
                     this.error = None;
                     cx.notify();
@@ -170,6 +171,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             trap.focus(window, cx);
         }
         Bisect {
+            owner: app(window, cx),
             path,
             good,
             bad,
@@ -218,7 +220,8 @@ impl Bisect {
     }
 
     fn save(&mut self, stage: Option<Arc<Stage>>, cx: &mut Context<Self>) {
-        app(cx).update(cx, |m, cx| m.set_bisect(&self.path, stage.clone(), cx));
+        self.owner
+            .update(cx, |m, cx| m.set_bisect(&self.path, stage.clone(), cx));
         self.saved = None;
         self.stage = stage;
         self.error = None;
@@ -235,7 +238,7 @@ impl Bisect {
         self.active = Some(cancel.clone());
         let path = self.path.clone();
         let stage = self.stage.clone();
-        let job = app(cx).read(cx).bg(cx, {
+        let job = self.owner.read(cx).bg(cx, {
             let cancel = cancel.clone();
             move |host| {
                 advance(
@@ -331,8 +334,8 @@ impl Bisect {
                 btn(key, "Show diff")
                     .small()
                     .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        app(cx).update(cx, |m, cx| {
+                    .on_click(move |_, window, cx| {
+                        app(window, cx).update(cx, |m, cx| {
                             m.close_overlay(cx);
                             m.open_target(&path, id.clone(), None, cx);
                         });
@@ -378,9 +381,9 @@ impl Render for Bisect {
                             .tooltip(
                                 "Forget the search and remove the temporary checkout unless kept",
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.save(None, cx);
-                                dialog::close(cx);
+                                dialog::close(window, cx);
                             })),
                     );
             }
@@ -468,8 +471,8 @@ impl Render for Bisect {
                                         .child(btn("bisect-terminal", "Terminal").small().on_click(
                                             {
                                                 let path = path.clone();
-                                                move |_, _, cx| {
-                                                    app(cx).update(cx, |m, cx| {
+                                                move |_, window, cx| {
+                                                    app(window, cx).update(cx, |m, cx| {
                                                         m.open_in_terminal(&path, cx)
                                                     })
                                                 }

@@ -11,8 +11,12 @@ use gpui::{
     Role, ScrollHandle, SharedString, Stateful, Window,
 };
 
-pub(super) fn close(cx: &mut App) {
-    app(cx).update(cx, |model, cx| model.close_overlay(cx));
+pub(super) fn close(window: &Window, cx: &mut App) {
+    dismiss(&app(window, cx), cx);
+}
+
+pub(super) fn dismiss(owner: &Entity<crate::app::AppModel>, cx: &mut App) {
+    owner.update(cx, |model, cx| model.close_overlay(cx));
 }
 
 pub(super) fn heading(title: impl Into<SharedString>, cx: &App) -> Div {
@@ -55,7 +59,7 @@ pub(super) fn panel(
             bar.child(
                 icon_btn("close", IconName::Close)
                     .tooltip("Close · Esc")
-                    .on_click(|_, _, cx| close(cx)),
+                    .on_click(|_, window, cx| close(window, cx)),
             ),
         )
         .child(
@@ -87,7 +91,7 @@ fn backdrop(opacity: f32, cx: &App) -> Div {
             Theme::fade(t.text1, opacity * 0.46)
         })
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| close(cx))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| close(window, cx))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
 }
 
@@ -161,7 +165,7 @@ pub(super) fn picker<T: 'static>(
                         .aria_keyshortcuts("Escape")
                         .cursor_pointer()
                         .hover(|style| style.bg(t.bg_hover).text_color(t.text1))
-                        .on_click(|_, _, cx| close(cx)),
+                        .on_click(|_, window, cx| close(window, cx)),
                 ),
         )
         .child(

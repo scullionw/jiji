@@ -34,7 +34,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             &query,
             window,
             |this, input, event, window, cx| match event {
-                InputEvent::Cancel => dialog::close(cx),
+                InputEvent::Cancel => dialog::close(window, cx),
                 InputEvent::Submit => {
                     let query = input.read(cx).text().to_lowercase();
                     if !query.is_empty() {
@@ -83,7 +83,7 @@ impl Sheet {
         self.listening = None;
         self.error = match result {
             Ok(next) => {
-                app(cx).update(cx, |model, cx| {
+                app(window, cx).update(cx, |model, cx| {
                     next.save(&mut model.store, cx);
                     cx.set_menus(crate::shell::menus(window.is_fullscreen()));
                     cx.notify();
@@ -104,7 +104,9 @@ impl Sheet {
         let target = window.window_handle();
         let sheet = cx.weak_entity();
         let subscription = cx.intercept_keystrokes(move |event, w, cx| {
-            if w.window_handle() != target || app(cx).read(cx).overlay != Some(Overlay::Shortcuts) {
+            if w.window_handle() != target
+                || app(w, cx).read(cx).overlay != Some(Overlay::Shortcuts)
+            {
                 return;
             }
             let _ = sheet.update(cx, |this, cx| {

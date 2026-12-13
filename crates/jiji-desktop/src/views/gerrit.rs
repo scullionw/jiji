@@ -19,6 +19,7 @@ use crate::ui::{
 };
 
 struct Gerrit {
+    owner: gpui::Entity<crate::app::AppModel>,
     root: String,
     revision: String,
     update: bool,
@@ -42,7 +43,7 @@ impl Drop for Gerrit {
 
 pub fn build(update: bool, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<Gerrit>| {
-        let model = app(cx);
+        let model = app(window, cx);
         let m = model.read(cx);
         let target = m.snapshot().and_then(|s| s.gerrit.clone());
         let revision = m
@@ -85,7 +86,7 @@ pub fn build(update: bool, window: &mut Window, cx: &mut App) -> AnyView {
                     this.error = None;
                     cx.notify();
                 }
-                InputEvent::Cancel => dialog::close(cx),
+                InputEvent::Cancel => dialog::dismiss(&this.owner, cx),
                 InputEvent::Submit => this.check(cx),
                 _ => {}
             })
@@ -94,6 +95,7 @@ pub fn build(update: bool, window: &mut Window, cx: &mut App) -> AnyView {
         let trap = Trap::new(cx);
         trap.focus(window, cx);
         let mut this = Gerrit {
+            owner: app(window, cx),
             root,
             revision,
             update,
@@ -170,7 +172,7 @@ impl Gerrit {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.reading = Some(cancel.clone());
-        let model = app(cx);
+        let model = self.owner.clone();
         let m = model.read(cx);
         let data = m.store.dir().to_owned();
         let root = self.root.clone();
@@ -210,7 +212,7 @@ impl Gerrit {
         if self.writing || self.done.is_some() || !plan.blockers.is_empty() || plan.up_to_date {
             return;
         }
-        let model = app(cx);
+        let model = self.owner.clone();
         let m = model.read(cx);
         if m.repo_path().as_ref() != Some(&self.root) {
             self.error = Some("Repository changed. Reopen the Gerrit preview.".into());
@@ -271,7 +273,7 @@ impl Render for Gerrit {
             bar = bar.child(
                 btn("gerrit-done", "Done")
                     .primary()
-                    .on_click(|_, _, cx| dialog::close(cx)),
+                    .on_click(|_, window, cx| dialog::close(window, cx)),
             );
             body = body.child(wrapped(done.summary.clone()));
             for (i, url) in done.links.iter().enumerate() {
