@@ -210,6 +210,19 @@ independent small-file counts, reuses exact summaries and rejects
 impossible rename pairs before matching the remaining candidates.
 It leaves ambiguous or unsupported cases to jj's copy detector.
 
+At `450da289` GPUI reuses the graph and fixed-size controls during diff
+scrolling. The same test on the two slow scrolling cases and the dense
+fixture gave the following results, still using eight processes per
+case. All three passed the budgets. Seven before-and-after window
+captures matched byte for byte and the accessibility role counts
+matched. The panes rebuild on each frame with accessibility active.
+
+| Case | Cached draw p95 | Scroll draw p95 | Scroll input p95 |
+| --- | ---: | ---: | ---: |
+| 500 × 500 | 5.49 ms | 5.86 ms | 14.24 ms |
+| 500 × 150 | 6.02 ms | 6.39 ms | 17.30 ms |
+| Images | 5.27 ms | 4.96 ms | 16.27 ms |
+
 ## Changes on this branch
 
 The session reader pins both trees, defers costly copy matching and
