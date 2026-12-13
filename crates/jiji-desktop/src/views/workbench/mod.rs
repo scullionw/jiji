@@ -1599,6 +1599,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn find_indexes_unloaded_hunks_and_cancels_the_previous_query(cx: &mut TestAppContext) {
+        let dir = crate::testing::scratch("search-pages");
+        let model = crate::testing::install(&dir, cx);
+        let repo = crate::testing::jj_repo(&dir, "search");
+        for i in 0..300 {
+            let text = match i {
+                0 => "old query",
+                180 => "héllo SEARCH_THIS",
+                299 => "search_this search_THIS",
+                _ => "no hits here",
+            };
+            std::fs::write(Path::new(&repo).join(format!("f{i:03}.rs")), text).unwrap();
+        }
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let surface = view.read_with(cx, |v, _| v.surface.clone());
+        surface.update(cx, |s, cx| {
+            s.set_find("old query", cx);
+            assert_eq!(s.set_find("search_this", cx), 0);
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(90));
+        cx.run_until_parked();
+        for (pos, file) in [(0, 180), (1, 299), (2, 299), (0, 180)] {
+            surface.read_with(cx, |s, _| assert_eq!(s.find_position(), (pos, 3)));
+            view.read_with(cx, |v, _| assert_eq!(v.diff.active_file, file));
+            surface.update(cx, |s, cx| s.find_step(1, cx));
+            cx.run_until_parked();
+        }
+        surface.update(cx, |s, cx| s.clear_find(cx));
+        surface.read_with(cx, |s, _| assert_eq!(s.find_position(), (0, 0)));
+    }
+
+    #[gpui::test]
     fn a_diff_seen_before_is_back_on_screen_in_the_same_frame(cx: &mut TestAppContext) {
         let (_dir, model, window) = mock_workbench("warm-diff", cx);
         let paths = |cx: &mut TestAppContext| {

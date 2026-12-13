@@ -150,6 +150,7 @@ impl DiffSurface {
             let _ = this.update(cx, |this, cx| {
                 if Arc::ptr_eq(&showing, &this.doc) && this.expansion == expansion {
                     this.install_doc(&prepared, true, cx);
+                    this.search_other_pages(cx);
                 }
             });
         })

@@ -270,13 +270,8 @@ impl WorkbenchView {
             "Open a larger, read-only preview."
         } else if page.expanded == Some(at) && expandable(&file.content) {
             "This file exceeds the expanded preview limit (16 MiB or 100,000 lines)."
-        } else if self.diff.find_open
-            && diff
-                .files
-                .iter()
-                .any(|f| matches!(f.content, FileDiffContent::Omitted))
-        {
-            "Searching all paths and loaded lines."
+        } else if self.diff.find_open {
+            self.surface.read(cx).search_status()?
         } else {
             return None;
         };

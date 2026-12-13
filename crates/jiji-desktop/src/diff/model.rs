@@ -568,7 +568,7 @@ impl DiffDoc {
         Self::expanded(diff, &Expansion::new(), false)
     }
 
-    fn expanded(diff: &ChangeDiff, expansion: &Expansion, paged: bool) -> Self {
+    pub(crate) fn expanded(diff: &ChangeDiff, expansion: &Expansion, paged: bool) -> Self {
         let mut doc = Self {
             files: Vec::with_capacity(diff.files.len()),
             lines: Vec::new(),

@@ -27,6 +27,7 @@ use jiji_core::snapshot::{ChangeDiff, FileStatus, RegionChoice};
 
 mod controls;
 mod ruler;
+mod search;
 use controls::Controls;
 use ruler::Ruler;
 
@@ -127,6 +128,7 @@ impl DiffTarget {
 pub enum DiffEvent {
     /// The file under the reading line (the surface's top edge) changed.
     ActiveFile(usize),
+    FindProgress,
     Pick(usize, Part),
     ConfirmSplit,
     Context {
@@ -377,6 +379,7 @@ pub struct DiffSurface {
     /// frame shapes nothing.
     shaped: HashMap<(LineId, usize), ShapedLine>,
     numbers: HashMap<(u32, u8), ShapedLine>,
+    search: search::Search,
     find: Vec<FindMatch>,
     find_current: usize,
     resolve: Option<ResolveOffer>,
@@ -435,6 +438,7 @@ impl DiffSurface {
             geo: None,
             shaped: HashMap::new(),
             numbers: HashMap::new(),
+            search: search::Search::default(),
             find: Vec::new(),
             find_current: 0,
             resolve: None,
@@ -456,6 +460,7 @@ impl DiffSurface {
         self.page = prepared.page().cloned();
         self.expansion.clear();
         self.query.clear();
+        self.search = search::Search::default();
         self.install_doc(prepared, keep_position, cx);
     }
 
@@ -466,9 +471,20 @@ impl DiffSurface {
     /// More of the same comparison arrived. Reuse the reading anchor and
     /// current search instead of jumping back to the start of the change.
     pub fn install_page(&mut self, prepared: &Prepared, cx: &mut Context<Self>) {
+        let changed = self
+            .page
+            .as_ref()
+            .zip(prepared.page())
+            .is_some_and(|(a, b)| !Arc::ptr_eq(&a.reader, &b.reader) || a.expanded != b.expanded);
+        if changed {
+            self.search = search::Search::default();
+        }
         self.source = Some(prepared.diff().clone());
         self.page = prepared.page().cloned();
         self.install_doc(prepared, true, cx);
+        if changed {
+            self.search_other_pages(cx);
+        }
     }
 
     fn install_doc(&mut self, prepared: &Prepared, keep_position: bool, cx: &mut Context<Self>) {
@@ -529,8 +545,7 @@ impl DiffSurface {
         self.drag = Drag::None;
         self.tip = None;
         self.shaped.clear();
-        self.find = find_in_doc(&self.doc, &self.query);
-        self.find_current = 0;
+        self.refreshed_matches(cx);
         cx.notify();
     }
 
@@ -541,6 +556,10 @@ impl DiffSurface {
     pub fn set_stale(&mut self, stale: bool, cx: &mut Context<Self>) {
         if self.stale != stale {
             self.stale = stale;
+            if stale {
+                self.search = search::Search::default();
+                self.find_current = 0;
+            }
             cx.notify();
         }
     }
@@ -789,12 +808,14 @@ impl DiffSurface {
         self.find = find_in_doc(&self.doc, query);
         self.find_current = 0;
         self.ruler = None;
+        self.search_other_pages(cx);
         cx.notify();
         self.find.len()
     }
 
     pub fn clear_find(&mut self, cx: &mut Context<Self>) {
         self.query.clear();
+        self.search = search::Search::default();
         if !self.find.is_empty() {
             self.find.clear();
             self.find_current = 0;
@@ -804,12 +825,16 @@ impl DiffSurface {
     }
 
     pub fn find_position(&self) -> (usize, usize) {
-        (self.find_current, self.find.len())
+        self.indexed_position()
+            .unwrap_or((self.find_current, self.find.len()))
     }
 
     /// Step to another match: its file unfolds if collapsed, then it
     /// scrolls to a third of the way down the surface.
     pub fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.indexed_step(delta, cx) {
+            return;
+        }
         let count = self.find.len() as isize;
         if count == 0 {
             return;
@@ -2970,6 +2995,32 @@ pub fn find_in_doc(doc: &DiffDoc, query: &str) -> Vec<FindMatch> {
     }
     // Byte ranges of every match in `text`, left to right, none overlapping.
     let occurrences = |text: &str| -> Vec<Range<u32>> {
+        if query.is_ascii() {
+            // Our case-folding rule never maps a non-ASCII character to
+            // ASCII. A raw byte match therefore preserves UTF-8 offsets.
+            let (haystack, needle) = (text.as_bytes(), query.as_bytes());
+            let mut found = Vec::new();
+            let mut start = 0;
+            while start + needle.len() <= haystack.len() {
+                let Some(skip) = haystack[start..]
+                    .iter()
+                    .position(|ch| ch.eq_ignore_ascii_case(&needle[0]))
+                else {
+                    break;
+                };
+                start += skip;
+                if haystack
+                    .get(start..start + needle.len())
+                    .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+                {
+                    found.push(start as u32..(start + needle.len()) as u32);
+                    start += needle.len();
+                } else {
+                    start += 1;
+                }
+            }
+            return found;
+        }
         let chars: Vec<(usize, char)> =
             text.char_indices().map(|(at, ch)| (at, fold(ch))).collect();
         let mut found = Vec::new();

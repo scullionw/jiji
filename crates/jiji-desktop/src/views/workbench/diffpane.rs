@@ -296,6 +296,7 @@ impl WorkbenchView {
                     self.submit_split(window, cx);
                 }
             }
+            DiffEvent::FindProgress => cx.notify(),
             DiffEvent::ActiveFile(file) => {
                 self.diff.active_file = *file;
                 self.ensure_file(*file, cx);
@@ -1514,6 +1515,10 @@ impl WorkbenchView {
         let typed = !self.diff.find_input.read(cx).is_empty();
         let (position, spoken) = match (typed, count) {
             (false, _) => (String::new(), String::new()),
+            (true, 0) if self.surface.read(cx).search_status().is_some() => (
+                "…".to_owned(),
+                self.surface.read(cx).search_status().unwrap().to_owned(),
+            ),
             (true, 0) => ("0/0".to_owned(), "No matches".to_owned()),
             (true, count) => (
                 format!("{}/{count}", current + 1),
