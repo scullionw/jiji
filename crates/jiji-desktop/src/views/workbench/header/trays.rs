@@ -65,7 +65,9 @@ impl WorkbenchView {
                     .child("Discard"),
             );
         } else {
-            hint = hint.child("First line becomes the summary · ⌘↵ to save");
+            hint = hint.child(crate::shortcuts::native_label(
+                "First line becomes the summary · ⌘↵ to save",
+            ));
         }
         let mut row = h_flex().mt(px(8.)).gap(px(8.)).child(hint);
         if let Some(error) = &self.header.error {
@@ -472,7 +474,7 @@ impl WorkbenchView {
             .children(filter.map(|filter| filter.mb(px(4.))))
             .child(list)
             .child(self.confirm_row(
-                "⌘-click a graph row also compares against it · presets follow the selection; a picked change ends when the selection moves".into(),
+                "⌘-click a graph row to compare. Presets follow the selection. Moving the selection clears a picked change.".into(),
                 vec![close],
                 cx,
             ))

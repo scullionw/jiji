@@ -452,7 +452,7 @@ impl WorkbenchView {
         let hint = if ready {
             "↵ to create"
         } else {
-            "Pick the other parent — ↑↓ or click; Space or ⌘-click for several"
+            "Pick the other parent with ↑↓ or a click. Space or ⌘-click adds another."
         };
         let create = btn(
             "confirm-go",

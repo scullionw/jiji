@@ -335,22 +335,25 @@ impl WorkbenchView {
             panel
                 .editor
                 .update(cx, |input, cx| input.set_rows(Some(rows), cx));
-            body =
-                body.child(
-                    v_flex()
-                        .key_context("FileEditor")
-                        .p(px(8.))
-                        .gap(px(6.))
-                        .min_h_0()
-                        .child(div().font_family(t.mono.clone()).child(input::field(
-                            &panel.editor,
-                            window,
-                            cx,
-                        )))
-                        .child(div().text_color(t.text2).child(
-                            "⌘S to save · Unsaved text stays in this tab until you close it.",
-                        )),
-                );
+            body = body.child(
+                v_flex()
+                    .key_context("FileEditor")
+                    .p(px(8.))
+                    .gap(px(6.))
+                    .min_h_0()
+                    .child(div().font_family(t.mono.clone()).child(input::field(
+                        &panel.editor,
+                        window,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .text_color(t.text2)
+                            .child(crate::shortcuts::native_label(
+                                "⌘S to save · Unsaved text stays in this tab until you close it.",
+                            )),
+                    ),
+            );
         } else {
             if let Some(pin) = pin {
                 let label = format!(

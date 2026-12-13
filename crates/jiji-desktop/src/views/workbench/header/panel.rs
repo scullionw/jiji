@@ -162,7 +162,7 @@ impl WorkbenchView {
                 .min_w_0()
                 .text_size(px(TEXT_XS))
                 .text_color(t.text3)
-                .child(hint),
+                .child(crate::shortcuts::native_label(&hint)),
         );
         if let Some(error) = &self.header.error {
             row = row.child(
@@ -428,7 +428,8 @@ impl WorkbenchView {
                             // ⌘-click marks or unmarks, where rows can be
                             // marked; a plain click chooses this row alone.
                             let header = &mut this.header;
-                            if header.multi && event.modifiers().platform {
+                            if header.multi && crate::shortcuts::primary(event.modifiers()).platform
+                            {
                                 toggle_mark(header.dest.as_deref(), &mut header.parents, &id);
                             } else {
                                 header.parents.clear();

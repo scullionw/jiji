@@ -32,7 +32,8 @@ actions!(views, [ConfirmPlan]);
 /// Keys every section's plan panels share.
 pub fn bind_keys(cx: &mut App) {
     dialog::bind_keys(cx);
-    cx.bind_keys([KeyBinding::new("cmd-enter", ConfirmPlan, Some("PlanPanel"))]);
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([KeyBinding::new("cmd-enter", ConfirmPlan, Some("PlanPanel"))]);
 }
 
 /// Build the view for a section; `None` is the welcome screen (no repo on

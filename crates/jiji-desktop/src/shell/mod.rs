@@ -72,7 +72,8 @@ const BREADCRUMB_LIFE: Duration = Duration::from_secs(8);
 /// Shortcuts that work from anywhere in the window.
 pub fn bind_keys(cx: &mut App) {
     crate::ui::focus::bind_keys(cx);
-    cx.bind_keys([
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([
         KeyBinding::new("cmd-/", ShowShortcuts, None),
         crate::shortcuts::binding(cx, "cmd-k", TogglePalette, None),
         crate::shortcuts::binding(cx, "cmd-shift-o", ShowOverview, None),
@@ -620,7 +621,7 @@ impl Shell {
         for (ix, (section, glyph)) in items.into_iter().enumerate() {
             let is_active = section == active;
             let group = format!("rail-{ix}");
-            let shortcut = format!("⌘{}", ix + 1);
+            let shortcut = crate::shortcuts::native_label(&format!("⌘{}", ix + 1));
             let mut item = div()
                 .id(("rail", ix))
                 .role(Role::Tab)

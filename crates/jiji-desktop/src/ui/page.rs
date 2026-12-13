@@ -368,7 +368,7 @@ pub fn plan_actions(
             .min_w_0()
             .text_size(px(crate::theme::TEXT_XS))
             .text_color(t.text3)
-            .child(hint.into()),
+            .child(crate::shortcuts::native_label(&hint.into())),
     );
     if let Some(error) = error {
         row = row.child(

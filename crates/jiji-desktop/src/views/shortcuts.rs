@@ -188,7 +188,10 @@ impl Render for Sheet {
                     row.child(
                         btn(format!("reset-{}", entry.0), "Reset")
                             .small()
-                            .tooltip(format!("Restore {}", entry.4))
+                            .tooltip(format!(
+                                "Restore {}",
+                                crate::shortcuts::native_label(entry.4)
+                            ))
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.assign(current(cx).assign(entry, entry.3), w, cx)
                             })),
@@ -212,6 +215,7 @@ impl Render for Sheet {
             body = body.child(row);
         }
         for &(name, chord) in FIXED {
+            let chord = crate::shortcuts::native_label(chord);
             if !query.is_empty() && !format!("{name} {chord}").to_lowercase().contains(&query) {
                 continue;
             }
@@ -250,11 +254,27 @@ mod tests {
         let window = cx.add_window(Shell::new);
         let keys = window.into();
         cx.run_until_parked();
-        press(keys, "cmd-/", cx);
+        press(
+            keys,
+            if cfg!(target_os = "macos") {
+                "cmd-/"
+            } else {
+                "ctrl-/"
+            },
+            cx,
+        );
         let overlay = |cx: &mut TestAppContext| model.read_with(cx, |m, _| m.overlay);
         assert_eq!(overlay(cx), Some(Overlay::Shortcuts));
         cx.simulate_input(keys, "command palette");
-        press(keys, "enter cmd-t", cx);
+        press(
+            keys,
+            if cfg!(target_os = "macos") {
+                "enter cmd-t"
+            } else {
+                "enter ctrl-t"
+            },
+            cx,
+        );
         let sheet = window
             .update(cx, |shell, _, _| shell.overlay::<Sheet>())
             .unwrap()
@@ -268,14 +288,38 @@ mod tests {
                 sheet.update(cx, |sheet, cx| sheet.record(EDITABLE[0], window, cx))
             })
             .unwrap();
-        press(keys, "cmd-p", cx);
+        press(
+            keys,
+            if cfg!(target_os = "macos") {
+                "cmd-p"
+            } else {
+                "ctrl-p"
+            },
+            cx,
+        );
         assert_eq!(
             model.read_with(cx, |_, cx| crate::shortcuts::display(cx, "⌘K")),
-            "⌘P"
+            crate::shortcuts::native_label("⌘P")
         );
-        press(keys, "escape cmd-k", cx);
+        press(
+            keys,
+            if cfg!(target_os = "macos") {
+                "escape cmd-k"
+            } else {
+                "escape ctrl-k"
+            },
+            cx,
+        );
         assert_eq!(overlay(cx), None);
-        press(keys, "cmd-p", cx);
+        press(
+            keys,
+            if cfg!(target_os = "macos") {
+                "cmd-p"
+            } else {
+                "ctrl-p"
+            },
+            cx,
+        );
         assert_eq!(overlay(cx), Some(Overlay::Palette));
         model.read_with(cx, |m, _| {
             let saved: std::collections::BTreeMap<String, String> =

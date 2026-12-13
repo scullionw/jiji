@@ -29,7 +29,8 @@ use crate::theme::theme;
 /// actions, so Edit ▸ Copy and Edit ▸ Select All reach it too.
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Selectable");
-    cx.bind_keys([
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([
         KeyBinding::new("cmd-c", Copy, context),
         KeyBinding::new("cmd-a", SelectAll, context),
     ]);

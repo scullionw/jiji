@@ -51,8 +51,11 @@ pub fn name_and_keys(tip: &str) -> (&str, Option<&str>) {
         return (tip, None);
     };
     let keys = &tip[open + 2..tip.len() - 1];
-    let is_keys =
-        keys == "esc" || (keys.starts_with(['⌘', '⌥', '⇧', '⌃', '↩']) && !keys.contains(' '));
+    let is_keys = keys == "esc"
+        || keys.starts_with("Ctrl+")
+        || keys.starts_with("Alt+")
+        || keys.starts_with("Shift+")
+        || (keys.starts_with(['⌘', '⌥', '⇧', '⌃', '↩']) && !keys.contains(' '));
     if is_keys {
         (&tip[..open], Some(keys))
     } else {

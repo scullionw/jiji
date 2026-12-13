@@ -87,7 +87,8 @@ pub fn bind_keys(cx: &mut App) {
     // Page and Home/End travel the selection while the graph has focus;
     // anywhere else they keep scrolling the diff.
     let graph = Some("GraphPane && !TextInput");
-    cx.bind_keys([
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([
         crate::shortcuts::binding(cx, "cmd-shift-i", InspectFile, bare),
         KeyBinding::new("cmd-s", SaveFile, Some("FileEditor")),
         crate::shortcuts::binding(cx, "cmd-shift-r", ToggleReview, bare),

@@ -184,7 +184,7 @@ impl DiffSurface {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mods = event.keystroke.modifiers;
+        let mods = crate::shortcuts::primary(event.keystroke.modifiers);
         let key = event.keystroke.key.as_str();
         if self.picks.is_some() {
             if !self.stale

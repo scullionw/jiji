@@ -238,7 +238,9 @@ impl Render for Formatters {
         }
         let panel = dialog::panel(bar, body, &self.scroll, window, cx).on_key_down(cx.listener(
             |this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.platform && event.keystroke.key == "enter" {
+                if crate::shortcuts::primary(event.keystroke.modifiers).platform
+                    && event.keystroke.key == "enter"
+                {
                     cx.stop_propagation();
                     this.run(cx);
                 }

@@ -83,15 +83,20 @@ pub struct Spell(pub SpellChoice);
 pub fn bind_keys(cx: &mut App) {
     let any = Some("TextInput");
     let multi = Some("TextInput && multiline");
-    cx.bind_keys([
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([
         KeyBinding::new("backspace", Backspace, any),
         KeyBinding::new("shift-backspace", Backspace, any),
         KeyBinding::new("delete", Delete, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-d", Delete, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-h", Backspace, any),
         KeyBinding::new("left", Left, any),
         KeyBinding::new("right", Right, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-b", Left, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-f", Right, any),
         KeyBinding::new("shift-left", SelectLeft, any),
         KeyBinding::new("shift-right", SelectRight, any),
@@ -99,11 +104,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", WordRight, any),
         KeyBinding::new("alt-shift-left", SelectWordLeft, any),
         KeyBinding::new("alt-shift-right", SelectWordRight, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-left", WordLeft, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-right", WordRight, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-backspace", DeleteWordLeft, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-delete", DeleteWordRight, any),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-y", Redo, any),
         KeyBinding::new("cmd-left", LineStart, any),
         KeyBinding::new("cmd-right", LineEnd, any),
         KeyBinding::new("home", LineStart, any),
         KeyBinding::new("end", LineEnd, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-a", LineStart, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-e", LineEnd, any),
         KeyBinding::new("cmd-shift-left", SelectLineStart, any),
         KeyBinding::new("cmd-shift-right", SelectLineEnd, any),
@@ -115,14 +136,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-down", SelectDocEnd, any),
         KeyBinding::new("up", Up, multi),
         KeyBinding::new("down", Down, multi),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-p", Up, multi),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-n", Down, multi),
         KeyBinding::new("shift-up", SelectUp, multi),
         KeyBinding::new("shift-down", SelectDown, multi),
         KeyBinding::new("alt-backspace", DeleteWordLeft, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-w", DeleteWordLeft, any),
         KeyBinding::new("alt-delete", DeleteWordRight, any),
         KeyBinding::new("cmd-backspace", DeleteToLineStart, any),
+        #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-u", DeleteToLineStart, any),
         KeyBinding::new("cmd-a", SelectAll, any),
         KeyBinding::new("cmd-c", Copy, any),

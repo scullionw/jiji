@@ -112,6 +112,11 @@ impl Render for TooltipView {
 /// A plain text tooltip, for `.tooltip(...)`.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
+    let text = if !cfg!(target_os = "macos") && text.contains(['⌘', '⌥', '⇧', '⌃']) {
+        crate::shortcuts::native_label(&text).into()
+    } else {
+        text
+    };
     move |_window, cx| {
         let text = text.clone();
         let guard = cx.default_global::<TooltipGuard>();

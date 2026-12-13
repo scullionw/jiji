@@ -52,7 +52,7 @@ fn described(
         el = el.aria_description(tip_name.to_owned());
     }
     if let Some(keys) = keys {
-        el = el.aria_keyshortcuts(keys.to_owned());
+        el = el.aria_keyshortcuts(crate::shortcuts::native_label(keys));
     }
     if let Some(expanded) = states.expanded {
         el = el.aria_expanded(expanded);
@@ -685,7 +685,10 @@ mod tests {
             assert_eq!(role, Some(Role::Button));
             assert_eq!(save.label(), Some("Save"));
             assert_eq!(save.description(), Some("Save the description"));
-            assert_eq!(save.keyboard_shortcut(), Some("⌘↵"));
+            assert_eq!(
+                save.keyboard_shortcut(),
+                Some(crate::shortcuts::native_label("⌘↵").as_str())
+            );
 
             // An icon alone is named by its tooltip, and says what it opens.
             let settings = icon_btn("settings", IconName::Settings)

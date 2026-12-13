@@ -64,7 +64,8 @@ actions!(
 /// in the menu bar reach a focused diff as they reach a field.
 pub fn bind_keys(cx: &mut App) {
     let diff = Some("DiffSurface");
-    cx.bind_keys([
+    use crate::shortcuts::NativeBindings as _;
+    cx.bind_shortcuts([
         KeyBinding::new("cmd-c", Copy, diff),
         KeyBinding::new("cmd-a", SelectAll, diff),
         KeyBinding::new("space", PageDown, diff),

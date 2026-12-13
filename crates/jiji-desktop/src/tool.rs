@@ -410,10 +410,11 @@ impl Editor {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if event.is_held || self.busy || key.modifiers.alt || key.modifiers.control {
+        let mods = crate::shortcuts::primary(key.modifiers);
+        if event.is_held || self.busy || mods.alt || mods.control {
             return;
         }
-        match (key.key.as_str(), key.modifiers.platform) {
+        match (key.key.as_str(), mods.platform) {
             ("escape", false) if self.finding => self.find(false, window, cx),
             ("escape", false) | ("w" | "q", true) => self.cancel(),
             ("enter", true) => self.accept(cx),

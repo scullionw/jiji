@@ -1596,7 +1596,10 @@ mod tests {
             .advance_clock(crate::ui::tooltip::SHOW_DELAY * 2);
         cx.run_until_parked();
         let shown = cx.update(|_, cx| crate::ui::tooltip::showing(cx));
-        assert_eq!(shown.as_deref(), Some("Close tab (⌘W)"));
+        assert_eq!(
+            shown,
+            Some(crate::shortcuts::native_label("Close tab (⌘W)").into())
+        );
     }
 
     #[test]

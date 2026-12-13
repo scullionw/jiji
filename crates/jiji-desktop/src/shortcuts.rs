@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::store::Store;
-use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
+use gpui::{
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, Modifiers,
+    OperatingSystem,
+};
 
 const PREF: &str = "keyboard.bindings";
 
@@ -117,7 +120,7 @@ impl Assignments {
     pub fn label(&self, entry: Entry) -> String {
         match self.0.get(entry.0) {
             Some(key) => glyphs(key),
-            None => entry.4.into(),
+            None => native_label(entry.4),
         }
     }
 
@@ -152,7 +155,65 @@ impl Assignments {
     }
 }
 
+/// GPUI calls the Super key "platform" on PCs. Match Ctrl in handlers
+/// and in the key recorder as well as in the keymap.
+pub fn primary(mut mods: Modifiers) -> Modifiers {
+    if !cfg!(target_os = "macos") && mods.control && !mods.platform {
+        mods.control = false;
+        mods.platform = true;
+    }
+    mods
+}
+
+/// Keep the stored chords portable. Give each command binding a Ctrl
+/// equivalent without duplicating its context, action or preference.
+pub trait NativeBindings {
+    fn bind_shortcuts<const N: usize>(&mut self, keys: [KeyBinding; N]);
+}
+
+impl NativeBindings for App {
+    fn bind_shortcuts<const N: usize>(&mut self, keys: [KeyBinding; N]) {
+        if cfg!(target_os = "macos") {
+            self.bind_keys(keys);
+            return;
+        }
+        let mut aliases = Vec::new();
+        for key in &keys {
+            let [stroke] = key.keystrokes() else { continue };
+            let chord = stroke.unparse(OperatingSystem::Mac);
+            let Some(local) = ctrl_equivalent(&chord) else {
+                continue;
+            };
+            aliases.push(
+                KeyBinding::load(
+                    &local,
+                    key.action().boxed_clone(),
+                    key.predicate(),
+                    false,
+                    None,
+                    self,
+                )
+                .expect("portable command binding"),
+            );
+        }
+        self.bind_keys(keys.into_iter().chain(aliases));
+    }
+}
+
+fn ctrl_equivalent(chord: &str) -> Option<String> {
+    match chord {
+        "ctrl-cmd-f" => Some("f11".into()),
+        "cmd-left" | "cmd-right" | "cmd-shift-left" | "cmd-shift-right" | "cmd-backspace" => None,
+        _ if chord.contains("cmd-") && !chord.contains("ctrl-") => {
+            Some(chord.replace("cmd-", "ctrl-"))
+        }
+        _ => None,
+    }
+}
+
 pub fn key_name(stroke: &Keystroke) -> String {
+    let mut stroke = stroke.clone();
+    stroke.modifiers = primary(stroke.modifiers);
     // Store the platform modifier with a single spelling on every host.
     stroke.unparse(OperatingSystem::Mac)
 }
@@ -174,47 +235,64 @@ fn allowed(entry: Entry, key: &str) -> Result<(), String> {
     if entry.1 == "Window" && !(m.platform || m.control) {
         return Err("Include Command or Control for a window shortcut.".into());
     }
-    if matches!(
-        key,
-        "cmd-q"
-            | "cmd-h"
-            | "alt-cmd-h"
-            | "cmd-m"
-            | "cmd-s"
-            | "cmd-0"
-            | "cmd-1"
-            | "cmd-2"
-            | "cmd-3"
-            | "cmd-4"
-            | "cmd-5"
-            | "cmd-6"
-            | "cmd-c"
-            | "cmd-v"
-            | "cmd-a"
-            | "cmd-x"
-            | "cmd-z"
-            | "cmd-shift-z"
-            | "ctrl-cmd-f"
-            | "ctrl-a"
-            | "ctrl-e"
-            | "ctrl-b"
-            | "ctrl-f"
-            | "ctrl-p"
-            | "ctrl-n"
-            | "ctrl-h"
-            | "ctrl-d"
-    ) {
+    if (!cfg!(target_os = "macos") && key == "cmd-y")
+        || matches!(
+            key,
+            "cmd-q"
+                | "cmd-h"
+                | "alt-cmd-h"
+                | "cmd-m"
+                | "cmd-s"
+                | "cmd-0"
+                | "cmd-1"
+                | "cmd-2"
+                | "cmd-3"
+                | "cmd-4"
+                | "cmd-5"
+                | "cmd-6"
+                | "cmd-c"
+                | "cmd-v"
+                | "cmd-a"
+                | "cmd-x"
+                | "cmd-z"
+                | "cmd-shift-z"
+                | "ctrl-cmd-f"
+                | "ctrl-a"
+                | "ctrl-e"
+                | "ctrl-b"
+                | "ctrl-f"
+                | "ctrl-p"
+                | "ctrl-n"
+                | "ctrl-h"
+                | "ctrl-d"
+        )
+    {
         return Err("That shortcut is reserved for the window or text editing.".into());
     }
     Ok(())
 }
 
 fn glyphs(key: &str) -> String {
-    key.replace("ctrl-", "⌃")
-        .replace("alt-", "⌥")
-        .replace("cmd-", "⌘")
-        .replace("shift-", "⇧")
-        .to_uppercase()
+    native_label(
+        &key.replace("ctrl-", "⌃")
+            .replace("alt-", "⌥")
+            .replace("cmd-", "⌘")
+            .replace("shift-", "⇧")
+            .to_uppercase(),
+    )
+}
+
+/// Keycaps, shortcuts in tooltips and spoken equivalents use the
+/// platform's names even when the underlying assignment is unchanged.
+pub fn native_label(key: &str) -> String {
+    if cfg!(target_os = "macos") || !key.contains(['⌘', '⌥', '⌃', '⇧']) {
+        return key.to_owned();
+    }
+    key.replace("⌘-click", "Ctrl-click")
+        .replace("⌘↵", "Ctrl+Enter")
+        .replace(['⌘', '⌃'], "Ctrl+")
+        .replace('⌥', "Alt+")
+        .replace('⇧', "Shift+")
 }
 
 pub fn current(cx: &App) -> &Assignments {
@@ -229,7 +307,7 @@ pub fn display(cx: &App, old: &str) -> String {
             return map.label(*entry);
         }
     }
-    old.to_owned()
+    native_label(old)
 }
 
 pub fn matches(cx: &App, id: &str, stroke: &Keystroke) -> bool {
@@ -301,6 +379,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ctrl_shortcuts_preserve_context_and_leave_word_motion_to_text_inputs() {
+        assert_eq!(
+            ctrl_equivalent("cmd-shift-r").as_deref(),
+            Some("ctrl-shift-r")
+        );
+        assert_eq!(ctrl_equivalent("ctrl-cmd-f").as_deref(), Some("f11"));
+        assert_eq!(ctrl_equivalent("cmd-backspace"), None);
+        assert_eq!(ctrl_equivalent("cmd-left"), None);
+        assert_eq!(ctrl_equivalent("ctrl-tab"), None);
+        let ctrl = Keystroke::parse_with_os("ctrl-shift-r", OperatingSystem::Linux).unwrap();
+        let name = key_name(&ctrl);
+        assert_eq!(
+            name,
+            if cfg!(target_os = "macos") {
+                "ctrl-shift-r"
+            } else {
+                "cmd-shift-r"
+            }
+        );
+    }
+
+    #[test]
     fn every_default_is_unique_and_remapping_cannot_steal_text_editing() {
         let map = Assignments::default();
         assert!(map.valid());
@@ -310,10 +410,10 @@ mod tests {
         assert!(map.assign(palette, "d").is_err());
         assert!(map.assign(palette, "cmd-badkey").is_err());
         let mapped = map.assign(palette, "cmd-p").unwrap();
-        assert_eq!(mapped.label(palette), "⌘P");
+        assert_eq!(mapped.label(palette), native_label("⌘P"));
         assert_eq!(
             mapped.assign(palette, "cmd-k").unwrap().label(palette),
-            "⌘K"
+            native_label("⌘K")
         );
     }
 }
