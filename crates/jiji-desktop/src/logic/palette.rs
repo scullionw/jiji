@@ -22,6 +22,7 @@ use crate::ui::IconName;
 /// the palette never duplicates a consequence-stating panel.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaletteAction {
+    Shortcuts,
     ChooseRepo,
     OpenRecent(String),
     OpenWorkspace(String),
@@ -772,6 +773,18 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
         );
     }
 
+    items.push(
+        item(
+            "keyboard.shortcuts",
+            "Window",
+            "Keyboard shortcuts…",
+            IconName::Settings,
+            PaletteAction::Shortcuts,
+        )
+        .keywords("keys bindings help remap hotkey preferences")
+        .shortcut("⌘/")
+        .secondary(ctx.snapshot.is_none()),
+    );
     items.push(
         item(
             "repo.open",

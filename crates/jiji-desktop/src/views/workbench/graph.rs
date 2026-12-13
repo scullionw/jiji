@@ -695,7 +695,6 @@ impl WorkbenchView {
     ) {
         let app = self.app.read(cx);
         if event.is_held
-            || event.keystroke.modifiers.modified()
             || !self.graph_focus.is_focused(window)
             || self.header.tray != super::header::Tray::None
             || app.overlay.is_some()
@@ -703,8 +702,11 @@ impl WorkbenchView {
         {
             return;
         }
+        let Some(command) = crate::shortcuts::graph_action(cx, &event.keystroke) else {
+            return;
+        };
         if app.ui().selected_range.is_some() {
-            self.range_key(&event.keystroke.key, window, cx);
+            self.range_key(command, window, cx);
             return;
         }
         let Some(node) = app
@@ -717,10 +719,7 @@ impl WorkbenchView {
         };
         let action = crate::logic::menu::change_actions(&self.snapshot, node)
             .into_iter()
-            .find(|item| {
-                item.shortcut
-                    .is_some_and(|key| key.eq_ignore_ascii_case(&event.keystroke.key))
-            })
+            .find(|item| item.id == command)
             .and_then(|item| item.action);
         if let Some(action) = action {
             self.app.update(cx, |app, cx| app.run_action(action, cx));

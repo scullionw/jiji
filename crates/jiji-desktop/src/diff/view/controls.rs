@@ -420,8 +420,11 @@ impl DiffSurface {
                     };
                     let direction = if link.start.added { "from" } else { "to" };
                     let label = format!(
-                        "{} lines moved {direction} {}:{} (⌥M)",
-                        link.lines, destination.path, link.other.line
+                        "{} lines moved {direction} {}:{} ({})",
+                        link.lines,
+                        destination.path,
+                        link.other.line,
+                        crate::shortcuts::display(cx, "⌥M")
                     );
                     let icon = if (link.start.file, link.start.line)
                         < (link.other.file, link.other.line)

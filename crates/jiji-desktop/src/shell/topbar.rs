@@ -190,8 +190,9 @@ impl Shell {
                 )
                 .size(26., 15.)
                 .tooltip(format!(
-                    "{} graph and files (⌘⇧B)",
-                    if graph_collapsed { "Show" } else { "Hide" }
+                    "{} graph and files ({})",
+                    if graph_collapsed { "Show" } else { "Hide" },
+                    crate::shortcuts::display(cx, "⌘⇧B")
                 ))
                 .expanded(!graph_collapsed)
                 .on_click(move |_, _, cx| app.update(cx, |m, cx| m.toggle_graph_panel(cx))),
@@ -262,7 +263,7 @@ impl Shell {
             .role(Role::Button)
             .aria_label("Command palette")
             .aria_description(label)
-            .aria_keyshortcuts("⌘K")
+            .aria_keyshortcuts(crate::shortcuts::display(cx, "⌘K"))
             .aria_expanded(open)
             .tabbable(cx)
             .flex_shrink_0()
@@ -281,11 +282,14 @@ impl Shell {
             .when(open, |el| el.bg(t.accent_dim))
             .cursor_pointer()
             .hover(|style| style.bg(t.bg2).text_color(t.text1))
-            .tooltip(tooltip(format!("{label} (⌘K)")))
+            .tooltip(tooltip(format!(
+                "{label} ({})",
+                crate::shortcuts::display(cx, "⌘K")
+            )))
             .on_click(move |_, _, cx| app.update(cx, |m, cx| m.toggle_palette(cx)))
             .child(icon(IconName::Search, 14., t.text3))
             .when(show_prompt, |el| el.child(div().pr(px(12.)).child(label)))
-            .child(kbd("⌘K", cx))
+            .child(kbd(crate::shortcuts::display(cx, "⌘K"), cx))
     }
 
     /// The open repos, one tab each. The open one is cut from the work
@@ -443,7 +447,10 @@ impl Shell {
                 .group_hover(group, |style| style.opacity(1.))
                 .hover(|style| style.bg(t.bg_hover))
                 .debug_selector(move || format!("tab-close-{id}"))
-                .tooltip(tooltip("Close tab (⌘W)"))
+                .tooltip(tooltip(format!(
+                    "Close tab ({})",
+                    crate::shortcuts::display(cx, "⌘W")
+                )))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     close_app.update(cx, |m, cx| m.close_tab(id, cx));
@@ -470,7 +477,7 @@ impl Shell {
                     .child(
                         icon_btn("new-tab", IconName::Plus)
                             .size(24., 14.)
-                            .tooltip("New tab (⌘T)")
+                            .tooltip(format!("New tab ({})", crate::shortcuts::display(cx, "⌘T")))
                             .on_click(move |_, _, cx| app.update(cx, |m, cx| m.new_tab(cx))),
                     ),
             )
@@ -950,6 +957,18 @@ impl Shell {
         };
 
         let mut sections = vec![("appearance", self.render_appearance(cx))];
+        sections.push((
+            "shortcuts",
+            section().child(
+                btn("settings-shortcuts", "Keyboard shortcuts…")
+                    .small()
+                    .tooltip("View or change shortcuts (⌘/)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.settings_menu.close(window, cx);
+                        this.app.update(cx, |m, cx| m.show_shortcuts(cx));
+                    })),
+            ),
+        ));
         let mut launch = section().child(setting_label(IconName::Code, "Preferred editor", cx));
         let choices = |id: &'static str, name: &'static str| {
             v_flex().id(id).role(Role::RadioGroup).aria_label(name)

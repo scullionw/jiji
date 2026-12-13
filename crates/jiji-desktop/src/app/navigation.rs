@@ -30,6 +30,11 @@ impl AppModel {
         cx.notify();
     }
 
+    pub fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Shortcuts);
+        cx.notify();
+    }
+
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.overlay = (self.overlay != Some(Overlay::Palette)).then_some(Overlay::Palette);
         cx.notify();

@@ -277,12 +277,13 @@ impl ContextMenu {
             Level::Top => ("menu-item", index),
             Level::Sub => ("submenu-item", index),
         };
+        let shortcut = item.shortcut.map(|k| crate::shortcuts::display(cx, k));
         let (disabled, opens) = (item.disabled, !item.children.is_empty());
         let mut el = div()
             .id(id)
             .role(gpui::Role::MenuItem)
             .aria_label(item.label.clone())
-            .when_some(item.shortcut, |el, keys| el.aria_keyshortcuts(keys))
+            .when_some(shortcut.clone(), |el, keys| el.aria_keyshortcuts(keys))
             .a11y(move |node| {
                 if disabled {
                     node.set_disabled();
@@ -319,7 +320,7 @@ impl ContextMenu {
             );
         if !item.children.is_empty() {
             el = el.child(icon(IconName::ChevronRight, 12., quiet));
-        } else if let Some(keys) = item.shortcut {
+        } else if let Some(keys) = shortcut {
             el = el.child(
                 div()
                     .flex_shrink_0()

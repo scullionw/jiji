@@ -142,6 +142,11 @@ impl Palette {
             },
             &query,
         );
+        for item in &mut self.items {
+            if let Some(shortcut) = &mut item.shortcut {
+                *shortcut = crate::shortcuts::display(cx, shortcut);
+            }
+        }
         self.active = self.active.min(self.items.len().saturating_sub(1));
         cx.notify();
     }
@@ -182,6 +187,7 @@ impl Palette {
         self.app.update(cx, |model, cx| {
             model.close_overlay(cx);
             match action {
+                PaletteAction::Shortcuts => model.show_shortcuts(cx),
                 PaletteAction::ChooseRepo => model.choose_repo(cx),
                 PaletteAction::OpenRecent(path) => model.open_repo_at(path, cx),
                 PaletteAction::OpenWorkspace(path) => model.open_workspace(&path, cx),

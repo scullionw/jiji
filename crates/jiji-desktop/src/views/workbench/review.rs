@@ -393,7 +393,10 @@ impl WorkbenchView {
                     btn("review-next", "Next")
                         .small()
                         .disabled(!pending)
-                        .tooltip("Next unreviewed file (⌘⇧U)")
+                        .tooltip(format!(
+                            "Next unreviewed file ({})",
+                            crate::shortcuts::display(cx, "⌘⇧U")
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| this.next_pending(cx))),
                 )
                 .child(

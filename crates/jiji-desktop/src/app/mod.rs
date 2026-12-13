@@ -273,6 +273,7 @@ pub enum AppEvent {
 /// Only one floating view owns keyboard focus above a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Shortcuts,
     Palette,
     Search,
     Feedback(u64),
@@ -369,6 +370,7 @@ impl AppModel {
         mono_font: SharedString,
         cx: &mut App,
     ) -> Entity<Self> {
+        crate::shortcuts::load(&store, cx);
         let license = LicenseUi::load(&mut store);
         let crashed = crate::diagnostics::take_crash_mark(store.dir());
         let offline = host.forge.api.offline();

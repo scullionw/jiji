@@ -314,11 +314,12 @@ impl Shell {
             // The empty tab already shows Open and Search. Keep the
             // shortcuts for managing tabs on the window's status line.
             let shortcut = |id: &'static str, keys: &'static str, title: &'static str| {
+                let keys = crate::shortcuts::display(cx, keys);
                 h_flex()
                     .id(id)
                     .role(Role::Button)
                     .aria_label(title)
-                    .aria_keyshortcuts(keys)
+                    .aria_keyshortcuts(keys.clone())
                     .tabbable_in(t.accent)
                     .cursor_pointer()
                     .rounded(px(RADIUS_S))

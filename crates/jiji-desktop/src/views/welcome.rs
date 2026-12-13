@@ -268,9 +268,12 @@ impl Render for WelcomeView {
                 .large()
                 .icon(IconName::Folder)
                 .disabled(opening)
-                .tooltip("Open repository (⌘O)")
+                .tooltip(format!(
+                    "Open repository ({})",
+                    crate::shortcuts::display(cx, "⌘O")
+                ))
                 .trailing(
-                    kbd("⌘O", cx)
+                    kbd(crate::shortcuts::display(cx, "⌘O"), cx)
                         .ml(px(6.))
                         .text_color(t.accent_contrast)
                         .border_color(Theme::fade(t.accent_contrast, 0.35)),
@@ -280,7 +283,7 @@ impl Render for WelcomeView {
             .child(
                 btn("open-palette", "Command Palette")
                     .large()
-                    .trailing(kbd("⌘K", cx).ml(px(6.)))
+                    .trailing(kbd(crate::shortcuts::display(cx, "⌘K"), cx).ml(px(6.)))
                     .on_click(move |_, _, cx| palette_app.update(cx, |m, cx| m.toggle_palette(cx))),
             );
         // Leave the recent list close to the top on shorter windows.

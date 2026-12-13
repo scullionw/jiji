@@ -12,6 +12,7 @@ mod host;
 mod logic;
 mod script;
 mod shell;
+mod shortcuts;
 mod store;
 #[cfg(test)]
 mod testing;
@@ -149,13 +150,7 @@ fn main() {
     });
     application.run(move |cx: &mut App| {
         ui::tooltip::init(cx);
-        ui::input::bind_keys(cx);
-        ui::select::bind_keys(cx);
-        shell::bind_keys(cx);
-        views::workbench::bind_keys(cx);
-        views::bind_keys(cx);
-        views::publish::bind_keys(cx);
-        diff::view::bind_keys(cx);
+        shortcuts::bind_all(cx);
         shell::register_app_actions(cx);
         cx.set_menus(shell::menus(false));
 

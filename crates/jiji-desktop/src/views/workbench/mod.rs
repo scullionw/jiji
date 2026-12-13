@@ -86,21 +86,21 @@ pub fn bind_keys(cx: &mut App) {
     // anywhere else they keep scrolling the diff.
     let graph = Some("GraphPane && !TextInput");
     cx.bind_keys([
-        KeyBinding::new("cmd-shift-i", InspectFile, bare),
+        crate::shortcuts::binding(cx, "cmd-shift-i", InspectFile, bare),
         KeyBinding::new("cmd-s", SaveFile, Some("FileEditor")),
-        KeyBinding::new("cmd-shift-r", ToggleReview, bare),
-        KeyBinding::new("cmd-shift-u", NextUnreviewed, bare),
+        crate::shortcuts::binding(cx, "cmd-shift-r", ToggleReview, bare),
+        crate::shortcuts::binding(cx, "cmd-shift-u", NextUnreviewed, bare),
         KeyBinding::new("down", SelectNext, bare),
         KeyBinding::new("up", SelectPrevious, bare),
-        KeyBinding::new("j", SelectNext, bare),
-        KeyBinding::new("k", SelectPrevious, bare),
+        crate::shortcuts::binding(cx, "j", SelectNext, bare),
+        crate::shortcuts::binding(cx, "k", SelectPrevious, bare),
         KeyBinding::new("pagedown", PageNext, graph),
         KeyBinding::new("pageup", PagePrevious, graph),
         KeyBinding::new("home", SelectFirst, graph),
         KeyBinding::new("end", SelectLast, graph),
-        KeyBinding::new("@", GoToWorkingCopy, bare),
-        KeyBinding::new("g", GraphMode, bare),
-        KeyBinding::new("w", FocusMode, bare),
+        crate::shortcuts::binding(cx, "@", GoToWorkingCopy, bare),
+        crate::shortcuts::binding(cx, "g", GraphMode, bare),
+        crate::shortcuts::binding(cx, "w", FocusMode, bare),
         KeyBinding::new("cmd-=", LargerDiffText, Some("Workbench")),
         KeyBinding::new("cmd-+", LargerDiffText, Some("Workbench")),
         KeyBinding::new("cmd-shift-=", LargerDiffText, Some("Workbench")),
@@ -1145,6 +1145,38 @@ mod tests {
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
         (dir, model, window)
+    }
+
+    #[gpui::test]
+    fn a_remapped_graph_action_replaces_the_key_and_the_hint(cx: &mut TestAppContext) {
+        let (_dir, model, window) = mock_workbench("shortcut-remap", cx);
+        let view = workbench(window, cx);
+        let keys = window.into();
+        let graph = view.read_with(cx, |view, _| view.graph_focus.clone());
+        let describe = *crate::shortcuts::EDITABLE
+            .iter()
+            .find(|item| item.0 == "change.describe")
+            .unwrap();
+        model.update(cx, |m, cx| {
+            crate::shortcuts::current(cx)
+                .assign(describe, "u")
+                .unwrap()
+                .save(&mut m.store, cx);
+            assert_eq!(crate::shortcuts::display(cx, "D"), "U");
+        });
+        window
+            .update(cx, |_, window, cx| window.focus(&graph, cx))
+            .unwrap();
+        crate::testing::press(keys, "d", cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.header.tray.clone()),
+            super::header::Tray::None
+        );
+        crate::testing::press(keys, "u", cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.header.tray.clone()),
+            super::header::Tray::Edit
+        );
     }
 
     #[gpui::test]

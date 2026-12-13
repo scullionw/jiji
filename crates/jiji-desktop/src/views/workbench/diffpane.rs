@@ -257,7 +257,7 @@ impl DiffState {
             FileTree::Unavailable("The file tree appears for changes with multiple files")
         } else if collapsed {
             if !self.fits_beside(width) {
-                FileTree::Unavailable("Show the graph (⌘⇧B) to see files below it")
+                FileTree::Unavailable("Show the graph to see files below it")
             } else if self.tree_only {
                 FileTree::Beside
             } else {
@@ -1093,7 +1093,10 @@ impl WorkbenchView {
             .size(24., 15.)
             .on(panel)
             .pressed(panel)
-            .tooltip("File history, preview and edit (⌘⇧I)")
+            .tooltip(format!(
+                "File history, preview and edit ({})",
+                crate::shortcuts::display(cx, "⌘⇧I")
+            ))
             .disabled(
                 !panel
                     && (self.diff.current().is_none_or(|d| d.files.is_empty())
@@ -1112,7 +1115,10 @@ impl WorkbenchView {
                     || self.diff.review_reader().is_none()
                     || self.header.tray != super::header::Tray::None,
             )
-            .tooltip("Local review · Mark hunks and leave notes (⌘⇧R)")
+            .tooltip(format!(
+                "Local review · Mark hunks and leave notes ({})",
+                crate::shortcuts::display(cx, "⌘⇧R")
+            ))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)));
         h_flex()
             .gap(px(2.))

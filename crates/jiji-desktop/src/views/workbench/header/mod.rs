@@ -824,9 +824,9 @@ impl WorkbenchView {
             return;
         }
         let tray = match key {
-            "a" => Tray::Confirm(Confirm::Abandon),
-            "s" if self.linear_range() => Tray::Confirm(Confirm::Squash),
-            "r" if self.linear_range() => Tray::Rebase,
+            "change.abandon" => Tray::Confirm(Confirm::Abandon),
+            "change.squash" if self.linear_range() => Tray::Confirm(Confirm::Squash),
+            "change.rebase" if self.linear_range() => Tray::Rebase,
             _ => return,
         };
         self.toggle_tray(tray, window, cx);

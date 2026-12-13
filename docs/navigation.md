@@ -20,3 +20,16 @@ An initial view shows up to 500 working changes and 1,000 revisions from
 the selected query, plus anchors. **Load older changes** extends the
 window in steps of 1,000. Refresh and edits keep that window. Selecting
 a different view or closing the repository resets it.
+
+## Keyboard shortcuts
+
+Press **⌘/** or choose **Keyboard shortcuts** from Help, Settings or
+the command palette. Filter by action, group or key. Click a key, or
+press Return with a search term to change the first match. Press the
+new combination to save it immediately. Escape cancels recording.
+
+Pick a letter or digit with optional modifiers. Window shortcuts need
+Command or Control so typing in a text field still works. Jiji reports
+collisions and protects standard text-editing shortcuts. **Reset**
+restores a single default. **Reset all** clears the overrides. The
+standard controls listed at the bottom stay fixed.

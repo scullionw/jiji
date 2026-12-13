@@ -10,6 +10,7 @@ pub mod operations;
 pub mod palette;
 pub mod publish;
 pub mod search;
+pub mod shortcuts;
 mod welcome;
 pub mod workbench;
 mod workspaces;

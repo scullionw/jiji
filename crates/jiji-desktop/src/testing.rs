@@ -69,13 +69,7 @@ pub fn scratch(name: &str) -> Scratch {
 pub fn bind(cx: &mut App) {
     crate::ui::motion::hold(cx);
     crate::ui::tooltip::init(cx);
-    crate::ui::input::bind_keys(cx);
-    crate::ui::select::bind_keys(cx);
-    crate::shell::bind_keys(cx);
-    crate::views::workbench::bind_keys(cx);
-    crate::views::bind_keys(cx);
-    crate::views::publish::bind_keys(cx);
-    crate::diff::view::bind_keys(cx);
+    crate::shortcuts::bind_all(cx);
     crate::shell::register_app_actions(cx);
 }
 

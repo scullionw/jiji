@@ -75,11 +75,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("home", ScrollTop, diff),
         KeyBinding::new("cmd-down", ScrollBottom, diff),
         KeyBinding::new("end", ScrollBottom, diff),
-        KeyBinding::new("]", NextFile, diff),
-        KeyBinding::new("[", PrevFile, diff),
-        KeyBinding::new("alt-]", NextHunk, diff),
-        KeyBinding::new("alt-m", FollowMove, diff),
-        KeyBinding::new("alt-[", PrevHunk, diff),
+        crate::shortcuts::binding(cx, "]", NextFile, diff),
+        crate::shortcuts::binding(cx, "[", PrevFile, diff),
+        crate::shortcuts::binding(cx, "alt-]", NextHunk, diff),
+        crate::shortcuts::binding(cx, "alt-m", FollowMove, diff),
+        crate::shortcuts::binding(cx, "alt-[", PrevHunk, diff),
     ]);
 }
 

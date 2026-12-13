@@ -30,6 +30,7 @@ actions!(
     jiji,
     [
         TogglePalette,
+        ShowShortcuts,
         OpenRepo,
         FindInDiff,
         SearchHistory,
@@ -71,28 +72,29 @@ const BREADCRUMB_LIFE: Duration = Duration::from_secs(8);
 pub fn bind_keys(cx: &mut App) {
     crate::ui::focus::bind_keys(cx);
     cx.bind_keys([
-        KeyBinding::new("cmd-k", TogglePalette, None),
-        KeyBinding::new("cmd-o", OpenRepo, None),
+        KeyBinding::new("cmd-/", ShowShortcuts, None),
+        crate::shortcuts::binding(cx, "cmd-k", TogglePalette, None),
+        crate::shortcuts::binding(cx, "cmd-o", OpenRepo, None),
         // ⌘F finds within the diff on screen; ⌘⇧F searches all of history.
         // Typed while writing text (a describe editor) it is left alone —
         // except in the find bar's own input, which re-selects its query.
-        KeyBinding::new("cmd-f", FindInDiff, Some("!TextInput")),
-        KeyBinding::new("cmd-f", FindInDiff, Some("FindBar")),
-        KeyBinding::new("cmd-shift-f", SearchHistory, None),
+        crate::shortcuts::binding(cx, "cmd-f", FindInDiff, Some("!TextInput")),
+        crate::shortcuts::binding(cx, "cmd-f", FindInDiff, Some("FindBar")),
+        crate::shortcuts::binding(cx, "cmd-shift-f", SearchHistory, None),
         // ⌘Z and ⇧⌘Z are a text field's own undo and redo while one has
         // the keys; anywhere else the shell takes them as `jj undo` and
         // `jj redo`.
         KeyBinding::new("cmd-z", input::Undo, None),
         KeyBinding::new("cmd-shift-z", input::Redo, None),
-        KeyBinding::new("cmd-r", Refresh, None),
-        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        crate::shortcuts::binding(cx, "cmd-r", Refresh, None),
+        crate::shortcuts::binding(cx, "cmd-b", ToggleSidebar, None),
         // ⌘⇧B pairs with ⌘B: the graph pane joins the rail out of the
         // way, leaving the diff the whole window.
-        KeyBinding::new("cmd-shift-b", ToggleGraph, None),
+        crate::shortcuts::binding(cx, "cmd-shift-b", ToggleGraph, None),
         // Tabs, like every browser.
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("cmd-shift-t", ReopenTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
+        crate::shortcuts::binding(cx, "cmd-t", NewTab, None),
+        crate::shortcuts::binding(cx, "cmd-shift-t", ReopenTab, None),
+        crate::shortcuts::binding(cx, "cmd-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
@@ -225,7 +227,10 @@ pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
         Menu {
             name: "Help".into(),
             disabled: false,
-            items: vec![MenuItem::action("Jiji Help", Help)],
+            items: vec![
+                MenuItem::action("Keyboard Shortcuts…", ShowShortcuts),
+                MenuItem::action("Jiji Help", Help),
+            ],
         },
     ]
 }
@@ -439,6 +444,7 @@ impl Shell {
                     self.overlay_back.take(window, cx);
                 }
                 let view = match kind {
+                    Overlay::Shortcuts => crate::views::shortcuts::build(window, cx),
                     Overlay::Palette => crate::views::palette::build(window, cx),
                     Overlay::Search => crate::views::search::build(window, cx),
                     Overlay::Hide | Overlay::Hidden => crate::views::archive::build(kind, window, cx),
@@ -735,6 +741,12 @@ impl Render for Shell {
             .text_size(px(TEXT_M))
             .line_height(gpui::relative(1.45))
             .font_family(FONT_UI)
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                if this.settings_menu.is_open() {
+                    this.settings_menu.close(window, cx);
+                }
+                this.app.update(cx, |m, cx| m.show_shortcuts(cx));
+            }))
             .on_action(cx.listener(|this, _: &TogglePalette, _, cx| {
                 this.app.update(cx, |model, cx| model.toggle_palette(cx));
             }))
