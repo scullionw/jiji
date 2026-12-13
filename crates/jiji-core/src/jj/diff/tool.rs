@@ -109,6 +109,7 @@ fn file(
         part(b),
         LineCompareMode::Exact,
         budget,
+        None,
     )
     .map_err(io::Error::other)?;
     Ok(FileDiff {

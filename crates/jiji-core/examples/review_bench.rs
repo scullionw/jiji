@@ -299,6 +299,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let moves = micros(start);
         assert!(reader.moves().is_some());
         let mut row = json!({"recorded":recorded,"refresh":refresh,"list":list,"first":first_us,"last":jump,"remaining_stats":counts,"moves_after_stats":moves});
+        if case == "large" {
+            // The desktop's ordinary preview initially contains the size
+            // warning. Count that version before the user asks to expand.
+            // Separate this from a fresh, immediate expansion above.
+            let background = backend.diff_session(root, op, None, id, false)?.unwrap();
+            let start = Instant::now();
+            background.index_moves(&preview, &stop)?;
+            row["background_count"] = json!(micros(start));
+            assert_eq!(
+                background.known_stat(0),
+                Some(DiffStat::Text {
+                    added: 1,
+                    removed: 1
+                })
+            );
+            let start = Instant::now();
+            let expanded = background.file(0, true)?;
+            row["after_count"] = json!(micros(start));
+            assert_eq!(&expanded, first);
+        }
         if case == "history" {
             let start = Instant::now();
             let page = backend.graph_snapshot(root, None, 0, false)?;

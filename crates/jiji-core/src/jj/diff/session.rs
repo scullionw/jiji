@@ -466,7 +466,19 @@ impl DiffSession {
                 FileDiffContent::TooLarge
             }
             Pair::Files(left, right, _) => {
-                diff_parts(path, source, left, right, self.inputs.mode, budget)?
+                let summary = (budget.file_limit > MAX_DIFF_FILE_BYTES)
+                    .then(|| self.file_key(entry))
+                    .flatten()
+                    .and_then(|(cache, key)| cache.summary(&key));
+                diff_parts(
+                    path,
+                    source,
+                    left,
+                    right,
+                    self.inputs.mode,
+                    budget,
+                    summary.as_ref().and_then(|s| s.ranges.as_deref()),
+                )?
             }
         };
         if let Some(stat) = DiffStat::from_content(&content) {

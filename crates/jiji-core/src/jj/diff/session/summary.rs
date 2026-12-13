@@ -3,10 +3,15 @@
 //! file position. A new edit or rename elsewhere can change the indices.
 
 use super::*;
+use jj_lib::diff::DiffHunkRange;
+
+/// Keep only small indices. The shared LRU also charges for these bytes.
+const MAX_RANGES: usize = 4096;
 
 pub(in crate::jj::diff) struct Summary {
     pub(super) stat: DiffStat,
     runs: Vec<Run>,
+    pub(super) ranges: Option<Box<[DiffHunkRange]>>,
 }
 
 struct Run {
@@ -20,11 +25,13 @@ impl Summary {
         Self {
             stat,
             runs: Vec::new(),
+            ranges: None,
         }
     }
 
     pub(in crate::jj::diff) fn bytes(&self) -> usize {
         size_of::<Self>()
+            + self.ranges.as_deref().map_or(0, size_of_val)
             + self.runs.capacity() * size_of::<Run>()
             + self.runs.iter().map(|run| run.bytes.len()).sum::<usize>()
     }
@@ -48,6 +55,15 @@ impl Summary {
         }
         let indexable = moves && left.len().max(right.len()) <= MAX_DIFF_FILE_BYTES;
         let diff = jj_lib::diff_presentation::diff_by_line([left, right], mode);
+        // Ordinary pages cache their rendered content. Large text files
+        // start with a size notice, so retain only the exact boundaries
+        // from the counts pass. No file bytes are kept for these entries.
+        let ranges = if left.len().max(right.len()) > MAX_DIFF_FILE_BYTES {
+            let parts: Vec<_> = diff.hunk_ranges().take(MAX_RANGES + 1).collect();
+            (parts.len() <= MAX_RANGES).then(|| parts.into_boxed_slice())
+        } else {
+            None
+        };
         let mut count = [0u32; 2];
         let mut number = [1, 1];
         let mut runs = Vec::new();
@@ -77,6 +93,7 @@ impl Summary {
                 removed: count[0],
             },
             runs,
+            ranges,
         }
     }
 }

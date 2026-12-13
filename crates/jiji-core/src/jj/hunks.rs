@@ -33,19 +33,32 @@ pub(super) fn line_hunks<'a>(
     new: &'a [u8],
     mode: LineCompareMode,
 ) -> Vec<LineHunk<'a>> {
+    let diff = diff_by_line([old, new], &mode);
+    from_ranges(old, new, diff.hunk_ranges())
+}
+
+/// Layout from jj's byte ranges. A background scan of the same pair can
+/// supply the ranges when a reader asks for an expanded preview.
+pub(super) fn from_ranges<'a>(
+    old: &'a [u8],
+    new: &'a [u8],
+    ranges: impl Iterator<Item = jj_lib::diff::DiffHunkRange>,
+) -> Vec<LineHunk<'a>> {
     use DiffLineKind::*;
     let mut hunks = Vec::new();
     let mut current = LineHunk::default();
-    let diff = diff_by_line([old, new], &mode);
-    let mut parts = diff.hunks().peekable();
+    let mut parts = ranges.peekable();
     let newline = |b: &u8| *b == b'\n';
     while let Some(part) = parts.next() {
         if part.kind == DiffHunkKind::Different {
-            current.extend(Removed, part.contents[0].split_inclusive(newline));
-            current.extend(Added, part.contents[1].split_inclusive(newline));
+            current.extend(
+                Removed,
+                old[part.ranges[0].clone()].split_inclusive(newline),
+            );
+            current.extend(Added, new[part.ranges[1].clone()].split_inclusive(newline));
             continue;
         }
-        let mut lines = part.contents[1].split_inclusive(newline);
+        let mut lines = new[part.ranges[1].clone()].split_inclusive(newline);
         if !current.lines.is_empty() {
             current.extend(Context, lines.by_ref().take(DIFF_CONTEXT_LINES));
         }

@@ -131,8 +131,13 @@ fn a_large_text_file_is_available_by_explicit_request() {
             removed: 1
         }]
     );
+    assert!(view.has_cached_summary(0));
     let expanded = view.page(0..1, true, &stop).unwrap().unwrap();
     assert_eq!(text_hunks(&expanded, "large.rs").len(), 1);
+    // A fresh backend has no totals or hunk boundaries to reuse.
+    let uncached = pinned(&test_backend(), root);
+    assert!(!uncached.has_cached_summary(0));
+    assert_eq!(expanded, uncached.page(0..1, true, &stop).unwrap().unwrap());
 }
 
 #[test]

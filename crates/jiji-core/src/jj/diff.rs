@@ -159,7 +159,7 @@ fn file_diff_content(
     }
     let left = pollster::block_on(git_diff_part(path, values.before, options)).map_err(snapshot_err)?;
     let right = pollster::block_on(git_diff_part(path, values.after, options)).map_err(snapshot_err)?;
-    diff_parts(path, renamed_from, left, right, mode, budget)
+    diff_parts(path, renamed_from, left, right, mode, budget, None)
 }
 
 fn diff_parts(
@@ -169,6 +169,7 @@ fn diff_parts(
     right: GitDiffPart,
     mode: LineCompareMode,
     budget: &mut DiffBudget,
+    ranges: Option<&[jj_lib::diff::DiffHunkRange]>,
 ) -> Result<FileDiffContent, BackendError> {
     if left.content.is_binary || right.content.is_binary {
         // Compare as pictures when every present side sits at an image
@@ -197,7 +198,15 @@ fn diff_parts(
         return Ok(FileDiffContent::TooLarge);
     }
 
-    let raw_hunks = hunks::line_hunks(&left.content.contents, &right.content.contents, mode);
+    let (old, new) = (&left.content.contents, &right.content.contents);
+    let raw_hunks = if let Some(parts) = ranges.filter(|r| {
+        r.last()
+            .is_some_and(|part| part.ranges[0].end == old.len() && part.ranges[1].end == new.len())
+    }) {
+        hunks::from_ranges(old, new, parts.iter().cloned())
+    } else {
+        hunks::line_hunks(old, new, mode)
+    };
 
     // Hunk labels come from the side that still has content: the new
     // side, except for deletions.
@@ -490,6 +499,7 @@ pub fn compare_files(
             part(b),
             LineCompareMode::Exact,
             &mut DiffBudget::new(true),
+            None,
         )?;
         vec![FileDiff {
             path: b.key.path.clone(),
