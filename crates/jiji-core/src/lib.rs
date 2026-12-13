@@ -14,6 +14,7 @@ pub mod intraline;
 pub mod jj;
 pub(crate) mod merge_tool;
 pub mod mock;
+pub mod review;
 pub mod settings;
 pub mod snapshot;
 pub mod watch;

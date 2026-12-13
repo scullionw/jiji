@@ -12,6 +12,8 @@ use jj_lib::conflicts::materialize_tree_value;
 use super::session_cache::{FileCache, Key};
 use super::*;
 
+mod review;
+
 const DEFER_COPY_PAIRS: usize = 10_000;
 /// Larger inputs are only read after an explicit single-file request.
 /// The edit verifier keeps its ordinary limits.

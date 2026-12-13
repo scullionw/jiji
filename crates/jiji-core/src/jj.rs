@@ -846,6 +846,29 @@ impl RepoBackend for JjBackend {
         build_compare_diff(&repo, from, to, LineCompareMode::Exact, Comparison::Edits)
     }
 
+    fn review_reader(&self, path: &Path, revision: &str) -> Result<Arc<DiffSession>, BackendError> {
+        let (_guard, workspace, repo) = self.begin_mutation(path, None)?;
+        let expr = resolve_revset_text(&workspace, repo.as_ref(), revision)
+            .map_err(BackendError::RevsetInvalid)?;
+        let ids = collect_revset(expr, repo.as_ref(), 2)?;
+        let [id] = ids.as_slice() else {
+            return Err(BackendError::RevsetInvalid(
+                "Choose exactly one visible revision to review.".into(),
+            ));
+        };
+        let id = id.hex();
+        resolve_change_commit_for_mutation(&repo, &id)?;
+        DiffSession::open(
+            &repo,
+            None,
+            &id,
+            LineCompareMode::Exact,
+            Comparison::Trees,
+            Some((path, &self.diff_reads)),
+        )
+        .map(Arc::new)
+    }
+
     fn diff_session(
         &self,
         path: &Path,

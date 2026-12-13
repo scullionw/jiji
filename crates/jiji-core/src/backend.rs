@@ -236,6 +236,18 @@ pub trait RepoBackend: Send + Sync {
         self.compare_diff(path, from, to)
     }
 
+    /// Resolve a local review against the current disk state. Also used to
+    /// guard feedback writes against a revision that has since moved.
+    fn review_reader(
+        &self,
+        _root: &Path,
+        _revision: &str,
+    ) -> Result<std::sync::Arc<crate::jj::DiffSession>, BackendError> {
+        Err(BackendError::MutationFailed(
+            "This repository has no local review history.".into(),
+        ))
+    }
+
     /// Pin a lazy reader to the snapshot on screen. Static backends can
     /// supply their entire fixture through `diff_at_operation` instead.
     fn diff_session(

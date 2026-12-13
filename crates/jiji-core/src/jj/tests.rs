@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use super::*;
 
 mod diff_session;
+mod review;
 
 /// A backend that ignores this machine's `~/.config/jj`, so tests only
 /// see jj-lib defaults, Jiji's default aliases, and per-repo config.
