@@ -157,12 +157,22 @@ impl AppModel {
         self.report(path, task, cx);
     }
 
+    pub fn inspect_file(&mut self, change_id: String, path: String, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        tab.ui.section = Section::Workbench;
+        tab.ui.evolution = None;
+        tab.ui.annotate = None;
+        tab.ui.file_panel = Some((change_id, path));
+        cx.notify();
+    }
+
     /// Open one file's line-by-line annotation over the diff surface.
     pub fn open_annotate(&mut self, change_id: String, path: String, cx: &mut Context<Self>) {
         let navigated = self.section() != Section::Workbench;
         let tab = self.tab_mut();
         tab.ui.section = Section::Workbench;
         tab.ui.evolution = None;
+        tab.ui.file_panel = None;
         tab.ui.annotate = Some((change_id, path));
         if navigated {
             cx.emit(AppEvent::Navigation);
@@ -182,6 +192,7 @@ impl AppModel {
         let tab = self.tab_mut();
         tab.ui.section = Section::Workbench;
         tab.ui.annotate = None;
+        tab.ui.file_panel = None;
         tab.ui.evolution = Some(change_id);
         if navigated {
             cx.emit(AppEvent::Navigation);

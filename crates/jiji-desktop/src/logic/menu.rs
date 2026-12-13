@@ -62,6 +62,10 @@ pub enum MenuAction {
         change_id: String,
         path: String,
     },
+    InspectFile {
+        change_id: String,
+        path: String,
+    },
     AnnotateFile {
         change_id: String,
         path: String,
@@ -748,6 +752,15 @@ fn diff_menu(
         FileDiffContent::Text { hunks, .. } => hunks,
         _ => &[],
     };
+    sections.push(vec![MenuItem::new(
+        "diff.inspect",
+        "File History and Preview",
+        IconName::FileText,
+        MenuAction::InspectFile {
+            change_id: change_id.to_owned(),
+            path: file.path.clone(),
+        },
+    )]);
     if file.status != FileStatus::Removed
         && matches!(
             file.content,

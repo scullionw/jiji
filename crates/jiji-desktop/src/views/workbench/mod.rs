@@ -5,6 +5,7 @@ mod annotate;
 mod diffpane;
 mod dnd;
 mod evolution;
+mod file_panel;
 mod graph;
 mod header;
 mod inspector;
@@ -42,6 +43,8 @@ actions!(
     workbench,
     [
         ToggleReview,
+        InspectFile,
+        SaveFile,
         NextUnreviewed,
         SelectNext,
         SelectPrevious,
@@ -83,6 +86,8 @@ pub fn bind_keys(cx: &mut App) {
     // anywhere else they keep scrolling the diff.
     let graph = Some("GraphPane && !TextInput");
     cx.bind_keys([
+        KeyBinding::new("cmd-shift-i", InspectFile, bare),
+        KeyBinding::new("cmd-s", SaveFile, Some("FileEditor")),
         KeyBinding::new("cmd-shift-r", ToggleReview, bare),
         KeyBinding::new("cmd-shift-u", NextUnreviewed, bare),
         KeyBinding::new("down", SelectNext, bare),
@@ -180,6 +185,7 @@ pub struct WorkbenchView {
     surface: Entity<crate::diff::view::DiffSurface>,
     diff: diffpane::DiffState,
     review: review::Review,
+    file_panel: file_panel::FilePanel,
     header: header::HeaderState,
     inspector: inspector::InspectorState,
     annotate: annotate::AnnotateState,
@@ -303,6 +309,7 @@ impl WorkbenchView {
             inspector,
             surface,
             review: review::Review::new(window, cx),
+            file_panel: file_panel::FilePanel::new(window, cx),
             diff: diffpane::DiffState::new(
                 layout,
                 find_input,
@@ -413,6 +420,7 @@ impl WorkbenchView {
         }
         self.sync_header(window, cx);
         self.sync_diff(cx);
+        self.sync_file_panel(cx);
         self.sync_annotate(cx);
         self.sync_evolution(cx);
     }
@@ -687,6 +695,7 @@ impl WorkbenchView {
         if self.cancel_drag(cx)
             || self.dismiss_inspector(cx)
             || self.dismiss_header(window, cx)
+            || self.dismiss_file_panel(cx)
             || self.dismiss_find(window, cx)
             || self.dismiss_review(window, cx)
         {
@@ -880,6 +889,8 @@ impl Render for WorkbenchView {
                 .on_action(cx.listener(|this, _: &LargerDiffText, _, cx| this.zoom(1, cx)))
                 .on_action(cx.listener(|this, _: &SmallerDiffText, _, cx| this.zoom(-1, cx)))
                 .on_action(cx.listener(|this, _: &ResetDiffText, _, cx| this.zoom(0, cx)))
+                .on_action(cx.listener(|this, _: &InspectFile, _, cx| this.toggle_file_panel(cx)))
+                .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save_file(cx)))
                 .on_action(cx.listener(|this, _: &ToggleReview, _, cx| this.toggle_review(cx)))
                 .on_action(cx.listener(|this, _: &NextUnreviewed, _, cx| this.next_pending(cx)))
                 .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
@@ -2661,6 +2672,62 @@ mod tests {
         assert_eq!(top("nzpwlxvr", &mut cx), Some(after));
         assert!(moving > after);
         assert_eq!(frame(16, &mut cx), 0);
+    }
+
+    #[gpui::test]
+    fn file_drafts_survive_navigation_and_keep_their_original_save_guard(cx: &mut TestAppContext) {
+        use jiji_core::RepoBackend as _;
+        let dir = crate::testing::scratch("file-drafts");
+        let repo = crate::testing::jj_repo(&dir, "files");
+        let root = Path::new(&repo);
+        let path = root.join("code.rs");
+        std::fs::write(&path, "first").unwrap();
+        let backend = jiji_core::JjBackend::default();
+        let snapshot = backend.refresh(root).unwrap();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(snapshot, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let keys = window.into();
+        crate::testing::press(keys, "cmd-shift-i", cx);
+        assert!(model.read_with(cx, |m, _| m.ui().file_panel.is_some()));
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.edit_version(window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        crate::testing::press(keys, "cmd-a", cx);
+        cx.simulate_input(keys, "saved");
+        cx.run_until_parked();
+        crate::testing::press(keys, "cmd-s", cx);
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.edit_version(window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(keys, " draft");
+        cx.run_until_parked();
+        let original = model.read_with(cx, |m, _| {
+            m.ui().file_drafts.values().next().unwrap().0.clone()
+        });
+        crate::testing::press(keys, "escape", cx);
+        std::fs::write(&path, "outside").unwrap();
+        let snapshot = backend.refresh(root).unwrap();
+        model.update(cx, |m, cx| m.apply_snapshot(Arc::new(snapshot), cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.toggle_file_panel(cx));
+        cx.run_until_parked();
+        assert!(
+            model.read_with(cx, |m, _| m.ui().file_drafts.values().next().unwrap().0
+                == original)
+        );
+        view.update(cx, |v, cx| v.save_file(cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), b"outside");
     }
 
     #[gpui::test]

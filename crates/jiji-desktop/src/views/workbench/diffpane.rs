@@ -773,6 +773,7 @@ impl WorkbenchView {
             surface.set_split(layout == DiffLayout::Split, cx)
         });
         self.set_evolution_layout(layout, cx);
+        self.file_layout(layout, cx);
         cx.notify();
     }
 
@@ -1087,6 +1088,19 @@ impl WorkbenchView {
                 this.app
                     .update(cx, |m, _| m.store.set_pref("diff.wrap", &!wrap));
             }));
+        let panel = self.app.read(cx).ui().file_panel.is_some();
+        let inspect = icon_btn("file-panel", IconName::FileText)
+            .size(24., 15.)
+            .on(panel)
+            .pressed(panel)
+            .tooltip("File history, preview and edit (⌘⇧I)")
+            .disabled(
+                !panel
+                    && (self.diff.current().is_none_or(|d| d.files.is_empty())
+                        || self.app.read(cx).ui().selected_range.is_some()
+                        || self.header.tray != super::header::Tray::None),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_file_panel(cx)));
         let active = self.review.open;
         let review = icon_btn("review-open", IconName::BadgeCheck)
             .label("Local review")
@@ -1094,13 +1108,15 @@ impl WorkbenchView {
             .on(active)
             .pressed(active)
             .disabled(
-                self.diff.review_reader().is_none()
+                panel
+                    || self.diff.review_reader().is_none()
                     || self.header.tray != super::header::Tray::None,
             )
             .tooltip("Local review · Mark hunks and leave notes (⌘⇧R)")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)));
         h_flex()
             .gap(px(2.))
+            .child(inspect)
             .child(review)
             .child(spaces)
             .child(wrapping)
@@ -1122,7 +1138,11 @@ impl WorkbenchView {
     }
 
     pub(super) fn set_text_layout(&self, wrap: bool, size: u8, cx: &mut Context<Self>) {
-        for surface in [&self.surface, &self.evolution.surface] {
+        for surface in [
+            &self.surface,
+            &self.evolution.surface,
+            &self.file_panel.comparison_view,
+        ] {
             surface.update(cx, |s, cx| s.set_text_layout(wrap, size, cx));
         }
         cx.notify();
@@ -1854,7 +1874,8 @@ impl WorkbenchView {
             self.diff.loaded.as_ref().map(|(_, diff)| diff.clone())
         };
         let over = if range.is_none() {
-            self.render_annotate(window, cx)
+            self.render_file_panel(window, cx)
+                .or_else(|| self.render_annotate(window, cx))
                 .or_else(|| self.render_evolution(window, cx))
         } else {
             None

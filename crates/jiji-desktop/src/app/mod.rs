@@ -189,6 +189,10 @@ pub struct TabUi {
     /// The annotate pane: which change's tree and file are being read
     /// line by line.
     pub annotate: Option<(String, String)>,
+    pub file_panel: Option<(String, String)>,
+    pub file_pin: Option<jiji_core::inspect::FileKey>,
+    pub file_drafts:
+        std::collections::HashMap<(String, String), (jiji_core::inspect::FileKey, Arc<str>)>,
     /// The evolution pane: which change's rewrite history is on the diff
     /// surface.
     pub evolution: Option<String>,
@@ -205,6 +209,9 @@ impl Default for TabUi {
             resolving_conflict: None,
             error: None,
             annotate: None,
+            file_panel: None,
+            file_pin: None,
+            file_drafts: Default::default(),
             evolution: None,
         }
     }
@@ -634,6 +641,14 @@ impl AppModel {
         // Annotate and evolution read one selected change; they close
         // when it stops being the selection.
         let selected = tab.ui.selected_node.as_deref();
+        if tab
+            .ui
+            .file_panel
+            .as_ref()
+            .is_some_and(|(change, _)| Some(change.as_str()) != selected)
+        {
+            tab.ui.file_panel = None;
+        }
         if tab
             .ui
             .annotate

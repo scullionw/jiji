@@ -384,6 +384,7 @@ impl AppModel {
                 let task = self.resolve_conflict(change_id, path, cx);
                 self.report(repo, task, cx);
             }
+            MenuAction::InspectFile { change_id, path } => self.inspect_file(change_id, path, cx),
             MenuAction::AnnotateFile { change_id, path } => self.open_annotate(change_id, path, cx),
             MenuAction::RestoreFile { commit_id, path } => self
                 .mutate_quiet(cx, move |backend, repo| {
