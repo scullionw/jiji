@@ -1112,6 +1112,7 @@ impl WorkbenchView {
                 "Wrap long lines"
             })
             .on_click(cx.listener(move |this, _, _, cx| {
+                crate::headless::timing("wrap", "-", usize::from(!wrap));
                 this.set_text_layout(!wrap, this.surface.read(cx).font_size, cx);
                 this.app
                     .update(cx, |m, _| m.store.set_pref("diff.wrap", &!wrap));

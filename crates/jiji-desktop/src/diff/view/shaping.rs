@@ -50,8 +50,8 @@ pub(super) fn visible_span(
     if span.len() != line.text.len() || ch <= 0. {
         return (span, Origin::Fixed(-pan));
     }
-    let stops = &line.stops;
-    if !stops.is_empty() {
+    if let Some(map) = &line.columns {
+        let stops = &map.stops;
         let visible = (width - CODE_PAD_L - CODE_PAD_R).max(1.);
         let total = line.cols as f32 * ch;
         if total <= visible {
@@ -95,6 +95,85 @@ pub(super) fn visible_span(
         from..until.min(span.end),
         Origin::Fixed(from as f32 * ch - pan),
     )
+}
+
+impl Metrics {
+    fn cluster_width(&mut self, cluster: &str) -> f32 {
+        if cluster.len() == 1 {
+            return self.ch;
+        }
+        if let Some(width) = self.advances.get(cluster) {
+            return *width;
+        }
+        let run = TextRun {
+            len: cluster.len(),
+            font: self.code.clone(),
+            color: self.theme.text1,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = f32::from(
+            self.system
+                .layout_line(cluster, px(self.size), &[run], None)
+                .width,
+        );
+        if self.advances.len() < 16384 && cluster.len() <= 128 {
+            self.advances.insert(cluster.into(), width);
+        }
+        width
+    }
+}
+
+/// Break generated lines at the last whole grapheme that fits. Measure
+/// joined clusters together. A family emoji occupies one glyph even if it
+/// contains multiple full-width characters and zero-width joiners.
+pub(super) fn long_wraps(
+    line: &crate::diff::model::Line,
+    width: f32,
+    metrics: &mut Metrics,
+) -> Wraps {
+    let columns = ((width / metrics.ch) as usize).max(1);
+    let Some(map) = &line.columns else {
+        return Wraps::fixed(line.text.len(), columns);
+    };
+    let mut cuts = Vec::new();
+    let mut used = 0.;
+    for pair in map.stops.windows(2) {
+        let base = pair[0].byte as usize;
+        let end = pair[1].byte as usize;
+        let text = &line.text[base..end];
+        if text.is_ascii() {
+            let room = (((width - used) / metrics.ch) as usize).max(usize::from(used == 0.));
+            let mut next = base + room;
+            if next < end {
+                while next < end {
+                    cuts.push(next);
+                    next += columns;
+                }
+                used = (end + columns - next) as f32 * metrics.ch;
+            } else {
+                used += text.len() as f32 * metrics.ch;
+            }
+            continue;
+        }
+        let mut starts = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .filter(|i| !map.joined(base + i))
+            .chain([text.len()]);
+        let mut i = starts.next().unwrap();
+        for next in starts {
+            let advance = metrics.cluster_width(&text[i..next]);
+            if used > 0. && used + advance > width {
+                cuts.push(base + i);
+                used = 0.;
+            }
+            used += advance;
+            i = next;
+        }
+    }
+    Wraps::Measured(cuts)
 }
 
 type Fragment = (LineId, usize, usize, bool);

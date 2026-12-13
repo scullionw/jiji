@@ -117,9 +117,38 @@ impl Matches {
         Some(FindMatch { file: b.file, line })
     }
 
+    /// Painting a page full of the same byte needs one rectangle per
+    /// visual row, plus a separate tint for the current occurrence.
+    pub(super) fn highlights(
+        &self,
+        file: usize,
+        id: LineId,
+        text: &str,
+        span: &Range<usize>,
+        current: usize,
+        mut paint: impl FnMut(bool, Range<u32>),
+    ) {
+        let mut run: Option<(bool, Range<u32>)> = None;
+        self.visible(file, id, text, span, |n, range| {
+            let active = n == current;
+            if let Some((was_active, previous)) = &mut run {
+                if *was_active == active && previous.end == range.start {
+                    previous.end = range.end;
+                    return;
+                }
+            }
+            if let Some((active, range)) = run.replace((active, range)) {
+                paint(active, range);
+            }
+        });
+        if let Some((active, range)) = run {
+            paint(active, range);
+        }
+    }
+
     /// Skip straight to the first block that can intersect the viewport.
     /// A hit can straddle a wrap point or a horizontal clipping boundary.
-    pub(super) fn visible(
+    fn visible(
         &self,
         file: usize,
         id: LineId,
@@ -274,6 +303,28 @@ fn fold(ch: char) -> char {
 mod tests {
     use super::*;
     use super::super::tests::added_doc;
+
+    #[test]
+    fn highlights_merge_only_touching_hits_with_the_same_tint() {
+        let text = format!("{} aa", "a".repeat(70));
+        let doc = added_doc("src", &[&text]);
+        let found = Matches::new(&doc, "A");
+        let id = doc.files[0].lines.start;
+        let mut highlights = Vec::new();
+        found.highlights(0, id, &text, &(60..73), 63, |current, range| {
+            highlights.push((current, range));
+        });
+        assert_eq!(
+            highlights,
+            [
+                (false, 60..63),
+                (true, 63..64),
+                (false, 64..70),
+                (false, 71..73)
+            ]
+        );
+        assert_eq!(found.len(), 72);
+    }
 
     #[test]
     fn generated_text_keeps_every_hit_and_seeks_into_the_final_block() {

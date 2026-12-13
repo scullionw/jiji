@@ -15,16 +15,39 @@ pub(super) struct Stop {
     pub col: u32,
 }
 
+pub(super) struct Columns {
+    pub stops: Box<[Stop]>,
+    // Most text has one scalar per grapheme. Only allocate a bitset for
+    // lines with clusters spanning multiple scalars. A resize can then
+    // use char_indices without recomputing Unicode boundaries.
+    joined: Box<[u64]>,
+}
+
+impl Columns {
+    pub fn joined(&self, byte: usize) -> bool {
+        self.joined
+            .get(byte / 64)
+            .is_some_and(|bits| bits & (1 << (byte % 64)) != 0)
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(&*self.stops)
+            + std::mem::size_of_val(&*self.joined)
+    }
+}
+
 /// Constructed off the UI thread with the display text. No index for
 /// ASCII or for short lines. Keep both ends to anchor the pan endpoints.
-pub(super) fn measure(text: &str, scalars: usize) -> (u32, Box<[Stop]>) {
+pub(super) fn measure(text: &str, scalars: usize) -> (u32, Option<Box<Columns>>) {
     if scalars == text.len() {
-        return (scalars as u32, Box::default());
+        return (scalars as u32, None);
     }
     if text.len() <= STEP {
-        return (text.width() as u32, Box::default());
+        return (text.width() as u32, None);
     }
     let mut stops = Vec::new();
+    let mut joined = Vec::new();
     let mut col = 0;
     let mut tail = text;
     while !tail.is_empty() {
@@ -40,9 +63,19 @@ pub(super) fn measure(text: &str, scalars: usize) -> (u32, Box<[Stop]>) {
             col += STEP as u32;
             continue;
         }
-        let mut clusters = tail.graphemes(true);
+        let base = text.len() - tail.len();
+        let mut clusters = tail.grapheme_indices(true);
         let start = col;
-        for cluster in clusters.by_ref() {
+        for (i, cluster) in clusters.by_ref() {
+            if cluster.len() > 1 {
+                for (at, _) in cluster.char_indices().skip(1) {
+                    let byte = base + i + at;
+                    if joined.is_empty() {
+                        joined.resize(text.len().div_ceil(64), 0u64);
+                    }
+                    joined[byte / 64] |= 1 << (byte % 64);
+                }
+            }
             col += cluster.width().max(1) as u32;
             if col - start >= STEP as u32 {
                 break;
@@ -54,12 +87,18 @@ pub(super) fn measure(text: &str, scalars: usize) -> (u32, Box<[Stop]>) {
         byte: text.len() as u32,
         col,
     });
-    (col, stops.into_boxed_slice())
+    (
+        col,
+        Some(Box::new(Columns {
+            stops: stops.into_boxed_slice(),
+            joined: joined.into_boxed_slice(),
+        })),
+    )
 }
 
 impl Line {
     pub(super) fn ascii(&self) -> bool {
-        self.stops.is_empty()
+        self.columns.is_none()
             && self.text.len() == self.cols as usize
             && (self.text.len() > STEP || self.text.is_ascii())
     }
@@ -69,14 +108,11 @@ impl Line {
         if self.ascii() {
             return byte;
         }
-        let Some(i) = self
-            .stops
-            .partition_point(|p| p.byte <= byte)
-            .checked_sub(1)
-        else {
+        let Some(columns) = &self.columns else {
             return self.text[..byte as usize].width() as u32;
         };
-        let from = self.stops[i];
+        let i = columns.stops.partition_point(|p| p.byte <= byte) - 1;
+        let from = columns.stops[i];
         let tail = &self.text[from.byte as usize..byte as usize];
         from.col
             + tail
@@ -101,7 +137,13 @@ mod tests {
             expected += cluster.width().max(1) as u32;
         }
         boundaries.insert((text.len() as u32, expected));
-        let (cols, stops) = measure(&text, text.chars().count());
+        let (cols, columns) = measure(&text, text.chars().count());
+        let columns = columns.unwrap();
+        let starts: HashSet<_> = boundaries.iter().map(|(byte, _)| *byte as usize).collect();
+        for (i, _) in text.char_indices() {
+            assert_ne!(columns.joined(i), starts.contains(&i));
+        }
+        let stops = columns.stops;
         assert_eq!(expected, cols);
         assert!(stops.len() < 100);
         for point in &stops {

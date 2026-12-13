@@ -309,6 +309,8 @@ struct Metrics {
     /// Advance of one column at the code size and at the gutter size.
     ch: f32,
     ch_xs: f32,
+    system: Rc<gpui::WindowTextSystem>,
+    advances: HashMap<Box<str>, f32>,
     plus: ShapedLine,
     minus: ShapedLine,
 }
@@ -763,21 +765,21 @@ impl DiffSurface {
         if self.wrap_widths == Some(widths) {
             return None;
         }
-        let metrics = self.metrics.as_ref()?;
+        let revision = self.source.as_ref().map_or("-", |s| s.id.as_str());
+        let mut layout = self.display_layout();
+        let metrics = self.metrics.as_mut()?;
+        crate::headless::timing("wrap-start", revision, widths.0 as usize);
         let mut wrapper = cx
             .text_system()
             .line_wrapper(metrics.code.clone(), px(metrics.size));
-        let mut layout = self.display_layout();
         layout.wrap(|id, split| {
             let width = if split { widths.1 } else { widths.0 };
             let line = &self.doc.lines[id as usize];
-            if line.ascii() {
-                if line.cols as f32 * metrics.ch <= width {
-                    return Wraps::Measured(Vec::new());
-                }
-                if line.text.len() > 8192 && metrics.ch > 0. {
-                    return Wraps::fixed(line.text.len(), (width / metrics.ch) as usize);
-                }
+            if line.ascii() && line.cols as f32 * metrics.ch <= width {
+                return Wraps::Measured(Vec::new());
+            }
+            if line.text.len() > 8192 && metrics.ch > 0. {
+                return shaping::long_wraps(line, width, metrics);
             }
             Wraps::Measured(
                 wrapper
@@ -790,6 +792,7 @@ impl DiffSurface {
                     .collect(),
             )
         });
+        crate::headless::timing("wrap-end", revision, layout.height() as usize);
         self.wrap_widths = Some(widths);
         Some(layout)
     }
@@ -1664,6 +1667,8 @@ impl DiffSurface {
             size,
             ch: advance(size),
             ch_xs: advance(size - 1.),
+            system: system.clone(),
+            advances: HashMap::new(),
             plus: label("+", &bold, size - 1., theme.add_fg, window),
             minus: label("−", &bold, size - 1., theme.del_fg, window),
             code,
@@ -2314,18 +2319,16 @@ impl DiffSurface {
                         for range in &line.changed {
                             highlight(range, word);
                         }
-                        find.visible(
+                        find.highlights(
                             layout.file_of(row),
                             id,
                             &line.text,
                             &span,
-                            |index, range| {
+                            current,
+                            |active, range| {
                                 highlight(
                                     &range,
-                                    Theme::fade(
-                                        theme.warn,
-                                        if index == current { 0.55 } else { 0.28 },
-                                    ),
+                                    Theme::fade(theme.warn, if active { 0.55 } else { 0.28 }),
                                 );
                             },
                         );
@@ -3609,6 +3612,51 @@ mod tests {
                 assert_eq!(s.selected_text().as_deref(), Some("LAST"));
             });
         }
+    }
+
+    #[gpui::test]
+    fn wrapping_generated_unicode_lines_never_tears_a_grapheme(cx: &mut gpui::TestAppContext) {
+        use std::collections::HashSet;
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let dir = crate::testing::scratch("diff-unicode-wrap");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let text = format!("{}é👩‍💻🍎🇨🇦始{}終", "A".repeat(8_191), "b".repeat(900));
+        let prepared = Prepared::new(Arc::new(diff_of(&[("log", None, &[&text])])));
+        surface.update(cx, |s, cx| {
+            s.set_text_layout(true, CODE_SIZE, cx);
+            s.set_doc(&prepared, false, cx);
+        });
+        cx.run_until_parked();
+        let boundaries: HashSet<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        surface.update(cx, |s, _| {
+            let metrics = s.metrics.as_mut().unwrap();
+            let line = &s.doc.lines[0];
+            for count in [0.2, 1., 2., 17., 63., 64., 65., 127., 513.] {
+                let cuts = shaping::long_wraps(line, count * metrics.ch, metrics);
+                let mut previous = 0;
+                for i in 0..cuts.len() {
+                    let cut = cuts.get(i).unwrap();
+                    assert!(
+                        cut > previous && boundaries.contains(&cut),
+                        "{count}: {previous}..{cut}"
+                    );
+                    previous = cut;
+                }
+                assert!(previous > 8192 && previous < text.len());
+            }
+        });
+        let start = surface.read_with(cx, |s, _| {
+            let geo = s.geo.unwrap();
+            let row = s.layout().row_of_line(0, 0).unwrap();
+            point(
+                px(geo.full_code + CODE_PAD_L),
+                px(geo.top + s.layout().tops[row] + 3.),
+            )
+        });
+        cx.simulate_click(start, gpui::Modifiers::none());
+        cx.simulate_keystrokes("cmd-a");
+        surface.read_with(cx, |s, _| assert_eq!(s.selected_text(), Some(text)));
     }
 
     #[gpui::test]
