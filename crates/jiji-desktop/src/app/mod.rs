@@ -150,6 +150,8 @@ pub enum UiIntent {
     Layout(DiffLayout),
     FileTree,
     File(String),
+    /// Open the review at a stack's first pending path, if it has one.
+    OpenReview(Option<String>),
     /// A line from the review that was open when the menu appeared.
     ReviewLine {
         commit: String,

@@ -57,7 +57,8 @@ and CI are simulated. Your current tab and any Metro edits stay intact.
   Use ⌘+ and ⌘− to resize the diff text, and ⌘0 to reset it.
 - **[Review offline](docs/local-review.md).** Mark individual files and
   hunks, leave notes, filter to unreviewed work and split it into its own
-  change. Follow moved lines with ⌥M, or press ⌘⇧I for file history,
+  change. Press ⌘⇧O and choose **Review stack** to see which files need
+  another look. Follow moved lines with ⌥M, or press ⌘⇧I for file history,
   pinned comparisons, rich previews and working-copy edits. Share the
   same review with the CLI or an [MCP client](docs/local-review.md#mcp-over-stdio).
   [Export a standalone review](web/README.md) to open in a browser.

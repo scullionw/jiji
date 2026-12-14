@@ -15,7 +15,9 @@
   [Benchmarks and limits](docs/launch-review.md) cover both small changes
   and large repositories.
 - [Local review](docs/local-review.md) remembers marks and notes across
-  rewrites. Filter to pending files, split by review state or share a
+  rewrites. See changed marks and missing files across a stack with
+  **Review stack** or `jiji overview --reviews`. Filter to pending
+  files, split by review state or share a
   review with the CLI and coding agents. Inspect file history, pin
   comparisons, preview more formats and edit working-copy text. Jiji
   asks before closing with unsaved file edits.

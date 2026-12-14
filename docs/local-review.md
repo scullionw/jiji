@@ -13,6 +13,20 @@ file tree. **Next** (`⌘⇧U`) visits the next pending file. The two split
 actions open an editable selection for confirmation. Reload the panel
 to see decisions made from another process.
 
+After a rewrite, **Changed** lists files with human marks that lost
+their match. **Show** takes you to the first pending hunk when possible.
+A file can have all remaining hunks reviewed and still appear here if a
+reviewed hunk disappeared. **Missing** means that a previously marked
+path has left this change. It might still exist in the repository.
+These missing paths include marks from any reviewer.
+
+For a whole stack, press `⌘⇧O`, choose a workstream and press `⌘⇧R`
+or click **Review stack**. The overview reads the recorded revisions.
+Use ↑ and ↓ to select a change. Enter opens its review, preferring a
+changed file that needs another look, then the first unreviewed file.
+Esc returns to the file list. You can also run `jiji overview --reviews`
+or `jiji overview --reviews --agent NAME`.
+
 To leave a line note, right-click a line in the original hunk and choose
 **Add Local Note on Line**. In a split diff, choose either side. Unified
 context uses its new line number. Or click or select text and press
@@ -117,7 +131,7 @@ and negotiates tools during initialization. The server exits on EOF.
 The server is scoped to the repository where it starts. A client can
 read code, descriptions and review notes in that repository. Use a
 trusted client and treat text returned by tools as repository data.
-Review reads snapshot local edits as jj does. Pass `--read-only` to
+Opening an individual review snapshots local edits as jj does. Pass `--read-only` to
 omit ledger writes and workspace creation. Add `--workspace-dir` with
 an existing directory outside the repository to opt in to creating
 workspaces. No editor, remote or sign-in is required.

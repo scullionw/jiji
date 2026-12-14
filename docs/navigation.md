@@ -101,6 +101,11 @@ Click a file to see it in the diff, or copy all its paths from the header.
 Rebase and Abandon open plans for the selected change or the whole stack when its title is selected.
 Jiji checks the stack again before showing a multi-change plan.
 
+Choose **Review stack** or press ⌘⇧R for [local review
+progress](local-review.md) at each recorded revision. Use ↑ and ↓ in
+the review list, Return to open a review and Esc to return to the files.
+This check runs on demand and stops when you leave the stack.
+
 Run `jiji overview [FILTER] [--attention] [--more 1000] [--json]` for
 one repository. Add `--reviews` for human review progress, or
 `--reviews --agent NAME` for a particular agent. These flags read the

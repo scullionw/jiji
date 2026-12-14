@@ -2,13 +2,14 @@
 //! fingerprinting and persistence stay off the UI thread.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{AnyElement, Role};
+use gpui::{AnyElement, Role, UniformListScrollHandle};
 use jiji_core::review::{Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Status, HUMAN};
 use crate::app::DiffKey;
 use crate::logic::split::{HunkPick, Selection, SplitPick};
 use crate::theme::{theme, TEXT_S};
 use crate::ui::{
-    btn, h_flex, icon_btn, truncated, wrapped, IconName, InputEvent, NodeExt as _, ScrollY as _,
+    btn, h_flex, icon_btn, scrollbar, truncated, vertical_only, wrapped, IconName, InputEvent,
+    NodeExt as _, ScrollY as _,
 };
 
 use super::*;
@@ -37,6 +38,71 @@ impl Drop for Read {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    Closed,
+    Notes,
+    Changes,
+}
+
+/// Computed once per ledger version on the worker that reconciled it.
+/// Drawing the bar shouldn't walk all files and hunks on every frame.
+#[derive(Default)]
+struct Coverage {
+    reviewed: usize,
+    partial: bool,
+    changed: Vec<usize>,
+    note_files: Vec<Option<usize>>,
+}
+
+impl Coverage {
+    fn compute(status: Status) -> (Status, Self) {
+        let mut coverage = Self::default();
+        for (i, file) in status.files.iter().enumerate() {
+            if file.reviewed_by(HUMAN) {
+                coverage.reviewed += 1;
+            } else if !coverage.partial {
+                coverage.partial = file
+                    .hunks
+                    .iter()
+                    .any(|h| h.owners.iter().any(|s| s == HUMAN));
+            }
+            if file.outdated.iter().any(|s| s == HUMAN) {
+                coverage.changed.push(i);
+            }
+        }
+        if !status.notes.is_empty() {
+            let paths: std::collections::HashMap<_, _> = status
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| (f.path.as_str(), i))
+                .collect();
+            coverage.note_files = status
+                .notes
+                .iter()
+                .map(|n| paths.get(n.path.as_str()).copied())
+                .collect();
+        }
+        (status, coverage)
+    }
+
+    fn changes(&self, status: &Status) -> usize {
+        self.changed.len() + status.missing_paths.len()
+    }
+}
+
+fn first_pending(file: &jiji_core::review::File) -> Option<Anchor> {
+    file.hunks
+        .iter()
+        .find(|h| !h.owners.iter().any(|s| s == HUMAN))
+        .map(|h| Anchor {
+            hunk: h.number,
+            line: None,
+        })
+}
+
 pub(super) struct Review {
     pub(super) open: bool,
     pub(super) only_pending: bool,
@@ -46,7 +112,9 @@ pub(super) struct Review {
     read: Option<Read>,
     saving: bool,
     error: Option<String>,
-    notes: bool,
+    panel: Panel,
+    coverage: Coverage,
+    changes: UniformListScrollHandle,
     note: Entity<TextInput>,
     compose: Option<(String, Option<Anchor>)>,
     focused_note: Option<u64>,
@@ -77,11 +145,30 @@ impl Review {
             read: None,
             saving: false,
             error: None,
-            notes: false,
+            panel: Panel::Closed,
+            coverage: Coverage::default(),
+            changes: UniformListScrollHandle::default(),
             note,
             compose: None,
             focused_note: None,
         }
+    }
+
+    fn install(&mut self, (status, coverage): (Status, Coverage)) {
+        if self.panel == Panel::Changes && coverage.changes(&status) == 0 {
+            self.panel = Panel::Closed;
+        }
+        self.status = Some(Rc::new(status));
+        self.coverage = coverage;
+    }
+
+    fn toggle_panel(&mut self, panel: Panel) {
+        self.focused_note = None;
+        self.panel = if self.panel == panel {
+            Panel::Closed
+        } else {
+            panel
+        };
     }
 
     fn reset(&mut self) {
@@ -91,6 +178,8 @@ impl Review {
         self.error = None;
         self.doc = None;
         self.status = None;
+        self.coverage = Coverage::default();
+        self.changes = UniformListScrollHandle::default();
         self.compose = None;
         self.focused_note = None;
     }
@@ -107,6 +196,31 @@ impl WorkbenchView {
         self.review.status.clone()
     }
 
+    pub(super) fn open_change_review(
+        &mut self,
+        path: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.header.tray != header::Tray::None {
+            self.close_tray(window, cx);
+        }
+        self.review.open = true;
+        self.review.only_pending = false;
+        if !self.review.saving && self.review.compose.is_none() {
+            self.review.reset();
+            self.review.panel = Panel::Closed;
+        }
+        if let Some(path) = path {
+            self.take_diff_intent(crate::app::UiIntent::File(path), window, cx);
+        } else {
+            self.show_editable_diff(cx);
+        }
+        self.sync_review(cx);
+        self.rebuild_tree(cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_review(&mut self, cx: &mut Context<Self>) {
         if self.header.tray != header::Tray::None
             || (!self.review.open && self.diff.review_reader().is_none())
@@ -115,7 +229,7 @@ impl WorkbenchView {
         }
         self.review.open = !self.review.open;
         self.review.only_pending = false;
-        self.review.notes = false;
+        self.review.panel = Panel::Closed;
         self.review.reset();
         self.sync_review(cx);
         self.rebuild_tree(cx);
@@ -128,8 +242,8 @@ impl WorkbenchView {
         }
         if self.review.compose.is_some() {
             self.cancel_note(window, cx);
-        } else if self.review.notes {
-            self.review.notes = false;
+        } else if self.review.panel != Panel::Closed {
+            self.review.panel = Panel::Closed;
             cx.notify();
         } else {
             self.toggle_review(cx);
@@ -157,7 +271,12 @@ impl WorkbenchView {
         let job = cx.background_spawn(async move {
             reader
                 .review_document(&flag)?
-                .map(|doc| store.status(&doc).map(|status| (doc, status)))
+                .map(|doc| {
+                    store
+                        .status(&doc)
+                        .map(Coverage::compute)
+                        .map(|status| (doc, status))
+                })
                 .transpose()
         });
         cx.spawn(async move |this, cx| {
@@ -170,7 +289,7 @@ impl WorkbenchView {
                 match result {
                     Ok(Some((doc, status))) => {
                         this.review.doc = Some(Arc::new(doc));
-                        this.review.status = Some(Rc::new(status));
+                        this.review.install(status);
                     }
                     Ok(None) => return,
                     Err(error) => this.review.error = Some(error.to_string()),
@@ -208,7 +327,9 @@ impl WorkbenchView {
         };
         let pinned = doc.clone();
         let job = cx.background_spawn(async move {
-            store.edit(host.backend_for(&key.repo), &key.id, &pinned, edit)
+            store
+                .edit(host.backend_for(&key.repo), &key.id, &pinned, edit)
+                .map(Coverage::compute)
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -225,12 +346,12 @@ impl WorkbenchView {
                 match result {
                     Ok(status) => {
                         if note {
-                            this.review.focused_note = status.notes.last().map(|n| n.id);
+                            this.review.focused_note = status.0.notes.last().map(|n| n.id);
                         }
-                        this.review.status = Some(Rc::new(status));
+                        this.review.install(status);
                         if note {
                             this.review.compose = None;
-                            this.review.notes = true;
+                            this.review.panel = Panel::Notes;
                         }
                         this.rebuild_tree(cx);
                     }
@@ -303,7 +424,7 @@ impl WorkbenchView {
                 Some("Save or cancel your current note before starting another.".into());
         } else {
             self.review.error = None;
-            self.review.notes = false;
+            self.review.panel = Panel::Closed;
             self.review.compose = Some((path, anchor));
             self.review
                 .note
@@ -367,7 +488,7 @@ impl WorkbenchView {
             .is_some_and(|status| status.notes.iter().any(|n| n.id == id))
         {
             self.review.focused_note = Some(id);
-            self.review.notes = true;
+            self.review.panel = Panel::Notes;
             cx.notify();
         }
     }
@@ -408,12 +529,7 @@ impl WorkbenchView {
             let i = (self.diff.active_file + step) % len;
             let f = &status.files[i];
             if !f.reviewed_by(HUMAN) {
-                let h = f
-                    .hunks
-                    .iter()
-                    .find(|h| !h.owners.iter().any(|s| s == HUMAN))
-                    .map(|h| h.number);
-                self.review_jump(i, h.map(|hunk| Anchor { hunk, line: None }), cx);
+                self.review_jump(i, first_pending(f), cx);
                 break;
             }
         }
@@ -459,6 +575,71 @@ impl WorkbenchView {
         }
     }
 
+    fn changes_list(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        const HEIGHT: f32 = 29.;
+        let scroll = &self.review.changes;
+        let rows = vertical_only(gpui::uniform_list(
+            "changed-marks",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                let Some(status) = this.review_status() else {
+                    return vec![];
+                };
+                let changed = &this.review.coverage.changed;
+                range
+                    .filter_map(|i| {
+                        let file = changed.get(i).copied();
+                        let label = if let Some(index) = file {
+                            let f = status.files.get(index)?;
+                            let reason = if f.reviewed_by(HUMAN) {
+                                "Reviewed hunk removed"
+                            } else {
+                                "Changed"
+                            };
+                            format!("{reason} · {}", f.path)
+                        } else {
+                            format!("Missing · {}", status.missing_paths.get(i - changed.len())?)
+                        };
+                        let row = h_flex()
+                            .id(("changed-path", i))
+                            .aria_label(label.clone())
+                            .tooltip(crate::ui::tooltip(label.clone()))
+                            .w_full()
+                            .h(px(HEIGHT))
+                            .gap(px(6.))
+                            .pr(px(8.))
+                            .child(div().flex_1().min_w_0().child(truncated(label)));
+                        Some(row.when_some(file, |row, index| {
+                            let anchor = first_pending(&status.files[index]);
+                            row.child(
+                                btn(("changed-show", index), "Show")
+                                    .small()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.review_jump(index, anchor.clone(), cx);
+                                    })),
+                            )
+                        }))
+                    })
+                    .collect()
+            }),
+        ))
+        .size_full()
+        .track_scroll(scroll);
+        div()
+            .id("review-changes-list")
+            .debug_selector(|| "review-changes-list".into())
+            .relative()
+            .w_full()
+            .h(px(count.min(5) as f32 * HEIGHT))
+            .child(rows)
+            .child(scrollbar(
+                "review-changes-scroll",
+                &scroll.0.borrow().base_handle,
+            ))
+            .into_any_element()
+    }
+
     pub(super) fn render_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.review.open
             || self.diff.review_reader().is_none()
@@ -471,15 +652,12 @@ impl WorkbenchView {
         let busy = self.review.read.is_some() || self.review.saving;
         let mut bar = h_flex().flex_wrap().gap(px(6.)).w_full();
         if let Some(status) = &status {
-            let count = status.reviewed(HUMAN);
+            let count = self.review.coverage.reviewed;
+            let changed = self.review.coverage.changes(status);
             let total = status.files.len();
             let pending = total > count;
-            let partial = status
-                .files
-                .iter()
-                .any(|f| f.hunks.iter().any(|h| h.owners.iter().any(|s| s == HUMAN)));
             let split = pending
-                && (count > 0 || partial)
+                && (count > 0 || self.review.coverage.partial)
                 && !busy
                 && self
                     .header_node()
@@ -519,17 +697,28 @@ impl WorkbenchView {
                 .child(
                     btn("review-notes", format!("Notes {}", status.notes.len()))
                         .small()
-                        .selected(self.review.notes)
+                        .selected(self.review.panel == Panel::Notes)
                         .tooltip(format!(
                             "Show all notes. Right-click a line to add a note ({})",
                             crate::shortcuts::display(cx, "⌘⇧L")
                         ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.review.focused_note = None;
-                            this.review.notes = !this.review.notes;
+                            this.review.toggle_panel(Panel::Notes);
                             cx.notify();
                         })),
                 )
+                .when(changed > 0, |bar| {
+                    bar.child(
+                        btn("review-changes", format!("Changed {changed}"))
+                            .small()
+                            .selected(self.review.panel == Panel::Changes)
+                            .tooltip("Your changed marks and previously marked files missing from this change")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.review.toggle_panel(Panel::Changes);
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(split, |bar| {
                     bar.child(
                         btn("review-split", "Split reviewed…")
@@ -611,7 +800,12 @@ impl WorkbenchView {
                     ),
             );
         }
-        if self.review.notes {
+        if self.review.panel == Panel::Changes {
+            if let Some(status) = &status {
+                panel = panel.child(self.changes_list(self.review.coverage.changes(status), cx));
+            }
+        }
+        if self.review.panel == Panel::Notes {
             if let Some(status) = status {
                 let mut list = div()
                     .id((
@@ -627,11 +821,18 @@ impl WorkbenchView {
                 let notes = status
                     .notes
                     .iter()
-                    .filter(|n| Some(n.id) == first)
-                    .chain(status.notes.iter().filter(|n| Some(n.id) != first));
-                for n in notes {
+                    .enumerate()
+                    .filter(|(_, n)| Some(n.id) == first)
+                    .chain(
+                        status
+                            .notes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| Some(n.id) != first),
+                    );
+                for (index, n) in notes {
                     let id = n.id;
-                    let file = status.files.iter().position(|f| f.path == n.path);
+                    let file = self.review.coverage.note_files[index];
                     let anchor = n.anchor.clone();
                     let state = match n.state {
                         NoteState::Moved => " · moved",
@@ -696,5 +897,90 @@ impl WorkbenchView {
             }
         }
         Some(panel.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Shell;
+    use crate::testing::{install, jj_repo, press, scratch};
+    use jiji_core::RepoBackend as _;
+    use std::{fs, path::Path};
+
+    #[gpui::test]
+    fn lost_marks_stay_visible_when_no_current_edit_needs_review(cx: &mut gpui::TestAppContext) {
+        let dir = scratch("missing-review");
+        let repo = jj_repo(&dir, "review");
+        let root = Path::new(&repo);
+        let backend = jiji_core::JjBackend::default();
+        let story = root.join("story");
+        let extra = root.join("extra");
+        let base = (1..=36).map(|i| format!("line {i}\n")).collect::<String>();
+        fs::write(&story, &base).unwrap();
+        let id = backend.refresh(root).unwrap().working_copy;
+        backend.new_change(root, &id).unwrap();
+        let first = base.replace("line 5\n", "edited\n");
+        fs::write(&story, first.replace("line 30\n", "later\n")).unwrap();
+        fs::write(&extra, "temporary\n").unwrap();
+        let model = install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(backend.refresh(root).unwrap(), cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        press(window.into(), "cmd-shift-r", cx);
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        for path in ["story", "extra"] {
+            view.update(cx, |v, cx| {
+                v.save_review(
+                    Action::Mark {
+                        path: path.into(),
+                        hunk: None,
+                        reviewed: true,
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        }
+        let refresh = |cx: &mut gpui::TestAppContext| {
+            model.update(cx, |m, cx| {
+                m.apply_snapshot(Arc::new(backend.refresh(root).unwrap()), cx)
+            });
+            cx.run_until_parked();
+        };
+        fs::remove_file(extra).unwrap();
+        fs::write(&story, &first).unwrap();
+        refresh(cx);
+        view.update(cx, |v, cx| {
+            let status = v.review_status().unwrap();
+            assert_eq!(v.review.coverage.reviewed, 1);
+            assert_eq!(v.review.coverage.changed, [0]);
+            assert_eq!(status.missing_paths, ["extra"]);
+            assert_eq!(v.review.coverage.changes(&status), 2);
+            v.review.toggle_panel(Panel::Changes);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let visible = |cx: &mut gpui::TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("review-changes-list")
+                .is_some()
+        };
+        assert!(visible(cx));
+        fs::write(&story, &base).unwrap();
+        refresh(cx);
+        view.read_with(cx, |v, _| {
+            let status = v.review_status().unwrap();
+            assert!(status.files.is_empty());
+            assert_eq!(status.missing_paths, ["extra", "story"]);
+            assert!(v.review.coverage.changed.is_empty());
+        });
+        assert!(visible(cx));
+        press(window.into(), "escape", cx);
+        assert!(!visible(cx));
+        assert!(view.read_with(cx, |v, _| v.review.open));
     }
 }

@@ -251,8 +251,10 @@ impl DiffState {
     }
 
     pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<dyn jiji_core::reader::Reader>)> {
-        let (key, diff) = self.loaded.as_ref()?;
-        if !self.fresh() || !key.editable() || diff.files.is_empty() {
+        // A rewrite can remove the last path. Keep the review accessible
+        // for notes and decisions that lost their anchors.
+        let (key, _) = self.loaded.as_ref()?;
+        if !self.fresh() || !key.editable() {
             return None;
         }
         Some((key.clone(), self.loading.reader()?))
@@ -1623,10 +1625,11 @@ impl WorkbenchView {
                         let mut title = file.title();
                         line.badge = self.review_status().and_then(|status| {
                             let mark = status.files.get(index)?;
-                            if mark.reviewed_by(jiji_core::review::HUMAN) {
-                                Some(IconName::Check)
+                            if mark.outdated.iter().any(|s| s == jiji_core::review::HUMAN) {
+                                Some(IconName::CircleAlert)
                             } else {
-                                (!mark.outdated.is_empty()).then_some(IconName::CircleAlert)
+                                mark.reviewed_by(jiji_core::review::HUMAN)
+                                    .then_some(IconName::Check)
                             }
                         });
                         if file.has_conflict {
@@ -1973,7 +1976,11 @@ impl WorkbenchView {
                         cx,
                     ),
                 };
-                div().size_full().child(state).into_any_element()
+                v_flex()
+                    .size_full()
+                    .children(self.render_review(cx))
+                    .child(div().flex_1().min_h_0().child(state))
+                    .into_any_element()
             }
             Some(diff) => {
                 let mut el = v_flex()

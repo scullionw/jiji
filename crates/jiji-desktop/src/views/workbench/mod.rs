@@ -653,6 +653,10 @@ impl WorkbenchView {
                     self.open_lane_plan(rebase, window, cx);
                 }
             }
+            UiIntent::OpenReview(path) => {
+                self.sync(window, cx);
+                self.open_change_review(path, window, cx);
+            }
             UiIntent::ReviewLine {
                 commit,
                 path,

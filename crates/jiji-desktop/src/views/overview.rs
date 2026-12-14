@@ -24,6 +24,8 @@ use std::{
     time::Duration,
 };
 
+mod reviews;
+
 struct Project {
     name: String,
     path: String,
@@ -45,11 +47,9 @@ impl Project {
         Self {
             name: snapshot.repo_name.clone(),
             path: snapshot.repo_path.clone(),
-            operation: snapshot
-                .operations
-                .first()
-                .map(|o| o.id.clone())
-                .unwrap_or_default(),
+            operation: jiji_core::overview::recorded_operation(snapshot)
+                .unwrap_or_default()
+                .to_owned(),
             lanes,
             truncated: snapshot.truncated,
             error: None,
@@ -77,6 +77,7 @@ struct Overview {
     epoch: u64,
     selection: u64,
     files: Option<Result<Arc<Vec<String>>, String>>,
+    reviews: Option<reviews::Stack>,
     _keys: gpui::Subscription,
     trap: Trap,
     scroll: UniformListScrollHandle,
@@ -98,7 +99,13 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                 this.rows.clear();
                 this.filter(cx);
             }
-            InputEvent::Submit => this.open(None, cx),
+            InputEvent::Submit => {
+                if let Some(stack) = &this.reviews {
+                    this.open_review(stack.current, cx);
+                } else {
+                    this.open(None, cx);
+                }
+            }
             _ => {}
         })
         .detach();
@@ -124,6 +131,33 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                 });
                 return;
             }
+            let toggle = crate::shortcuts::matches(cx, "review", stroke);
+            let back = !stroke.modifiers.modified() && stroke.key == "escape";
+            if toggle || back {
+                let _ = panel.update(cx, |this, cx| {
+                    // A bare letter remapped in the workbench must still
+                    // type into the filter.
+                    if toggle
+                        && !stroke.modifiers.platform
+                        && !stroke.modifiers.control
+                        && this.input.read(cx).is_focused(window)
+                    {
+                        return;
+                    }
+                    if this.reviews.is_some() {
+                        this.reviews = None;
+                    } else if toggle {
+                        this.review_stack(cx);
+                    } else {
+                        return;
+                    }
+                    this.input.update(cx, |field, cx| field.focus(window, cx));
+                    cx.notify();
+                    cx.stop_propagation();
+                    window.prevent_default();
+                });
+                return;
+            }
             if stroke.modifiers.modified()
                 || !matches!(stroke.key.as_str(), "right" | "left" | "up" | "down")
             {
@@ -134,6 +168,9 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
                     return;
                 }
                 match stroke.key.as_str() {
+                    "up" | "down" if this.reviews.is_some() => {
+                        this.step_review(stroke.key == "down", cx)
+                    }
                     "left" | "right" if this.input.read(cx).is_empty() => {
                         this.branch(stroke.key == "right", cx)
                     }
@@ -159,6 +196,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             epoch: 0,
             selection: 0,
             files: None,
+            reviews: None,
             trap: Trap::new(cx),
             scroll: UniformListScrollHandle::new(),
             detail: ScrollHandle::new(),
@@ -225,6 +263,7 @@ impl Overview {
         self.rows.clear();
         self.active = 0;
         self.files = None;
+        self.reviews = None;
         self.selection += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -336,6 +375,7 @@ impl Overview {
         self.active = index;
         self.selection += 1;
         self.files = None;
+        self.reviews = None;
         self.paths = UniformListScrollHandle::new();
         self.detail.set_offset(Default::default());
         cx.notify();
@@ -397,7 +437,14 @@ impl Overview {
 }
 impl Overview {
     fn open(&self, intent: Option<UiIntent>, cx: &mut Context<Self>) {
-        let Some((p, lane, node, depth)) = self.selected() else {
+        let Some((_, _, node, depth)) = self.selected() else {
+            return;
+        };
+        self.open_at(depth, node.id.clone(), intent, cx);
+    }
+
+    fn open_at(&self, depth: usize, id: String, intent: Option<UiIntent>, cx: &mut Context<Self>) {
+        let Some((p, lane, _, _)) = self.selected() else {
             return;
         };
         let path = lane
@@ -409,7 +456,7 @@ impl Overview {
             .unwrap_or(&p.path);
         self.owner.update(cx, |m, cx| {
             m.close_overlay(cx);
-            m.open_target(path, node.id.clone(), intent, cx);
+            m.open_target(path, id, intent, cx);
         });
     }
     fn plan(&self, rebase: bool, cx: &mut Context<Self>) {
@@ -452,6 +499,7 @@ impl Overview {
             return;
         }
         match key.key.as_str() {
+            "up" | "down" if self.reviews.is_some() => self.step_review(key.key == "down", cx),
             "up" if self.active > 0 => self.select(self.active - 1, cx),
             "down" if self.active + 1 < self.rows.len() => self.select(self.active + 1, cx),
             "right" | "left"
@@ -596,6 +644,9 @@ impl Overview {
                 .child("Select a workstream to inspect its changes.")
                 .into_any_element();
         };
+        if let Some(stack) = &self.reviews {
+            return self.review_details(stack, lane, cx);
+        }
         let title = if node.title.is_empty() {
             "No description".to_owned()
         } else {
@@ -704,7 +755,22 @@ impl Overview {
             .h(px(34.))
             .flex_shrink_0()
             .px(px(12.))
-            .child(div().flex_1().text_color(t.text2).child(count));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(t.text2)
+                    .child(truncated(count)),
+            )
+            .child(
+                btn("overview-reviews", "Review stack")
+                    .small()
+                    .tooltip(format!(
+                        "Check local decisions and notes across this stack ({})",
+                        crate::shortcuts::display(cx, "⌘⇧R")
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.review_stack(cx))),
+            );
         let mut right = v_flex().size_full().min_h_0().child(
             v_flex()
                 .relative()
@@ -910,15 +976,36 @@ impl Render for Overview {
                         .child(self.details(cx)),
                 ),
             )
-            .child(
-                h_flex()
+            .child({
+                let bar = h_flex()
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(t.border2)
                     .px(px(12.))
                     .h(px(46.))
-                    .gap(px(8.))
+                    .gap(px(8.));
+                if let Some(stack) = &self.reviews {
+                    bar.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(t.text2)
+                            .child(truncated(
+                                "↑ ↓ Select a change    Enter Open review    Esc Back to files",
+                            )),
+                    )
                     .child(
+                        btn("overview-open-review", "Open review")
+                            .primary()
+                            .disabled(!stack.ready())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(stack) = &this.reviews {
+                                    this.open_review(stack.current, cx)
+                                }
+                            })),
+                    )
+                } else {
+                    bar.child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -961,8 +1048,9 @@ impl Render for Overview {
                             .primary()
                             .disabled(self.rows.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.open(None, cx))),
-                    ),
-            );
+                    )
+                }
+            });
         dialog::show(panel, &self.trap, cx)
     }
 }
