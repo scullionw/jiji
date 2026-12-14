@@ -64,6 +64,13 @@ pub(super) struct Blobs {
     git: OnceCell<Option<gix::Repository>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadFor {
+    Page,
+    Summary,
+    Review,
+}
+
 pub(super) enum Pair {
     General,
     TooLarge,
@@ -123,7 +130,7 @@ impl Blobs {
         &self,
         inputs: &Inputs,
         entry: &Entry,
-        background: bool,
+        purpose: ReadFor,
     ) -> Result<Pair, BackendError> {
         let (Some(old), Some(new)) = (
             Blob::resolve(&entry.values.before),
@@ -136,6 +143,12 @@ impl Blobs {
             .get_or_init(|| git::get_git_repo(inputs.repo.store()).ok())
         else {
             return Ok(Pair::General);
+        };
+        // Review marks on oversized files use the exact tree values.
+        // They never need the larger preview or line-count allowance.
+        let limit = match purpose {
+            ReadFor::Page | ReadFor::Summary => EXPANDED_BYTES,
+            ReadFor::Review => MAX_DIFF_FILE_BYTES,
         };
         let mut largest = 0;
         let mut bodies = [None, None];
@@ -153,14 +166,14 @@ impl Blobs {
             let header = git.find_header(blob.id).map_err(snapshot_err)?;
             side.get_or_init(|| Loose::for_header(git, &header));
             largest = largest.max(header.size());
-            if largest > EXPANDED_BYTES as u64 {
+            if largest > limit as u64 {
                 return Ok(Pair::TooLarge);
             }
         }
         // Only one background worker at a time can allocate and diff
         // expanded blobs. Never block a foreground page on this lock.
         static LARGE: Mutex<()> = Mutex::new(());
-        let permit = (background && largest > MAX_DIFF_FILE_BYTES as u64)
+        let permit = (purpose == ReadFor::Summary && largest > MAX_DIFF_FILE_BYTES as u64)
             .then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
         let [left, right] = bodies;
         Ok(Pair::Files(

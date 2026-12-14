@@ -19,7 +19,7 @@ mod renames;
 mod review;
 mod scan;
 mod summary;
-use blobs::{Blobs, Pair};
+use blobs::{Blobs, Pair, ReadFor};
 pub(super) use summary::Summary;
 
 const DEFER_COPY_PAIRS: usize = 10_000;
@@ -494,7 +494,7 @@ impl DiffSession {
         }
         let (lines, context) = (budget.lines, budget.context);
         budget.skipped_context = false;
-        let content = match blobs.pair(&self.inputs, entry, false)? {
+        let content = match blobs.pair(&self.inputs, entry, ReadFor::Page)? {
             Pair::General => file_diff_content(
                 path,
                 source,

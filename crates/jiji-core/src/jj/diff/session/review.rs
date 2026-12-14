@@ -62,12 +62,13 @@ impl DiffSession {
         let loader = DefaultWorkspaceLoaderFactory
             .create(root)
             .map_err(snapshot_err)?;
+        let blobs = Blobs::default();
         let mut files = Vec::with_capacity(reader.entries.len());
         for entry in &reader.entries {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(None);
             }
-            files.push(reader.review_patch(entry)?);
+            files.push(reader.review_patch(entry, &blobs)?);
         }
         Ok(Some(Document {
             workspace: root.to_path_buf(),
@@ -78,7 +79,7 @@ impl DiffSession {
         }))
     }
 
-    fn review_patch(&self, entry: &Entry) -> Result<Patch, BackendError> {
+    fn review_patch(&self, entry: &Entry, blobs: &Blobs) -> Result<Patch, BackendError> {
         let before = &entry.values.before;
         let after = &entry.values.after;
         let source = entry.path.source();
@@ -99,13 +100,25 @@ impl DiffSession {
         if kind(before) == 3 || kind(after) == 3 {
             return Ok(file);
         }
-        let ((_, old), (_, new)) = async {
-            futures::try_join!(
-                hunks::split_file_side(&self.inputs.before, source, before.clone()),
-                hunks::split_file_side(&self.inputs.after, target, after.clone()),
-            )
-        }
-        .block_on()?;
+        // The Git backend returns an already materialized reader. Limiting
+        // the subsequent copy alone would still inflate a multi-GiB blob.
+        let (old, new): (Vec<u8>, Vec<u8>) =
+            match blobs.pair(&self.inputs, entry, ReadFor::Review)? {
+                Pair::TooLarge => return Ok(file),
+                Pair::Files(left, right, _) => {
+                    (left.content.contents.into(), right.content.contents.into())
+                }
+                Pair::General => {
+                    let ((_, old), (_, new)) = async {
+                        futures::try_join!(
+                            hunks::split_file_side(&self.inputs.before, source, before.clone()),
+                            hunks::split_file_side(&self.inputs.after, target, after.clone()),
+                        )
+                    }
+                    .block_on()?;
+                    (old, new)
+                }
+            };
         if [&old, &new]
             .iter()
             .any(|v| v.len() > MAX_DIFF_FILE_BYTES || v.contains(&0))

@@ -233,3 +233,34 @@ fn review_never_guesses_between_duplicate_groups_or_drops_a_final_newline() {
     assert!(status.files[0].hunks.iter().all(|h| h.owners.is_empty()));
     assert_eq!(status.files[0].outdated, [HUMAN]);
 }
+
+#[test]
+fn oversized_reviews_track_the_full_file_even_when_hunks_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_test_repo(root);
+    write_repo_config(root, "snapshot.max-new-file-size = \"4MiB\"\n");
+    let data = tempfile::tempdir().unwrap();
+    let store = ReviewStore::new(data.path());
+    let path = "huge.txt";
+    let mut content = vec![b'a'; MAX_DIFF_FILE_BYTES + 17];
+    std::fs::write(root.join("first.txt"), b"small\n").unwrap();
+    std::fs::write(root.join(path), &content).unwrap();
+    let doc = document(&backend, root);
+    let first = store.status(&doc).unwrap();
+    assert_eq!(first.files.len(), 2);
+    assert_eq!(first.files[0].hunks.len(), 1);
+    assert_eq!(first.files[1].path, path);
+    assert!(first.files[1].hunks.is_empty());
+    store
+        .edit(&backend, "@", &doc, edit(&first, mark(path, None, true)))
+        .unwrap();
+    let current = || store.status(&document(&backend, root)).unwrap();
+    assert!(current().files[1].reviewed_by(HUMAN));
+    *content.last_mut().unwrap() = b'z';
+    std::fs::write(root.join(path), &content).unwrap();
+    let changed = current();
+    assert!(!changed.files[1].reviewed_by(HUMAN));
+    assert_eq!(changed.files[1].outdated, [HUMAN]);
+}
