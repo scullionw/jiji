@@ -215,8 +215,10 @@ project that uses Cargo, try `cargo test --locked regression_name`.
 Open **Generate description** in the palette, or choose Suggest in the
 description editor. Jiji prepares a local title from the change’s paths
 and statuses. No sign-in is required. **Use in editor** replaces the draft
-in a single undoable edit. Review and save with Command-Return. Saving
-checks that this is still the same commit, including after an external edit.
+in a single undoable edit. Review and save with Command-Return. Suggestions
+are tied to the exact commit they describe. If the diff changes, generate a
+fresh suggestion. A hand-written description can be saved across file edits
+as long as nobody changed the description itself.
 
 You can also choose optional providers. Click to enable them in the order
 Jiji should try them. Click again to remove one. Jiji remembers that order
@@ -233,8 +235,11 @@ a draft.
   existing command-line installations and accounts. Install and authenticate
   the CLI separately. Jiji invokes non-interactive commands in an empty
   temporary directory. Codex runs in read-only, ephemeral mode without
-  user config. Claude runs with built-in tools, slash commands, hooks and
-  session persistence disabled. Jiji does not configure your accounts.
+  user config. Jiji also asks Codex to disable the shell, image viewer,
+  web search, subagents, apps, plugins, hooks and goals. If the installed
+  CLI rejects those options, Jiji moves on to the next provider. Claude
+  runs with built-in tools, slash commands, hooks and session persistence
+  disabled. Jiji does not configure your accounts.
 
 Read the entire sample before choosing **Send sample and generate**.
 Each enabled CLI in the fallback order may send this input to its service

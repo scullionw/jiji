@@ -222,10 +222,12 @@ pub fn sample(reader: &std::sync::Arc<DiffSession>, cancel: &AtomicBool) -> Resu
                     "authorization:",
                     "ghp_",
                     "github_pat_",
-                    "sk-",
                 ]
                 .iter()
                 .any(|s| low.contains(s))
+                    || low
+                        .match_indices("sk-")
+                        .any(|(i, _)| i == 0 || !low.as_bytes()[i - 1].is_ascii_alphanumeric())
                 {
                     continue;
                 }
@@ -338,6 +340,28 @@ fn request(
                 "--sandbox",
                 "read-only",
                 "--ignore-user-config",
+                // The prompt contains untrusted diff text. Read-only mode still
+                // permits local reads. Fail the attempt if a flag is unsupported.
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "unified_exec",
+                "--disable",
+                "view_image",
+                "--disable",
+                "multi_agent",
+                "--disable",
+                "apps",
+                "--disable",
+                "hooks",
+                "--disable",
+                "plugins",
+                "--disable",
+                "goals",
+                "-c",
+                "web_search=\"disabled\"",
+                "-c",
+                "project_doc_max_bytes=0",
                 "--skip-git-repo-check",
                 "--color",
                 "never",
@@ -426,7 +450,7 @@ mod tests {
         for i in 0..60 {
             std::fs::write(
                 path.join(format!("code{i}.rs")),
-                format!("a new rule\nAPI_KEY=not-for-model\n{}\n", "🍎".repeat(800)),
+                format!("a new rule\ntask-runner disk-io risk-level\nkey='sk-not-for-model'\nAPI_KEY=not-for-model\n{}\n", "🍎".repeat(800)),
             )
             .unwrap();
         }
@@ -446,6 +470,7 @@ mod tests {
             assert!(!s.prompt.contains(secret));
         }
         assert!(s.prompt.contains("a new rule"));
+        assert!(s.prompt.contains("task-runner disk-io risk-level"));
         assert!(!s.list.contains("a new rule"));
         assert!(s.prompt.len() <= PROMPT_LIMIT);
         assert!(s.summary.len() <= 72);
@@ -467,7 +492,7 @@ mod tests {
             "codex",
             r#"
 test "$1" = exec
-test "$*" = "exec --ephemeral --sandbox read-only --ignore-user-config --skip-git-repo-check --color never -"
+test "$*" = 'exec --ephemeral --sandbox read-only --ignore-user-config --disable shell_tool --disable unified_exec --disable view_image --disable multi_agent --disable apps --disable hooks --disable plugins --disable goals -c web_search="disabled" -c project_doc_max_bytes=0 --skip-git-repo-check --color never -'
 test "$(cat)" = 'only the sample'
 test ! -e .jj
 echo 'Increase the ticket limit'
