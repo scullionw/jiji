@@ -273,7 +273,7 @@ fn build_items(ctx: &PaletteContext) -> Vec<PaletteItem> {
                     intent(UiIntent::Describe),
                 )
                 .hint(at.clone())
-                .keywords("describe message commit text"),
+                .keywords("describe change edit description message commit text"),
             );
             if snapshot.backend == "jj-lib" && !selected.is_empty {
                 items.push(
@@ -1567,6 +1567,24 @@ mod tests {
         }
         // Bulk rows stay out of the browsable list.
         assert!(!listed.contains(&"density.compact") && !listed.contains(&"tab.new"));
+    }
+
+    #[test]
+    fn the_description_editor_is_searchable_by_either_title() {
+        let snapshot = snapshot();
+        let mut node = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Mutable && !n.is_empty)
+            .unwrap()
+            .clone();
+        for description in ["", "Existing message"] {
+            node.description = description.into();
+            let ctx = context(Some(&snapshot), Some(&node));
+            for query in ["Describe change", "Edit description"] {
+                assert_eq!(palette_results(&ctx, query)[0].id, "change.describe");
+            }
+        }
     }
 
     #[test]
