@@ -80,7 +80,39 @@ fn editable_conflict_text_has_the_same_guard_and_undo() {
 }
 
 #[test]
-fn a_description_cannot_be_saved_over_a_changed_file_or_message() {
+fn a_typed_description_follows_file_changes_but_never_overwrites_another_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(path, &backend);
+    let id = backend.open(path).unwrap().working_copy;
+    backend.describe(path, &id, "Base").unwrap();
+    let save = |original: &str| {
+        backend.edit_metadata(
+            path,
+            &id,
+            MetadataEdit::DescribeIfUnchanged {
+                original,
+                text: "Typed",
+            },
+        )
+    };
+    let file = path.join("edit.txt");
+    std::fs::write(&file, "outside edit").unwrap();
+    assert!(save("Base").unwrap().operation_id.is_some());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "outside edit");
+    backend.describe(path, &id, "From another window").unwrap();
+    assert!(matches!(
+        save("Typed"),
+        Err(BackendError::MutationFailed(_))
+    ));
+    let snapshot = backend.open(path).unwrap();
+    let node = snapshot.nodes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(node.description, "From another window");
+}
+
+#[test]
+fn a_suggested_description_cannot_be_saved_over_a_changed_file_or_message() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let backend = test_backend();

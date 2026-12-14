@@ -81,7 +81,11 @@ fn divergent_node(
 /// snapshot on every open so refreshes reproduce the same state.
 #[derive(Debug, Clone)]
 pub enum MockMutation {
-    Describe { id: String, text: String },
+    Describe {
+        id: String,
+        text: String,
+        original: Option<String>,
+    },
     SeparateCopy { id: String },
     New { parent: String },
     NewMerge {
@@ -279,9 +283,15 @@ pub fn mutation_outcome(
         target_change: Some(target.to_owned()),
     };
     match mutation {
-        MockMutation::Describe { id, text } => {
+        MockMutation::Describe { id, text, original } => {
             let node = find(id)?;
             require_mutable(node)?;
+            if original
+                .as_ref()
+                .is_some_and(|base| *base != node.description)
+            {
+                return Err(BackendError::StalePreview);
+            }
             if node.description == *text {
                 return Ok(MutationOutcome {
                     operation_id: None,
@@ -1040,7 +1050,7 @@ pub fn apply_mutation(
                 vec![],
             );
         }
-        MockMutation::Describe { id, text } => {
+        MockMutation::Describe { id, text, .. } => {
             let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) else {
                 return;
             };

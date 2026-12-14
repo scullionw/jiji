@@ -353,6 +353,13 @@ pub enum Overlay {
     Hidden,
 }
 
+#[derive(Clone)]
+pub struct DescriptionDraft {
+    base: String,
+    pub text: String,
+    pub suggested_commit: Option<String>,
+}
+
 pub struct AppModel {
     pub host: Arc<Host>,
     pub store: Store,
@@ -402,7 +409,7 @@ pub struct AppModel {
     /// the description the draft started from, and its text. A draft
     /// survives selection moves and tab switches; it is offered back only
     /// while the change still has the description it started from.
-    pub drafts: std::collections::HashMap<(String, String), (String, String)>,
+    drafts: std::collections::HashMap<(String, String), DescriptionDraft>,
     pub mono_font: SharedString,
 }
 
@@ -871,22 +878,40 @@ impl AppModel {
 
     /// Keep what a describe editor held when it closed; text identical to
     /// the description it started from is no draft at all.
-    pub fn keep_draft(&mut self, repo: &str, change: &str, base: &str, text: &str) {
+    pub fn keep_draft(
+        &mut self,
+        repo: &str,
+        change: &str,
+        base: &str,
+        text: String,
+        suggested_commit: Option<String>,
+    ) {
         let key = (repo.to_owned(), change.to_owned());
         if text == base {
             self.drafts.remove(&key);
         } else {
-            self.drafts.insert(key, (base.to_owned(), text.to_owned()));
+            self.drafts.insert(
+                key,
+                DescriptionDraft {
+                    base: base.to_owned(),
+                    text,
+                    suggested_commit,
+                },
+            );
         }
     }
 
     /// The kept draft for a change whose description is still the one the
     /// draft started from.
-    pub fn draft_for(&self, repo: &str, change: &str, description: &str) -> Option<&str> {
+    pub fn draft_for(
+        &self,
+        repo: &str,
+        change: &str,
+        description: &str,
+    ) -> Option<&DescriptionDraft> {
         self.drafts
             .get(&(repo.to_owned(), change.to_owned()))
-            .filter(|(base, _)| base == description)
-            .map(|(_, text)| text.as_str())
+            .filter(|draft| draft.base == description)
     }
 
     pub fn discard_draft(&mut self, repo: &str, change: &str) {

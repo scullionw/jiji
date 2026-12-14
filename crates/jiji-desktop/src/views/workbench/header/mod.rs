@@ -93,8 +93,8 @@ pub(super) struct HeaderState {
     draft_restored: bool,
     /// The (repo, change, description) the open editor started from.
     editing_from: Option<(String, String, String)>,
-    /// Pin the description to the revision that opened the editor.
-    editing_commit: String,
+    /// Only generated text depends on a particular diff.
+    suggested_commit: Option<String>,
     bookmark_name: Entity<TextInput>,
     rename: Entity<TextInput>,
     rebase_mode: RebaseMode,
@@ -181,7 +181,7 @@ impl HeaderState {
             }),
             draft_restored: false,
             editing_from: None,
-            editing_commit: String::new(),
+            suggested_commit: None,
             bookmark_name: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .placeholder("new-bookmark-name")
@@ -488,8 +488,10 @@ impl WorkbenchView {
         }
         if let Some((repo, id, base)) = self.header.editing_from.take() {
             let text = self.header.editor.read(cx).text().to_owned();
-            self.app
-                .update(cx, |model, _| model.keep_draft(&repo, &id, &base, &text));
+            let commit = self.header.suggested_commit.take();
+            self.app.update(cx, |model, _| {
+                model.keep_draft(&repo, &id, &base, text, commit)
+            });
         }
     }
 
@@ -621,19 +623,21 @@ impl WorkbenchView {
             return;
         };
         let (id, description) = (node.id.clone(), node.description.clone());
-        let commit = node.commit_id.clone();
         let repo = self.snapshot.repo_path.clone();
         let kept = self
             .app
             .read(cx)
             .draft_for(&repo, &id, &description)
-            .map(str::to_owned);
+            .cloned();
         self.keep_open_draft(cx);
         self.hold_return(window, cx);
         self.header.draft_restored = kept.is_some();
-        let text = kept.unwrap_or_else(|| description.clone());
+        let (text, commit) = match kept {
+            Some(draft) => (draft.text, draft.suggested_commit),
+            None => (description.clone(), None),
+        };
         self.header.editing_from = Some((repo, id, description));
-        self.header.editing_commit = commit;
+        self.header.suggested_commit = commit;
         self.header.tray = Tray::Edit;
         self.header.error = None;
         self.header.more.close(window, cx);
@@ -653,6 +657,7 @@ impl WorkbenchView {
         self.app
             .update(cx, |model, _| model.discard_draft(&repo, &id));
         self.header.draft_restored = false;
+        self.header.suggested_commit = None;
         self.header.editor.update(cx, |input, cx| {
             input.set_text(base, cx);
             input.focus(window, cx);
@@ -700,22 +705,26 @@ impl WorkbenchView {
         if self.header.acting {
             return;
         }
-        let Some((repo, id, _)) = self.header.editing_from.clone() else {
+        use jiji_core::snapshot::MetadataEdit;
+        let Some((repo, id, original)) = self.header.editing_from.clone() else {
             return;
         };
         let text = self.header.editor.read(cx).text().to_owned();
         let change = id.clone();
-        let commit = self.header.editing_commit.clone();
+        let commit = self.header.suggested_commit.clone();
         let task = self.app.update(cx, |model, cx| {
             model.mutate(cx, move |backend, path| {
-                backend.edit_metadata(
-                    path,
-                    &change,
-                    jiji_core::snapshot::MetadataEdit::DescribeVersion {
+                let edit = match commit.as_deref() {
+                    Some(commit) => MetadataEdit::DescribeVersion {
                         text: &text,
-                        commit: &commit,
+                        commit,
                     },
-                )
+                    None => MetadataEdit::DescribeIfUnchanged {
+                        text: &text,
+                        original: &original,
+                    },
+                };
+                backend.edit_metadata(path, &change, edit)
             })
         });
         let app = self.app.clone();
@@ -1191,7 +1200,7 @@ impl WorkbenchView {
                 if self.header.tray != Tray::Edit {
                     self.open_editor(window, cx);
                 }
-                self.header.editing_commit = commit;
+                self.header.suggested_commit = Some(commit);
                 self.header.editor.update(cx, |editor, cx| {
                     editor.replace_all(&text, cx);
                     editor.focus(window, cx);
@@ -2065,7 +2074,7 @@ mod tests {
             let node = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
             model
                 .draft_for(&snapshot.repo_path, id, &node.description)
-                .map(str::to_owned)
+                .map(|draft| draft.text.clone())
         })
     }
 
@@ -2109,6 +2118,24 @@ mod tests {
         open_editor(&model, cx);
         assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
         assert!(!header_of(window, cx, |header| header.draft_restored));
+    }
+
+    #[gpui::test]
+    fn saving_after_a_concurrent_description_edit_keeps_the_draft_open(cx: &mut TestAppContext) {
+        let (model, window, _dir) = editing_mock("draft-race", cx);
+        model.read_with(cx, |model, _| {
+            let path = std::path::Path::new(&model.snapshot().unwrap().repo_path);
+            model
+                .host
+                .backend()
+                .describe(path, WC, "From the CLI")
+                .unwrap();
+        });
+        workbench_do(window, cx, |view, window, cx| {
+            view.save_description(window, cx)
+        });
+        assert_eq!(editor_text(window, cx).as_deref(), Some(DRAFT));
+        assert!(header_of(window, cx, |header| header.error.is_some()));
     }
 
     #[gpui::test]

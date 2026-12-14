@@ -183,7 +183,12 @@ pub struct AbsorbPreview {
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum MetadataEdit<'a> {
     Describe(&'a str),
-    /// A draft based on an exact version of the change.
+    /// A hand-written edit may follow file changes, but never replace another edit.
+    DescribeIfUnchanged {
+        text: &'a str,
+        original: &'a str,
+    },
+    /// A suggestion based on the diff of an exact version of the change.
     DescribeVersion {
         text: &'a str,
         commit: &'a str,

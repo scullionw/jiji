@@ -1698,19 +1698,25 @@ impl RepoBackend for MockBackend {
     ) -> Result<MutationOutcome, BackendError> {
         use crate::mock::MockMutation;
         let id = change_id.to_owned();
-        match edit {
-            MetadataEdit::Describe(text) | MetadataEdit::DescribeVersion { text, .. } => self
-                .mutate(
-                    path,
-                    MockMutation::Describe {
-                        id,
-                        text: text.trim().to_owned(),
-                    },
-                ),
-            MetadataEdit::SeparateCopy { operation } => {
-                self.mutate_at(path, Some(operation), MockMutation::SeparateCopy { id })
+        let (text, original) = match edit {
+            MetadataEdit::Describe(text) | MetadataEdit::DescribeVersion { text, .. } => {
+                (text, None)
             }
-        }
+            MetadataEdit::DescribeIfUnchanged { text, original } => {
+                (text, Some(original.to_owned()))
+            }
+            MetadataEdit::SeparateCopy { operation } => {
+                return self.mutate_at(path, Some(operation), MockMutation::SeparateCopy { id });
+            }
+        };
+        self.mutate(
+            path,
+            MockMutation::Describe {
+                id,
+                text: text.trim().to_owned(),
+                original,
+            },
+        )
     }
 
     fn new_change(

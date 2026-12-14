@@ -1011,7 +1011,9 @@ impl RepoBackend for JjBackend {
     ) -> Result<MutationOutcome, BackendError> {
         let expected = match edit {
             MetadataEdit::SeparateCopy { operation } => Some(operation),
-            MetadataEdit::Describe(_) | MetadataEdit::DescribeVersion { .. } => None,
+            MetadataEdit::Describe(_)
+            | MetadataEdit::DescribeIfUnchanged { .. }
+            | MetadataEdit::DescribeVersion { .. } => None,
         };
         let (_write, mut workspace, repo) = self.begin_mutation(path, expected)?;
         let commit = resolve_change_commit_for_mutation(&repo, change_id)?;
@@ -1024,7 +1026,16 @@ impl RepoBackend for JjBackend {
             {
                 return Err(BackendError::StalePreview)
             }
-            MetadataEdit::Describe(text) | MetadataEdit::DescribeVersion { text, .. } => {
+            MetadataEdit::DescribeIfUnchanged { original, .. }
+                if commit.description().trim() != original =>
+            {
+                return Err(BackendError::MutationFailed(
+                    "The description changed elsewhere. Copy your draft and reopen the editor to compare.".into(),
+                ))
+            }
+            MetadataEdit::Describe(text)
+            | MetadataEdit::DescribeIfUnchanged { text, .. }
+            | MetadataEdit::DescribeVersion { text, .. } => {
                 let text = complete_newline(text.trim_end());
                 if text == commit.description() {
                     return Ok(MutationOutcome {
