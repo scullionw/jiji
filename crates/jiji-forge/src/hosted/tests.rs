@@ -47,33 +47,56 @@ fn with_server(
         }
         let _stop = Stop(&complete, address);
         let complete = &complete;
-        scope.spawn(move||{
-            for stream in listener.incoming(){
-                if complete.load(Ordering::SeqCst){return}
-                let mut stream=stream.unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
-                let mut reader=BufReader::new(&stream);
-                let mut request=String::new();
-                reader.read_line(&mut request).unwrap();
-                let mut args=request.split_whitespace();
-                let method=args.next().unwrap();
-                let path=args.next().unwrap();
-                let mut authorization=String::new();
-                let mut length=0;
-                loop{
-                    let mut line=String::new();
-                    if reader.read_line(&mut line).unwrap()==0 || line.trim().is_empty(){break}
-                    let (k,v)=line.split_once(':').unwrap();
-                    if k.eq_ignore_ascii_case("authorization"){authorization=v.trim().to_owned()}
-                    if k.eq_ignore_ascii_case("content-length"){length=v.trim().parse::<usize>().unwrap()}
+        scope.spawn(move || {
+            for stream in listener.incoming() {
+                if complete.load(Ordering::SeqCst) {
+                    return;
                 }
-                assert_eq!(authorization, if service==Codeberg {"token dummy-test-token"}else{"Bearer dummy-test-token"});
-                let mut payload=vec![0;length];
+                let mut stream = stream.unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut args = request.split_whitespace();
+                let method = args.next().unwrap();
+                let path = args.next().unwrap();
+                let mut authorization = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    let (k, v) = line.split_once(':').unwrap();
+                    if k.eq_ignore_ascii_case("authorization") {
+                        authorization = v.trim().to_owned();
+                    }
+                    if k.eq_ignore_ascii_case("content-length") {
+                        length = v.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let expected = if service == Codeberg {
+                    "token dummy-test-token"
+                } else {
+                    "Bearer dummy-test-token"
+                };
+                assert_eq!(authorization, expected);
+                let mut payload = vec![0; length];
                 reader.read_exact(&mut payload).unwrap();
-                let body=if length>0{serde_json::from_slice(&payload).unwrap()}else{Value::Null};
-                let (status,headers,response)=respond(method,path,body);
-                let raw=serde_json::to_string(&response).unwrap();
-                write!(stream,"HTTP/1.1 {status} Response\r\nConnection: close\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\n\r\n{raw}",raw.len()).unwrap();
+                let body = if length > 0 {
+                    serde_json::from_slice(&payload).unwrap()
+                } else {
+                    Value::Null
+                };
+                let (status, headers, response) = respond(method, path, body);
+                let raw = serde_json::to_string(&response).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Response\r\nConnection: close\r\n\
+                     Content-Type: application/json\r\n{headers}Content-Length: {}\r\n\r\n{raw}",
+                    raw.len()
+                )
+                .unwrap();
             }
         });
         check(&client, &repo);

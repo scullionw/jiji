@@ -203,9 +203,15 @@ impl Render for Runner {
                     "Running… Closing stops the process. Changes already made will remain.",
                 ));
         } else {
-            body=body.child(div().text_size(px(TEXT_XS)).text_color(t.text2).child(wrapped(
-                "Return runs the installed jj in this folder. Commands and aliases may change files, run tools or contact remotes. Use a terminal for interactive commands."
-            )));
+            let hint = "Return runs the installed jj in this folder. Commands and aliases \
+                        may change files, run tools or contact remotes. Use a terminal for \
+                        interactive commands.";
+            body = body.child(
+                div()
+                    .text_size(px(TEXT_XS))
+                    .text_color(t.text2)
+                    .child(wrapped(hint)),
+            );
         }
         if !self.output.is_empty() {
             let mut out = v_flex().p(px(9.)).bg(t.bg2).font_family(t.mono.clone());

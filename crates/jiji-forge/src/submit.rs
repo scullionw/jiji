@@ -591,10 +591,14 @@ pub fn plan_submit(
     let mut options = options.clone();
     if repo.provider != crate::ForgeProvider::GitHub {
         match options.stack {
-            StackLink::Link | StackLink::Unlink => return Err(ForgeError::Plan(format!(
-                "GitHub-native stack links are unavailable on {}. Publish a dependent chain instead.",repo.provider.name()
-            ))),
-            StackLink::LinkNew | StackLink::Follow => options.stack=StackLink::Follow,
+            StackLink::Link | StackLink::Unlink => {
+                return Err(ForgeError::Plan(format!(
+                    "GitHub-native stack links are unavailable on {}. \
+                     Publish a dependent chain instead.",
+                    repo.provider.name()
+                )));
+            }
+            StackLink::LinkNew | StackLink::Follow => options.stack = StackLink::Follow,
         }
     }
     repo.check_remote(snapshot)?;

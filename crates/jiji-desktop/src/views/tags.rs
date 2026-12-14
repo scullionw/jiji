@@ -195,14 +195,54 @@ impl Tags {
             .and_then(|i| i.tags.iter().find(|tag| tag.name == name))
             .map(|tag| tag.local.join(", "))
             .unwrap_or_default();
-        let (verb,note,danger)=match action{
-            Action::Create{revision}=>("Create tag",format!("Point a lightweight tag at {revision}. By default jj protects that commit and its ancestors from edits."),false),
-            Action::Move{revision}=>("Move tag",format!("Replace {existing} with {revision} locally. Other clones and published tags stay unchanged."),true),
-            Action::DeleteLocal=>("Delete local tag",format!("Remove the local tag at {existing}. Published copies stay in place. Undo may not restore a Git annotation or signature."),true),
-            Action::Publish(dest)=>("Publish tag",format!("Send {existing} and its history to {} ({}). Existing release tags are protected. Local undo cannot recall a push.",dest.name,dest.address),false),
-            Action::DeletePublished(destinations)=>{
-                let where_to=destinations.iter().map(|d|format!("{} ({})",d.name,d.address)).collect::<Vec<_>>().join(", ");
-                ("Delete everywhere",format!("Delete {existing} on these tracked remotes, then locally. {where_to}. This cannot be undone remotely. A failure leaves the local tag in place."),true)
+        let (verb, note, danger) = match action {
+            Action::Create { revision } => (
+                "Create tag",
+                format!(
+                    "Point a lightweight tag at {revision}. By default jj protects that \
+                     commit and its ancestors from edits."
+                ),
+                false,
+            ),
+            Action::Move { revision } => (
+                "Move tag",
+                format!(
+                    "Replace {existing} with {revision} locally. Other clones and published \
+                     tags stay unchanged."
+                ),
+                true,
+            ),
+            Action::DeleteLocal => (
+                "Delete local tag",
+                format!(
+                    "Remove the local tag at {existing}. Published copies stay in place. \
+                     Undo may not restore a Git annotation or signature."
+                ),
+                true,
+            ),
+            Action::Publish(dest) => (
+                "Publish tag",
+                format!(
+                    "Send {existing} and its history to {} ({}). Existing release tags \
+                     are protected. Local undo cannot recall a push.",
+                    dest.name, dest.address
+                ),
+                false,
+            ),
+            Action::DeletePublished(destinations) => {
+                let where_to = destinations
+                    .iter()
+                    .map(|d| format!("{} ({})", d.name, d.address))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    "Delete everywhere",
+                    format!(
+                        "Delete {existing} on these tracked remotes, then locally. {where_to}. \
+                         This cannot be undone remotely. A failure leaves the local tag in place."
+                    ),
+                    true,
+                )
             }
         };
         let confirm = btn("confirm-tag", verb)
@@ -396,7 +436,10 @@ impl Render for Tags {
             }
             body = body.child(title);
             if count == 0 {
-                body=body.child(div().text_color(t.text2).child(wrapped("Choose a new name to tag the selected commit. You can review the target before creating it.")));
+                body = body.child(div().text_color(t.text2).child(wrapped(
+                    "Choose a new name to tag the selected commit. \
+                     You can review the target before creating it.",
+                )));
             }
             for (i, tag) in matches
                 .into_iter()

@@ -284,16 +284,29 @@ impl Render for Import {
                             ),
                     );
             }
-            body=body.child("Workspace name").child(field(&self.name,window,cx).w_full())
-                .child("New folder").child(field(&self.folder,window,cx).w_full())
-                .child(h_flex().gap(px(12.)).child(div().flex_1().text_color(t.text2)
-                .child(wrapped("Create a working copy on this exact commit. Your current files stay in place.")))
-                .child(btn("checkout-request",if busy{"Checking out…"}else{"Create and open"}).primary()
-                    .disabled(busy||self.name.read(cx).is_empty()||self.folder.read(cx).is_empty())
-                    .on_click(cx.listener(|this,_,_,cx|this.create(cx)))));
+            let label = if busy {
+                "Checking out…"
+            } else {
+                "Create and open"
+            };
+            let create = btn("checkout-request", label)
+                .primary()
+                .disabled(busy || self.name.read(cx).is_empty() || self.folder.read(cx).is_empty())
+                .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
+            let hint = div().flex_1().text_color(t.text2).child(wrapped(
+                "Create a working copy on this exact commit. Your current files stay in place.",
+            ));
+            body = body
+                .child("Workspace name")
+                .child(field(&self.name, window, cx).w_full())
+                .child("New folder")
+                .child(field(&self.folder, window, cx).w_full())
+                .child(h_flex().gap(px(12.)).child(hint).child(create));
         } else if !busy {
-            body=body.child(div().text_color(t.text2)
-                .child(wrapped("Preview asks the configured Git remote for the head commit. No workspace is created yet.")));
+            body = body.child(div().text_color(t.text2).child(wrapped(
+                "Preview asks the configured Git remote for the head commit. \
+                 No workspace is created yet.",
+            )));
         }
         if let Some(message) = &self.error {
             body = body.child(div().text_color(t.danger).child(wrapped(message.clone())));

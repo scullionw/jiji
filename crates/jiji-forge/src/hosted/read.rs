@@ -26,14 +26,21 @@ impl Project<'_> {
         let mut prs = Vec::new();
         let mut ids = HashSet::new();
         let mut branches = HashSet::new();
-        self.pages(&format!("{}?{query}",self.route()),"pullRequests", |rows|{
+        let route = format!("{}?{query}", self.route());
+        self.pages(&route, "pullRequests", |rows| {
             for item in rows {
-                let pr=self.parse(item)?;
-                if pr.state!=PrState::Open || !ids.insert(pr.number) {
-                    return Err(self.error("The list of open requests changed during loading. Refresh and retry."));
+                let pr = self.parse(item)?;
+                if pr.state != PrState::Open || !ids.insert(pr.number) {
+                    return Err(self.error(
+                        "The list of open requests changed during loading. Refresh and retry.",
+                    ));
                 }
                 if self.own(&pr) && !branches.insert(pr.head_branch.clone()) {
-                    return Err(self.error(format!("More than one open request uses {}. Choose one base on the service before publishing.",pr.head_branch)));
+                    return Err(self.error(format!(
+                        "More than one open request uses {}. \
+                         Choose one base on the service before publishing.",
+                        pr.head_branch
+                    )));
                 }
                 prs.push(pr);
             }

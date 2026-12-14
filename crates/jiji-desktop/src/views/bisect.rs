@@ -291,27 +291,59 @@ impl Bisect {
                 Range::Revset(s) => s.clone(),
                 Range::Between { good, bad } => format!("{good} .. {bad}"),
             };
+            let count = counted(saved.answers.len(), "decision");
             let saved = saved.clone();
-            return v_flex().gap(px(12.)).child(wrapped(format!("Saved search  ·  {scope}  ·  {}",counted(saved.answers.len(),"decision"))))
+            let resume = btn("resume-bisect", "Resume")
+                .primary()
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.act(Action::Start(saved.range.clone(), Some(saved.clone())), cx);
+                }));
+            let forget = btn("discard-bisect", "Forget search")
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.save(None, cx)));
+            return v_flex()
+                .gap(px(12.))
+                .child(wrapped(format!("Saved search  ·  {scope}  ·  {count}")))
                 .child("Resume from the recorded operation with a fresh checkout. Commands stay blank.")
-                .child(h_flex().gap(px(8.))
-                    .child(btn("resume-bisect","Resume").primary().disabled(busy).on_click(cx.listener(move|this,_,_,cx|{
-                        this.act(Action::Start(saved.range.clone(),Some(saved.clone())),cx);
-                    })))
-                    .child(btn("discard-bisect","Forget search").disabled(busy).on_click(cx.listener(|this,_,_,cx|this.save(None,cx)))));
+                .child(h_flex().gap(px(8.)).child(resume).child(forget));
         }
         let custom = !self.range.read(cx).text().trim().is_empty();
         let valid = custom || !self.good.read(cx).is_empty() && !self.bad.read(cx).is_empty();
-        v_flex().gap(px(9.))
-            .child(wrapped("Find the first bad commit in a history where the regression stays present once introduced."))
-            .child(h_flex().gap(px(10.)).opacity(if custom{0.55}else{1.})
-                .child("Good").child(field(&self.good,window,cx).flex_1())
-                .child("Bad").child(field(&self.bad,window,cx).flex_1()))
-            .child(h_flex().gap(px(10.)).child("Range").child(field(&self.range,window,cx).flex_1()))
-            .child(div().text_color(t.text2).child(wrapped("A range overrides both endpoints. Its heads are assumed bad and the parents of its roots good.")))
-            .child(wrapped("Test each candidate in a disposable folder. Your working copy stays in place. Only run commands in code you trust."))
-            .child(h_flex().justify_end().child(btn("start-bisect","Start").primary().disabled(!valid||busy)
-                .on_click(cx.listener(|this,_,_,cx|this.start(cx)))))
+        let start = btn("start-bisect", "Start")
+            .primary()
+            .disabled(!valid || busy)
+            .on_click(cx.listener(|this, _, _, cx| this.start(cx)));
+        v_flex()
+            .gap(px(9.))
+            .child(wrapped(
+                "Find the first bad commit in a history where the regression \
+                 stays present once introduced.",
+            ))
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .opacity(if custom { 0.55 } else { 1. })
+                    .child("Good")
+                    .child(field(&self.good, window, cx).flex_1())
+                    .child("Bad")
+                    .child(field(&self.bad, window, cx).flex_1()),
+            )
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .child("Range")
+                    .child(field(&self.range, window, cx).flex_1()),
+            )
+            .child(div().text_color(t.text2).child(wrapped(
+                "A range overrides both endpoints. Its heads are assumed bad and \
+                 the parents of its roots good.",
+            )))
+            .child(wrapped(
+                "Test each candidate in a disposable folder. Your working copy \
+                 stays in place. Only run commands in code you trust.",
+            ))
+            .child(h_flex().justify_end().child(start))
     }
 
     fn revision(&self, r: &Revision, label: &str, busy: bool) -> gpui::Div {
@@ -443,9 +475,11 @@ impl Render for Bisect {
                         let note = if kept {
                             "This folder will remain in temporary storage after this step."
                         } else {
-                            "This folder and any edits are removed at the next step or when the tab closes. Keep it first to retain edits."
+                            "This folder and any edits are removed at the next step or \
+                             when the tab closes. Keep it first to retain edits."
                         };
-                        let run_hint="Tests run with your permissions. Exit 0 marks Good, 125 skips, 127 stops. Other exit codes mark Bad. Close to pause.";
+                        let run_hint = "Tests run with your permissions. Exit 0 marks Good, \
+                            125 skips, 127 stops. Other exit codes mark Bad. Close to pause.";
                         body = body.child(
                             v_flex()
                                 .gap(px(7.))

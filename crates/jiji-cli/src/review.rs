@@ -204,7 +204,17 @@ pub(super) fn execute(vcs: &LocalVcs, args: Args, out: &mut Output) -> Result<i3
                 .skip(start)
                 .take(status.files.len())
                 .find(|f| !f.reviewed_by(&owner));
-            out.emit(&serde_json::json!({"commit_id":status.commit_id,"version":status.version,"file":next}),next.map(|f|format!("{}\n",clean(&f.path))).unwrap_or_else(||"All files reviewed.\n".into()))?;
+            let text = next
+                .map(|f| format!("{}\n", clean(&f.path)))
+                .unwrap_or_else(|| "All files reviewed.\n".into());
+            out.emit(
+                &serde_json::json!({
+                    "commit_id": status.commit_id,
+                    "version": status.version,
+                    "file": next,
+                }),
+                text,
+            )?;
             return Ok(0);
         }
         Command::Notes { open, stale } => {
@@ -275,7 +285,15 @@ pub(super) fn execute(vcs: &LocalVcs, args: Args, out: &mut Output) -> Result<i3
                             .unwrap_or_else(|| "whole file".into())
                     );
                 }
-                out.emit(&serde_json::json!({"commit_id":status.commit_id,"version":status.version,"selection":selection,"parallel":parallel}),text)?;
+                out.emit(
+                    &serde_json::json!({
+                        "commit_id": status.commit_id,
+                        "version": status.version,
+                        "selection": selection,
+                        "parallel": parallel,
+                    }),
+                    text,
+                )?;
             } else {
                 let message = message
                     .filter(|s| !s.trim().is_empty())

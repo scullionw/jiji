@@ -21,11 +21,20 @@ pub enum Actor {
 
 impl Actor {
     pub fn name(&self) -> Result<String, BackendError> {
-        match self {
-            Self::Human=>Ok(HUMAN.into()),
-            Self::Agent(id) if !id.is_empty() && id.len()<=80 && id.bytes().all(|b| b.is_ascii_alphanumeric()||b"._-".contains(&b))=>Ok(format!("agent:{id}")),
-            _=>Err(invalid("Use a short, nonempty agent name with letters, digits, dots, hyphens or underscores.")),
+        let Self::Agent(id) = self else {
+            return Ok(HUMAN.into());
+        };
+        if id.is_empty()
+            || id.len() > 80
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(invalid(
+                "Use a short, nonempty agent name with letters, digits, dots, hyphens or underscores.",
+            ));
         }
+        Ok(format!("agent:{id}"))
     }
 }
 
