@@ -111,6 +111,19 @@ def run(root, args):
     return {"targets": expected, "samples": results, "delay_ms": args.delay}
 
 
+def replay(report, traces):
+    targets = report["targets"]
+    samples = report["samples"]
+    if not samples or not 2 <= len(targets) <= 500 or len({rev[:8] for rev in targets}) != len(targets):
+        raise ValueError("Expected unique revisions and at least one process")
+    files = [traces / f"media-{i}.log" for i in range(len(samples))]
+    if set(files) != set(traces.glob("*.log")):
+        raise ValueError("The media traces do not match the report")
+    for path, sample in zip(files, samples):
+        if check_trace(path.read_text(), targets) != sample:
+            raise ValueError(f"Recorded measurements differ in {path.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default=Path("target/release/jiji-desktop"))
@@ -118,26 +131,38 @@ def main():
     parser.add_argument("--revisions", type=int, default=48)
     parser.add_argument("--delay", type=int, default=200, help="interval between arrows, in ms")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--replay", type=Path, help="verify a report against --traces without launching Jiji")
     parser.add_argument("--traces", type=Path)
     parser.add_argument("--max-mib", type=float, help="optional macOS peak RSS budget")
     args = parser.parse_args()
     if not 2 <= args.revisions <= 500 or min(args.delay, args.runs) < 1:
         parser.error("Choose 2–500 revisions, positive delays and at least one run")
-    if args.max_mib is not None and (sys.platform != "darwin" or not 0 < args.max_mib < math.inf):
-        parser.error("--max-mib requires macOS and a positive finite budget")
-    if args.traces:
-        args.traces.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix="jiji-images-") as folder:
-        report = run(Path(folder).resolve(), args)
-    if args.output:
-        args.output.write_text(json.dumps(report, indent=2) + "\n")
+    if args.max_mib is not None and not 0 < args.max_mib < math.inf:
+        parser.error("--max-mib requires a positive finite budget")
+    if args.replay:
+        if not args.traces or args.output:
+            parser.error("--replay needs --traces and cannot write a new report")
+        try:
+            report = json.loads(args.replay.read_text())
+            replay(report, args.traces)
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as error:
+            parser.error(str(error))
+    else:
+        if args.max_mib and sys.platform != "darwin":
+            parser.error("Peak memory recording requires macOS")
+        if args.traces:
+            args.traces.mkdir(parents=True)
+        with tempfile.TemporaryDirectory(prefix="jiji-images-") as folder:
+            report = run(Path(folder).resolve(), args)
+        if args.output:
+            args.output.write_text(json.dumps(report, indent=2) + "\n")
     samples = report["samples"]
     times = sorted(t for s in samples for t in s["input_to_both_sides_us"])
-    print(f"Verified {args.revisions} image and source pairs in each of {args.runs} processes")
+    print(f"Verified {len(report['targets'])} image and source pairs in each of {len(samples)} processes")
     print(f"Input through paint of both images, median {median(times) / 1000:.2f} ms, "
           f"p95 {times[math.ceil(len(times) * .95) - 1] / 1000:.2f} ms")
-    if sys.platform == "darwin":
-        peaks = [s["peak_MiB"] for s in samples]
+    peaks = [s["peak_MiB"] for s in samples]
+    if args.max_mib or any(peak is not None for peak in peaks) or (not args.replay and sys.platform == "darwin"):
         if None in peaks:
             raise RuntimeError("Missing peak RSS")
         print(f"Peak RSS median {median(peaks):.1f} MiB, maximum {max(peaks):.1f} MiB")

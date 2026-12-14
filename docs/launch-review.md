@@ -208,6 +208,7 @@ that paint, and the process high-water mark on macOS. The optional
 ```sh
 python3 scripts/test-media.py --runs 3 --output /tmp/jiji-media.json \
   --traces /tmp/jiji-media-events
+python3 scripts/test-media.py --replay /tmp/jiji-media.json --traces /tmp/jiji-media-events
 ```
 
 ### Results after paging, virtual lists and cache limits

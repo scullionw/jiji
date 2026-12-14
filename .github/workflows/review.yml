@@ -58,6 +58,7 @@ jobs:
         run: |
           python3 scripts/test-media.py --delay 350 --output "$RUNNER_TEMP/media.json" \
             --traces "$RUNNER_TEMP/media-events"
+          python3 scripts/test-media.py --replay "$RUNNER_TEMP/media.json" --traces "$RUNNER_TEMP/media-events"
       - name: Rewrite a change while reviewing it in the desktop
         run: python3 scripts/test-live-review.py
       - name: Exercise blocking tools on disposable inputs

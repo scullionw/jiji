@@ -6,6 +6,7 @@ import unittest
 
 BENCH = runpy.run_path(str(Path(__file__).with_name("bench-review.py")))
 REPLAY = runpy.run_path(str(Path(__file__).with_name("replay-review.py")))["replay"]
+MEDIA = runpy.run_path(str(Path(__file__).with_name("test-media.py")))
 
 
 class Trace(unittest.TestCase):
@@ -82,6 +83,34 @@ class Trace(unittest.TestCase):
             BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
         return result
 
+    def test_media_needs_two_ready_images_and_text_in_one_frame(self):
+        for row, rev in enumerate(["abc", "def"]):
+            if row:
+                self.event("down")
+                self.event("select", rev, row)
+            self.event("paint-start", rev, 2)
+            self.event("image-painted", rev, 0)
+            self.event("image-painted", rev, 1)
+            self.event("paint", rev, 2)
+        trace = "\n".join(self.rows)
+        targets = ["abc01234", "def05678"]
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            path = directory / "media-0.log"
+            path.write_text(trace)
+            report = {"targets": targets, "samples": [{"peak_MiB": None, "input_to_both_sides_us": [500]}]}
+            MEDIA["replay"](report, directory)
+            for invalid in (trace.replace("image-painted,def,1", "image-painted,abc,1"),
+                            trace.replace("image-painted,def,1", "image-painted,def,0"),
+                            trace.replace("paint,def,2", "paint,def,0"),
+                            trace.replace("select,def,1", "select,abc,1")):
+                path.write_text(invalid)
+                with self.assertRaises(RuntimeError):
+                    MEDIA["replay"](report, directory)
+            path.write_text(trace.replace("900,paint", "910,paint"))
+            with self.assertRaisesRegex(ValueError, "measurements"):
+                MEDIA["replay"](report, directory)
+
     def test_first_color_requires_a_matching_completed_paint(self):
         self.event("grammar-start", value=4)
         self.event("grammar-start", value=2)
@@ -157,7 +186,11 @@ class Trace(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "summary differs"):
                 REPLAY(report, directory)
             summary["cached_draw"] = BENCH["summarize"](raw["cached_draw"])
-            path.write_text(trace.replace(",draw,-,260", ",draw,-,360"))
+            # Corrupt one cached return only. Changing every draw also
+            # invalidates type_draw and makes the first error hash-dependent.
+            before, marker, after = trace.partition(",up,-,0")
+            self.assertTrue(marker)
+            path.write_text(before + marker + after.replace(",draw,-,260", ",draw,-,360", 1))
             with self.assertRaisesRegex(ValueError, "cached_draw"):
                 REPLAY(report, directory)
             path.write_text(trace)

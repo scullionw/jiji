@@ -45,7 +45,7 @@ def replay(report, traces):
                     raise ValueError(f"{case} has a different number of memory samples and traces")
                 values["peak_MiB"] = peaks
 
-        for stage in values.keys() | row["raw"].keys():
+        for stage in sorted(values.keys() | row["raw"].keys()):
             if values.get(stage) != row["raw"].get(stage):
                 raise ValueError(f"{case} raw values differ for {stage}")
         summary = {k: BENCH["summarize"](v) for k, v in values.items()}
