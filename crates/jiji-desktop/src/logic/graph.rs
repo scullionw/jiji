@@ -95,10 +95,15 @@ impl ElisionRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GraphModel {
     pub rows: Vec<GraphRow>,
     pub column_count: usize,
+    // A graph can outlive hundreds of frames and key repeats. Keep the
+    // snapshot indices in walk order and the offsets for either density.
+    selectable: Vec<usize>,
+    compact_tops: Vec<f32>,
+    classic_tops: Vec<f32>,
 }
 
 /// Drawn parents plus elided-history links: everything that constrains
@@ -500,10 +505,50 @@ fn build(
         }
     }
 
-    GraphModel { rows, column_count }
+    let mut selectable = Vec::with_capacity(nodes.len());
+    let mut compact_tops = Vec::with_capacity(rows.len() + 1);
+    let mut classic_tops = Vec::with_capacity(rows.len() + 1);
+    let (mut compact, mut classic) = (0., 0.);
+    for row in &rows {
+        compact_tops.push(compact);
+        classic_tops.push(classic);
+        match row {
+            GraphRow::Node(node) => {
+                selectable.push(node.node);
+                compact += NODE_ROW_HEIGHT;
+                classic += NODE_ROW_HEIGHT_CLASSIC;
+            }
+            GraphRow::Elision(_) => {
+                compact += ELISION_ROW_HEIGHT;
+                classic += ELISION_ROW_HEIGHT;
+            }
+        }
+    }
+    compact_tops.push(compact);
+    classic_tops.push(classic);
+    GraphModel {
+        rows,
+        column_count,
+        selectable,
+        compact_tops,
+        classic_tops,
+    }
 }
 
 impl GraphModel {
+    /// Node indices in keyboard order, omitting elisions.
+    pub fn selectable(&self) -> &[usize] {
+        &self.selectable
+    }
+
+    /// The top of each row followed by the bottom of the graph.
+    pub fn tops(&self, density: RowDensity) -> &[f32] {
+        match density {
+            RowDensity::Compact => &self.compact_tops,
+            RowDensity::Classic => &self.classic_tops,
+        }
+    }
+
     /// Selectable node rows (row index, node index), top to bottom, for
     /// keyboard moves.
     pub fn node_rows(&self) -> impl Iterator<Item = (usize, &NodeRow)> {
@@ -521,14 +566,6 @@ impl GraphModel {
         self.node_rows()
             .find(|(_, row)| snapshot.nodes[row.node].id == id)
     }
-}
-
-/// Flat list of selectable node ids, top to bottom.
-pub fn selectable_ids(model: &GraphModel, snapshot: &RepoSnapshot) -> Vec<String> {
-    model
-        .node_rows()
-        .map(|(_, row)| snapshot.nodes[row.node].id.clone())
-        .collect()
 }
 
 /// The focus mode's view of one workstream: the same row model the full
@@ -882,7 +919,35 @@ mod tests {
     }
 
     fn ids(model: &GraphModel, snapshot: &RepoSnapshot) -> Vec<String> {
-        selectable_ids(model, snapshot)
+        model
+            .selectable()
+            .iter()
+            .map(|&i| snapshot.nodes[i].id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn precomputed_navigation_and_both_layouts_match_the_drawn_rows() {
+        let snapshot = snapshot();
+        let model = build_graph_model(&snapshot);
+        assert_eq!(
+            model.selectable(),
+            model
+                .node_rows()
+                .map(|(_, row)| row.node)
+                .collect::<Vec<_>>()
+        );
+        for density in [RowDensity::Compact, RowDensity::Classic] {
+            let mut y = 0.;
+            for (i, row) in model.rows.iter().enumerate() {
+                assert_eq!(model.tops(density)[i], y);
+                y += match row {
+                    GraphRow::Node(_) => node_row_height(density),
+                    GraphRow::Elision(_) => ELISION_ROW_HEIGHT,
+                };
+            }
+            assert_eq!(model.tops(density)[model.rows.len()], y);
+        }
     }
 
     #[test]

@@ -29,8 +29,8 @@ use jiji_core::snapshot::RepoSnapshot;
 use crate::app::{app, AppEvent, AppModel, UiIntent, WorkbenchMode};
 use crate::diff::model::CODE_SIZE;
 use crate::logic::graph::{
-    build_focus_model, build_graph_model, node_row_height, resolve_focused_workstream,
-    selectable_ids, FocusModel, GraphModel, GraphRow, RowDensity, ELISION_ROW_HEIGHT,
+    build_focus_model, build_graph_model, node_row_height, resolve_focused_workstream, FocusModel,
+    GraphModel, GraphRow, RowDensity, ELISION_ROW_HEIGHT,
 };
 use crate::logic::inspect::{find_node, is_ancestor, stack_position, CompareMode};
 use crate::shell::Dismiss;
@@ -443,7 +443,7 @@ impl WorkbenchView {
                     motion::Motion::between(
                         (&self.snapshot, &self.model),
                         (&snapshot, &model),
-                        |row| self.row_height(row),
+                        self.density,
                         cx.background_executor().now(),
                     )
                 })
@@ -492,12 +492,9 @@ impl WorkbenchView {
         let Some((index, _)) = self.model.row_of(&self.snapshot, id) else {
             return;
         };
-        let top = GRAPH_PAD_Y
-            + self.model.rows[..index]
-                .iter()
-                .map(|row| self.row_height(row))
-                .sum::<f32>();
-        let bottom = top + self.row_height(&self.model.rows[index]);
+        let tops = self.model.tops(self.density);
+        let top = GRAPH_PAD_Y + tops[index];
+        let bottom = GRAPH_PAD_Y + tops[index + 1];
         let viewport = self.graph_viewport;
         let mut offset = self.scroll.offset();
         let start: f32 = (-offset.y).into();
@@ -516,14 +513,12 @@ impl WorkbenchView {
         self.scroll.set_offset(offset);
     }
 
-    /// The ids the keyboard walks, top to bottom, in the current view.
-    fn walkable(&self) -> Vec<String> {
+    /// Snapshot nodes the keyboard walks, top to bottom in the current view.
+    fn walkable(&self) -> &[usize] {
         match (&self.focus_model, self.mode) {
-            (Some((_, focus)), WorkbenchMode::Focus) => {
-                selectable_ids(&focus.graph, &self.snapshot)
-            }
-            (None, WorkbenchMode::Focus) => Vec::new(),
-            _ => selectable_ids(&self.model, &self.snapshot),
+            (Some((_, focus)), WorkbenchMode::Focus) => focus.graph.selectable(),
+            (None, WorkbenchMode::Focus) => &[],
+            _ => self.model.selectable(),
         }
     }
 
@@ -739,17 +734,18 @@ impl WorkbenchView {
     /// Move the selection to the row `to` picks from the current index
     /// (`None` with nothing selected), clamped to the rows on screen.
     fn travel(&mut self, to: impl FnOnce(Option<usize>, usize) -> isize, cx: &mut Context<Self>) {
-        let ids = self.walkable();
-        if ids.is_empty() {
+        let order = self.walkable();
+        if order.is_empty() {
             return;
         }
-        let selected = self.app.read(cx).ui().selected_node.clone();
-        let index = selected.and_then(|id| ids.iter().position(|candidate| *candidate == id));
-        let target = to(index, ids.len()).clamp(0, ids.len() as isize - 1) as usize;
-        crate::headless::timing("select", &ids[target], target);
-        self.diff
-            .navigating(&ids[target], cx.background_executor().now());
-        self.apply_selection(ids[target].clone(), cx);
+        let selected = self.app.read(cx).ui().selected_node.as_deref();
+        let index =
+            selected.and_then(|id| order.iter().position(|&i| self.snapshot.nodes[i].id == id));
+        let target = to(index, order.len()).clamp(0, order.len() as isize - 1) as usize;
+        let id = self.snapshot.nodes[order[target]].id.clone();
+        crate::headless::timing("select", &id, target);
+        self.diff.navigating(&id, cx.background_executor().now());
+        self.apply_selection(id, cx);
     }
 
     /// `delta` rows on from the selection; with nothing selected, stepping

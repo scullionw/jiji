@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use jiji_core::snapshot::RepoSnapshot;
 
-use crate::logic::graph::{GraphModel, GraphRow};
+use crate::logic::graph::{GraphModel, GraphRow, RowDensity};
 use crate::ui::motion::{ease_out, STRUCTURE};
 
 /// A new row waits this share of the move before fading in, so the rows
@@ -61,18 +61,6 @@ pub(super) fn row_keys(snapshot: &RepoSnapshot, model: &GraphModel) -> Vec<Optio
         .collect()
 }
 
-/// Each row's top, and the total height under them.
-pub(super) fn tops(model: &GraphModel, height: impl Fn(&GraphRow) -> f32) -> Vec<f32> {
-    let mut tops = Vec::with_capacity(model.rows.len() + 1);
-    let mut total = 0.;
-    for row in &model.rows {
-        tops.push(total);
-        total += height(row);
-    }
-    tops.push(total);
-    tops
-}
-
 fn head_operation(snapshot: &RepoSnapshot) -> Option<&str> {
     snapshot.operations.first().map(|op| op.id.as_str())
 }
@@ -83,7 +71,7 @@ impl Motion {
     pub fn between(
         old: (&Arc<RepoSnapshot>, &Rc<GraphModel>),
         new: (&RepoSnapshot, &GraphModel),
-        height: impl Fn(&GraphRow) -> f32,
+        density: RowDensity,
         now: Instant,
     ) -> Option<Self> {
         let ((old_snapshot, old_model), (snapshot, model)) = (old, new);
@@ -93,17 +81,17 @@ impl Motion {
         {
             return None;
         }
-        let old_tops = tops(old_model, &height);
+        let old_tops = old_model.tops(density);
         let old_keys = row_keys(old_snapshot, old_model);
         let before: HashMap<String, f32> = old_keys
             .iter()
-            .zip(&old_tops)
+            .zip(old_tops)
             .filter_map(|(key, top)| Some((key.clone()?, *top)))
             .collect();
-        let new_tops = tops(model, &height);
+        let new_tops = model.tops(density);
         let mut moved = false;
         let mut kept = std::collections::HashSet::new();
-        for (key, top) in row_keys(snapshot, model).into_iter().zip(&new_tops) {
+        for (key, top) in row_keys(snapshot, model).into_iter().zip(new_tops) {
             let Some(key) = key else {
                 continue;
             };
@@ -194,19 +182,19 @@ mod tests {
         op.id = "fresh-operation".into();
         after.operations.insert(0, op);
 
-        let height = |_: &GraphRow| 26.;
+        let density = RowDensity::Compact;
         let now = Instant::now();
         let (old_snapshot, old_model) = graph(&before);
         let (_, new_model) = graph(&after);
         let motion = Motion::between(
             (&old_snapshot, &old_model),
             (&after, &new_model),
-            height,
+            density,
             now,
         )
         .expect("a rewrite moves rows");
         assert_eq!(motion.gone.len(), 1);
-        let new_tops = tops(&new_model, height);
+        let new_tops = new_model.tops(density);
         let row_of = |id: &str| {
             new_model
                 .rows
@@ -215,7 +203,10 @@ mod tests {
                 .unwrap()
         };
         let moved = row_of("mvkortsq");
-        let (to, from) = (new_tops[moved], new_tops[moved] + 26.);
+        let (to, from) = (
+            new_tops[moved],
+            new_tops[moved] + crate::logic::graph::node_row_height(density),
+        );
         // It starts where it stood and ends where it went, decelerating.
         assert_eq!(motion.place(Some("mvkortsq"), to, 0.), (from, 1.));
         let (halfway, _) = motion.place(Some("mvkortsq"), to, 0.5);
@@ -231,7 +222,7 @@ mod tests {
         assert!(Motion::between(
             (&old_snapshot, &old_model),
             (&before, &old_model),
-            height,
+            density,
             now
         )
         .is_none());
@@ -240,7 +231,7 @@ mod tests {
         assert!(Motion::between(
             (&old_snapshot, &old_model),
             (&other_view, &new_model),
-            height,
+            density,
             now
         )
         .is_none());

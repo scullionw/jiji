@@ -631,8 +631,11 @@ impl WorkbenchView {
         let Some(selected) = self.app.read(cx).ui().selected_node.clone() else {
             return;
         };
-        let ids = self.walkable();
-        let Some(at) = ids.iter().position(|id| *id == selected) else {
+        let order = self.walkable();
+        let Some(at) = order
+            .iter()
+            .position(|&i| self.snapshot.nodes[i].id == selected)
+        else {
             return;
         };
         let mode = match &self.compare {
@@ -643,7 +646,8 @@ impl WorkbenchView {
         let neighbors: Vec<DiffKey> = [at.checked_sub(1), Some(at + 1)]
             .into_iter()
             .flatten()
-            .filter_map(|ix| ids.get(ix))
+            .filter_map(|ix| order.get(ix))
+            .map(|&i| &self.snapshot.nodes[i].id)
             .map(|id| DiffKey {
                 ignore_whitespace: self.diff.ignore_whitespace,
                 repo: self.snapshot.repo_path.clone(),

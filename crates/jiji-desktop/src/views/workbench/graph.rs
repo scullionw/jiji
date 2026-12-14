@@ -2171,11 +2171,11 @@ impl WorkbenchView {
         }
         let progress = self.motion.as_ref().map(|motion| motion.progress(now));
 
-        let tops = motion::tops(&model, |row| self.row_height(row));
+        let tops = model.tops(self.density);
         let total = tops[model.rows.len()];
         let scroll_top: f32 = (-self.scroll.offset().y).into();
         let viewport = self.graph_viewport;
-        let mut shown = rows_in_view(&tops, scroll_top, viewport);
+        let mut shown = rows_in_view(tops, scroll_top, viewport);
         // Rows on their way in from where they stood are drawn from the
         // start of the move.
         let known = self
