@@ -105,6 +105,13 @@ fn first_pending(file: &jiji_core::review::File) -> Option<Anchor> {
         })
 }
 
+struct Draft {
+    path: String,
+    anchor: Option<Anchor>,
+    identity: String,
+    stale: bool,
+}
+
 pub(super) struct Review {
     pub(super) open: bool,
     pub(super) only_pending: bool,
@@ -118,7 +125,7 @@ pub(super) struct Review {
     coverage: Coverage,
     changes: UniformListScrollHandle,
     note: Entity<TextInput>,
-    compose: Option<(String, Option<Anchor>)>,
+    compose: Option<Draft>,
     focused_note: Option<u64>,
 }
 
@@ -174,6 +181,11 @@ impl Review {
     }
 
     fn reset(&mut self) {
+        self.compose = None;
+        self.clear_ledger();
+    }
+
+    fn clear_ledger(&mut self) {
         self.key = None;
         self.read = None;
         self.saving = false;
@@ -182,7 +194,6 @@ impl Review {
         self.status = None;
         self.coverage = Coverage::default();
         self.changes = UniformListScrollHandle::default();
-        self.compose = None;
         self.focused_note = None;
     }
 }
@@ -254,17 +265,36 @@ impl WorkbenchView {
     }
 
     pub(super) fn sync_review(&mut self, cx: &mut Context<Self>) {
+        self.load_review(false, cx);
+    }
+
+    fn refreshing_review(&self) -> bool {
+        self.review
+            .key
+            .as_ref()
+            .is_some_and(|old| self.diff.refreshing(old))
+    }
+
+    fn load_review(&mut self, force: bool, cx: &mut Context<Self>) {
         if !self.review.open {
             return;
         }
+        let same = self.refreshing_review();
         let Some((key, reader)) = self.diff.review_reader() else {
-            self.review.reset();
+            if !same {
+                self.review.reset();
+            }
             return;
         };
-        if self.review.key.as_ref() == Some(&key) {
-            return;
+        if same {
+            if self.review.saving || (!force && self.review.key.as_ref() == Some(&key)) {
+                return;
+            }
+            // Keep focus and the draft through rename pairing and watcher refreshes.
+            self.review.clear_ledger();
+        } else {
+            self.review.reset();
         }
-        self.review.reset();
         self.review.key = Some(key);
         let stop = Arc::new(AtomicBool::new(false));
         self.review.read = Some(Read(stop.clone()));
@@ -290,6 +320,9 @@ impl WorkbenchView {
                 this.review.read = None;
                 match result {
                     Ok(Some((doc, status))) => {
+                        if let Some(draft) = &mut this.review.compose {
+                            draft.stale = doc.file_identity(&draft.path) != Some(&draft.identity);
+                        }
                         this.review.doc = Some(Arc::new(doc));
                         this.review.install(status);
                     }
@@ -315,7 +348,8 @@ impl WorkbenchView {
         if self.review.saving {
             return;
         }
-        let note = matches!(action, Action::Note { .. });
+        let submitted = matches!(action, Action::Note { .. })
+            .then(|| self.review.note.read(cx).text().to_owned());
         let model = self.app.read(cx);
         let store = ReviewStore::new(model.review_dir());
         let host = model.host.clone();
@@ -347,11 +381,12 @@ impl WorkbenchView {
                 this.review.saving = false;
                 match result {
                     Ok(status) => {
-                        if note {
+                        let saved = submitted.as_deref() == Some(this.review.note.read(cx).text());
+                        if saved {
                             this.review.focused_note = status.0.notes.last().map(|n| n.id);
                         }
                         this.review.install(status);
-                        if note {
+                        if saved {
                             this.review.compose = None;
                             this.review.panel = Panel::Notes;
                         }
@@ -359,6 +394,8 @@ impl WorkbenchView {
                     }
                     Err(err) => this.review.error = Some(err.to_string()),
                 }
+                // A watcher may have requested a newer version during the save.
+                this.sync_review(cx);
                 cx.notify();
             });
         })
@@ -421,16 +458,37 @@ impl WorkbenchView {
             return;
         }
         // Keep the existing draft attached to its original location.
-        if self.review.compose.is_some() && !self.review.note.read(cx).is_empty() {
+        if self
+            .review
+            .compose
+            .as_ref()
+            .is_some_and(|draft| !draft.stale)
+            && !self.review.note.read(cx).is_empty()
+        {
             self.review.error =
                 Some("Save or cancel your current note before starting another.".into());
         } else {
             self.review.error = None;
             self.review.panel = Panel::Closed;
-            self.review.compose = Some((path, anchor));
-            self.review
-                .note
-                .update(cx, |input, cx| input.set_text("", cx));
+            let Some(identity) = self
+                .review
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.file_identity(&path))
+            else {
+                return;
+            };
+            if self.review.compose.is_none() {
+                self.review
+                    .note
+                    .update(cx, |input, cx| input.set_text("", cx));
+            }
+            self.review.compose = Some(Draft {
+                path,
+                anchor,
+                identity: identity.to_owned(),
+                stale: false,
+            });
         }
         self.review
             .note
@@ -503,9 +561,13 @@ impl WorkbenchView {
     }
 
     fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, anchor)) = self.review.compose.clone() else {
+        let Some(draft) = &self.review.compose else {
             return;
         };
+        if draft.stale || self.review_status().is_none() || self.review.saving {
+            return;
+        }
+        let (path, anchor) = (draft.path.clone(), draft.anchor.clone());
         let body = self.review.note.read(cx).text().trim().to_owned();
         if body.is_empty() {
             return;
@@ -644,14 +706,15 @@ impl WorkbenchView {
 
     pub(super) fn render_review(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.review.open
-            || self.diff.review_reader().is_none()
+            || (self.diff.review_reader().is_none()
+                && !(self.review.compose.is_some() && self.refreshing_review()))
             || self.header.tray != header::Tray::None
         {
             return None;
         }
         let t = theme(cx);
         let status = self.review_status();
-        let busy = self.review.read.is_some() || self.review.saving;
+        let busy = self.review.read.is_some() || self.review.saving || !self.diff.fresh();
         let mut bar = h_flex().flex_wrap().gap(px(6.)).w_full();
         if let Some(status) = &status {
             let count = self.review.coverage.reviewed;
@@ -753,8 +816,7 @@ impl WorkbenchView {
                     .disabled(busy)
                     .tooltip("Reload local marks and notes")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.review.reset();
-                        this.sync_review(cx);
+                        this.load_review(true, cx);
                     })),
             )
             .child(
@@ -781,8 +843,14 @@ impl WorkbenchView {
         if let Some(err) = &self.review.error {
             panel = panel.child(div().text_color(t.danger).child(wrapped(err.clone())));
         }
-        if let Some((path, anchor)) = &self.review.compose {
-            let target = note_target(path, anchor.as_ref());
+        if let Some(draft) = &self.review.compose {
+            if draft.stale {
+                panel = panel.child(wrapped(
+                    "This file changed. Choose Note on a file, hunk or line to move your draft."
+                        .to_owned(),
+                ));
+            }
+            let target = note_target(&draft.path, draft.anchor.as_ref());
             panel = panel.child(
                 h_flex()
                     .gap(px(6.))
@@ -791,7 +859,11 @@ impl WorkbenchView {
                     .child(
                         btn("review-save", "Save")
                             .small()
-                            .disabled(busy || self.review.note.read(cx).is_empty())
+                            .disabled(
+                                busy || status.is_none()
+                                    || draft.stale
+                                    || self.review.note.read(cx).is_empty(),
+                            )
                             .on_click(cx.listener(|this, _, w, cx| this.save_note(w, cx))),
                     )
                     .child(
@@ -909,6 +981,73 @@ mod tests {
     use crate::testing::{install, jj_repo, press, scratch};
     use jiji_core::RepoBackend as _;
     use std::{fs, path::Path};
+
+    #[gpui::test]
+    fn a_note_survives_refresh_and_requires_a_new_target_if_its_file_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = scratch("review-draft");
+        let repo = jj_repo(&dir, "review");
+        let root = Path::new(&repo);
+        let backend = jiji_core::JjBackend::default();
+        let story = root.join("story");
+        fs::write(&story, "one\n").unwrap();
+        let model = install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(backend.refresh(root).unwrap(), cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        press(window.into(), "cmd-shift-r", cx);
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let choose = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.review_part(0, Some(1), true, w, cx);
+                    })
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let refresh = |cx: &mut gpui::TestAppContext| {
+            model.update(cx, |m, cx| {
+                m.apply_snapshot(Arc::new(backend.refresh(root).unwrap()), cx)
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |v, _| assert!(v.review.compose.is_some()));
+        };
+        let save = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |_, w, cx| view.update(cx, |v, cx| v.save_note(w, cx)))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        choose(cx);
+        cx.simulate_input(window.into(), "Review ");
+        fs::write(root.join("unrelated"), "separate\n").unwrap();
+        refresh(cx);
+        cx.simulate_input(window.into(), "this");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.review.note.read(cx).text(), "Review this")
+        });
+        fs::write(&story, "different\n").unwrap();
+        refresh(cx);
+        save(cx);
+        view.read_with(cx, |v, cx| {
+            assert!(v.review_status().unwrap().notes.is_empty());
+            assert_eq!(v.review.note.read(cx).text(), "Review this");
+        });
+        choose(cx);
+        save(cx);
+        view.read_with(cx, |v, _| {
+            let status = v.review_status().unwrap();
+            assert_eq!(status.notes[0].body, "Review this");
+            assert_eq!(status.notes[0].path, "story");
+            assert!(v.review.compose.is_none());
+        });
+    }
 
     #[gpui::test]
     fn lost_marks_stay_visible_when_no_current_edit_needs_review(cx: &mut gpui::TestAppContext) {

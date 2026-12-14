@@ -250,6 +250,12 @@ impl DiffState {
         })
     }
 
+    pub(super) fn refreshing(&self, old: &DiffKey) -> bool {
+        self.want
+            .as_ref()
+            .is_some_and(|key| key.same_comparison(old))
+    }
+
     pub(super) fn review_reader(&self) -> Option<(DiffKey, Arc<dyn jiji_core::reader::Reader>)> {
         // A rewrite can remove the last path. Keep the review accessible
         // for notes and decisions that lost their anchors.

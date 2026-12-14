@@ -243,6 +243,16 @@ pub struct Document {
     pub(crate) files: Vec<Patch>,
 }
 
+impl Document {
+    /// Identifies both sides of a file diff, including the source of a rename.
+    pub fn file_identity(&self, path: &str) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.identity.as_str())
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Patch {
     pub path: String,
