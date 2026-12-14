@@ -280,6 +280,8 @@ fn allowed(entry: Entry, key: &str) -> Result<(), String> {
                 | "ctrl-n"
                 | "ctrl-h"
                 | "ctrl-d"
+                | "ctrl-w"
+                | "ctrl-u"
         )
     {
         return Err("That shortcut is reserved for the window or text editing.".into());
@@ -422,6 +424,8 @@ mod tests {
         let palette = EDITABLE[0];
         assert!(map.assign(palette, "cmd-o").is_err());
         assert!(map.assign(palette, "cmd-c").is_err());
+        assert!(map.assign(palette, "ctrl-w").is_err());
+        assert!(map.assign(palette, "ctrl-u").is_err());
         assert!(map.assign(palette, "d").is_err());
         assert!(map.assign(palette, "cmd-badkey").is_err());
         let mapped = map.assign(palette, "cmd-p").unwrap();
