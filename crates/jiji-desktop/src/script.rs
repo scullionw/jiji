@@ -16,6 +16,7 @@
 //!   press=X,Y   hold=X,Y   release=X,Y   (a drag in parts; alt-hold=…)
 //!   scroll=X,Y,DX,DY               key=cmd-k   type=some text
 //!   wait=MS     shot=/abs/path.png a11y=/abs/path.json   resize=W,H   quit
+//!   wait-for=TEXT   (headless builds, in the current accessibility tree)
 //!   motion=on   (motion runs from here; a scripted run starts still)
 //!
 //! A `key` is pressed and released, as a keyboard does: Space and Return
@@ -56,6 +57,8 @@ pub enum Step {
     Key(String),
     Type(String),
     Wait(u64),
+    #[cfg(feature = "headless")]
+    WaitFor(String),
     /// One-based index among currently open workbench windows.
     Window(usize),
     Shot(PathBuf),
@@ -74,6 +77,8 @@ impl Step {
             Step::Move(x, y) => Some((*x, *y)),
             Step::Drag { to, .. } => Some(*to),
             Step::Press(at, _) | Step::Hold(at, _) | Step::Release(at, _) => Some(*at),
+            #[cfg(feature = "headless")]
+            Step::WaitFor(_) => None,
             Step::Key(_)
             | Step::Type(_)
             | Step::Wait(_)
@@ -132,6 +137,11 @@ pub fn parse(script: &str) -> Result<Vec<Step>, String> {
                     .filter(|n| *n > 0)
                     .ok_or_else(|| format!("script step `{op}` expects a window number from 1"))?;
                 steps.push(Step::Window(slot));
+                continue;
+            }
+            #[cfg(feature = "headless")]
+            "wait-for" if !value.trim().is_empty() => {
+                steps.push(Step::WaitFor(value.to_owned()));
                 continue;
             }
             "wait" => {
@@ -435,6 +445,8 @@ async fn run_step(step: Step, window: AnyWindowHandle, cx: &mut AsyncApp) {
             update(cx, &mut |window, _| window.resize(size(px(w), px(h))));
         }
         Step::Motion => cx.update(crate::ui::motion::release),
+        #[cfg(feature = "headless")]
+        Step::WaitFor(_) => unreachable!("readiness is checked before dispatch"),
         Step::Window(_) => unreachable!("target selection happens before dispatch"),
         Step::Quit => cx.update(|cx| cx.quit()),
     }
@@ -482,6 +494,30 @@ pub fn run(steps: Vec<Step>, window: AnyWindowHandle, quit_after: bool, cx: &mut
                 send(moved((-1., -1.), None, Modifiers::default()), window, cx);
                 continue;
             }
+            #[cfg(feature = "headless")]
+            if let Step::WaitFor(text) = step {
+                // The first query activates accessibility. Wait for a matching
+                // frame before sending keys intended for the new view.
+                let start = std::time::Instant::now();
+                loop {
+                    let ready = cx.update_window(window, |_, window, _| {
+                        crate::headless::accessibility(window)
+                            .is_some_and(|tree| tree.contains(&text))
+                    });
+                    if matches!(ready, Ok(true)) {
+                        break;
+                    }
+                    if ready.is_err() || start.elapsed() >= Duration::from_secs(30) {
+                        eprintln!("jiji: did not find {text:?} in the accessibility tree");
+                        if quit_after {
+                            cx.update(|cx| cx.quit());
+                        }
+                        return;
+                    }
+                    frame(cx).await;
+                }
+                continue;
+            }
             let resized = matches!(step, Step::Resize(..));
             pointer = step.pointer_after().or(pointer);
             let kind = match &step {
@@ -527,6 +563,12 @@ mod tests {
         assert_eq!(steps.len(), 6);
         assert_eq!(parse("motion=on").unwrap(), vec![Step::Motion]);
         assert!(parse("motion=maybe").is_err());
+        assert!(parse("wait-for=").is_err());
+        #[cfg(feature = "headless")]
+        assert_eq!(
+            parse("wait-for=1 of 6. Split").unwrap(),
+            vec![Step::WaitFor("1 of 6. Split".into())]
+        );
         assert_eq!(
             parse("a11y=/tmp/tree.json").unwrap(),
             vec![Step::A11y("/tmp/tree.json".into())]

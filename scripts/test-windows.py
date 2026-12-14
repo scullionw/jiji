@@ -25,6 +25,7 @@ def check(root, binary, windowed):
         proc = subprocess.run(args, cwd=root, env={**opts, **env}, timeout=55,
                               text=True, capture_output=True)
         assert proc.returncode == 0 and "no workbench window" not in proc.stderr, proc.stderr[-1600:]
+        assert "jiji: did not find" not in proc.stderr, proc.stderr[-1600:]
 
     origin, a, b = (root / x for x in ("source", "Downtown", "Harbour"))
     run("git", "init", "-q", "-b", "main", origin)
@@ -88,7 +89,7 @@ def check(root, binary, windowed):
 
     exercise("a11y=first-after.json", "window=2", "a11y=second-after.json",
              "window=1", "key=cmd-shift-w", "wait=600", "window=1", "key=cmd-k",
-             "type=walkthrough", "key=enter", "wait=8500", "a11y=split.json",
+             "type=walkthrough", "key=enter", "wait-for=1 of 6. Split", "a11y=split.json",
              "key=o", "a11y=before.json", "key=up", "a11y=tip.json", "key=down",
              "a11y=bottom.json", "key=right", "key=right", "a11y=failing.json",
              "key=right", "a11y=fix.json", "key=right", "key=right", "a11y=done.json",

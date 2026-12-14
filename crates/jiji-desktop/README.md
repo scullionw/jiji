@@ -95,6 +95,11 @@ one: it turns the window's accessibility on, the way VoiceOver's first
 question does, and writes the tree GPUI hands AccessKit — each node's
 role, name, value and states, and which one has focus.
 
+In a headless build, `wait-for=1 of 6. Split` waits until that text appears
+in the current window’s accessibility tree. Use it before sending keys to
+a view that loads in the background. The script stops if the window closes
+or the text has not appeared within 30 seconds.
+
 The `headless` feature turns on GPUI's `test-support`, which is where its
 offscreen renderer lives, so it stays out of ordinary and shipping builds:
 without it `JIJI_HEADLESS` and `shot` are refused, and a script drives the

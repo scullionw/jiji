@@ -43,7 +43,8 @@ def check(root, binary):
                         "--side", "new", "-m", f"Check stop {line - 1}")
     assert len(before["files"][0]["hunks"]) == 4, before
     initial, final = root / "ready.json", root / "updated.json"
-    script = ("wait=1150;key=cmd-shift-r;wait=1000;key=cmd-shift-l;wait=250;"
+    script = ("wait-for=Extend service;key=cmd-shift-r;wait-for=2 of 2 files reviewed;"
+              "key=cmd-shift-l;wait-for=Write a local note;"
               f"type=Draft before rewrite;wait=150;a11y={initial};"
               f"wait=4500;type= and after;key=enter;wait=250;a11y={final}")
     with subprocess.Popen([binary], env=dict(env, JIJI_OPEN_PATH=str(repo), JIJI_CONTROL="1",
