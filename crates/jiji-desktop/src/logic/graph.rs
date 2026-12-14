@@ -575,26 +575,13 @@ impl GraphModel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FocusModel {
     pub graph: GraphModel,
+    /// First settled row. A mutable chain can include a held change
+    /// that is immutable to jj but is still part of the chain.
+    pub base_from: usize,
     /// True when the trunk bookmark points at one of the drawn bases.
     pub trunk_on_base: bool,
     /// Trunk commits the base lacks; 0 when the stack sits on trunk.
     pub behind_trunk: u32,
-}
-
-impl FocusModel {
-    /// The row where the base zone begins: the first node that is settled
-    /// history. The rows before it are the workstream's own chain. A
-    /// change someone else's branch holds is immutable to jj and still
-    /// one of the chain's: it is not filed with the base.
-    pub fn base_from(&self, snapshot: &RepoSnapshot) -> usize {
-        self.graph
-            .rows
-            .iter()
-            .position(
-                |row| matches!(row, GraphRow::Node(node) if snapshot.nodes[node.node].is_settled()),
-            )
-            .unwrap_or(self.graph.rows.len())
-    }
 }
 
 pub fn build_focus_model(snapshot: &RepoSnapshot, workstream: &WorkstreamSummary) -> FocusModel {
@@ -635,8 +622,13 @@ pub fn build_focus_model(snapshot: &RepoSnapshot, workstream: &WorkstreamSummary
         .bookmarks
         .iter()
         .any(|b| b.is_trunk && bases.contains(b.target.as_str()));
+    let base_from = graph
+        .node_rows()
+        .find(|(_, row)| snapshot.nodes[row.node].is_settled())
+        .map_or(graph.rows.len(), |(index, _)| index);
     FocusModel {
         graph,
+        base_from,
         trunk_on_base,
         // The workstream-level count means "base is stale" only when trunk
         // is not the base we are drawing.
@@ -1075,7 +1067,7 @@ mod tests {
         );
         let focus = build_focus_model(&snapshot, &snapshot.workstreams[0]);
         assert_eq!(ids(&focus.graph, &snapshot), ["a2", "a1", "base"]);
-        let split = focus.base_from(&snapshot);
+        let split = focus.base_from;
         assert!(
             matches!(&focus.graph.rows[split], GraphRow::Node(row) if snapshot.nodes[row.node].id == "base"),
             "the base zone starts at trunk, not at the held change"

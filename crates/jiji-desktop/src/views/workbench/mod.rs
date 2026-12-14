@@ -438,7 +438,7 @@ impl WorkbenchView {
             self.refresh_split_selection(&snapshot);
             let model = Rc::new(build_graph_model(&snapshot));
             // A rewrite moves the rows it moved, unless motion is reduced.
-            self.motion = (!cx.reduce_motion())
+            self.motion = (self.mode == WorkbenchMode::Graph && !cx.reduce_motion())
                 .then(|| {
                     motion::Motion::between(
                         (&self.snapshot, &self.model),
@@ -460,6 +460,9 @@ impl WorkbenchView {
         match (self.mode, lane) {
             (WorkbenchMode::Focus, Some(lane)) => {
                 if self.focus_model.as_ref().map(|(id, _)| id) != Some(&lane.id) {
+                    if self.focus_model.is_some() {
+                        self.scroll.set_offset(Default::default());
+                    }
                     self.focus_model = Some((
                         lane.id.clone(),
                         Rc::new(build_focus_model(&self.snapshot, lane)),
@@ -486,15 +489,18 @@ impl WorkbenchView {
     /// Scroll the graph the least distance that puts a change's row fully
     /// in view.
     fn reveal(&mut self, id: &str) {
-        if self.mode != WorkbenchMode::Graph {
-            return;
-        }
-        let Some((index, _)) = self.model.row_of(&self.snapshot, id) else {
+        let Some(model) = self.visible_graph() else {
             return;
         };
-        let tops = self.model.tops(self.density);
-        let top = GRAPH_PAD_Y + tops[index];
-        let bottom = GRAPH_PAD_Y + tops[index + 1];
+        let Some((index, _)) = model.row_of(&self.snapshot, id) else {
+            return;
+        };
+        let tops = model.tops(self.density);
+        let offset = self.focus_model.as_ref().map_or(GRAPH_PAD_Y, |(_, focus)| {
+            graph::focus_offset(index >= focus.base_from)
+        });
+        let top = offset + tops[index];
+        let bottom = offset + tops[index + 1];
         let viewport = self.graph_viewport;
         let mut offset = self.scroll.offset();
         let start: f32 = (-offset.y).into();
@@ -513,13 +519,16 @@ impl WorkbenchView {
         self.scroll.set_offset(offset);
     }
 
+    fn visible_graph(&self) -> Option<&GraphModel> {
+        match self.mode {
+            WorkbenchMode::Graph => Some(&self.model),
+            WorkbenchMode::Focus => self.focus_model.as_ref().map(|(_, focus)| &focus.graph),
+        }
+    }
+
     /// Snapshot nodes the keyboard walks, top to bottom in the current view.
     fn walkable(&self) -> &[usize] {
-        match (&self.focus_model, self.mode) {
-            (Some((_, focus)), WorkbenchMode::Focus) => focus.graph.selectable(),
-            (None, WorkbenchMode::Focus) => &[],
-            _ => self.model.selectable(),
-        }
+        self.visible_graph().map_or(&[], GraphModel::selectable)
     }
 
     /// The ⇧-click range when it is still coherent, and the change the
@@ -561,6 +570,7 @@ impl WorkbenchView {
             return;
         }
         self.mode = mode;
+        self.motion = None;
         self.revealed = None;
         self.scroll.set_offset(gpui::Point::default());
         let name = match mode {
@@ -2565,7 +2575,16 @@ mod tests {
                 ..template.clone()
             })
             .collect();
-        snapshot.workstreams.clear();
+        snapshot.nodes[999].kind = NodeKind::Immutable;
+        snapshot.nodes[999].held = false;
+        snapshot.workstreams = vec![jiji_core::snapshot::WorkstreamSummary {
+            id: "long".into(),
+            title: "Long stack".into(),
+            node_ids: snapshot.nodes[..999].iter().map(|n| n.id.clone()).collect(),
+            bookmark: None,
+            is_active: true,
+            behind_trunk: 0,
+        }];
         snapshot.bookmarks.clear();
         snapshot.working_copy = "change0".into();
         model.update(cx, |model, cx| model.plant_repo(snapshot, cx));
@@ -2603,6 +2622,107 @@ mod tests {
             top,
             super::GRAPH_PAD_Y + 901. * NODE_ROW_HEIGHT_CLASSIC - viewport
         );
+
+        // Focus keeps its own header in the calculation, then makes extra
+        // room for the base heading. Hitboxes exist only for drawn rows.
+        crate::testing::press(window.into(), "w", cx);
+        let (top, viewport) = scrolled(cx);
+        assert_eq!(
+            top,
+            super::graph::focus_offset(false) + 901. * NODE_ROW_HEIGHT_CLASSIC - viewport
+        );
+        let visible = |cx: &mut TestAppContext, id: &str| {
+            workbench(window, cx).read_with(cx, |v, _| {
+                let rows = v.drag.rows.borrow();
+                assert!(rows.len() < 40, "built {} rows", rows.len());
+                let bounds = rows
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .expect("visible row")
+                    .1;
+                assert!(bounds.top() >= v.scroll.bounds().top());
+                assert!(bounds.bottom() <= v.scroll.bounds().bottom());
+            });
+        };
+        visible(cx, "change900");
+        model.update(cx, |m, cx| m.select_node(Some("change998".into()), cx));
+        cx.run_until_parked();
+        crate::testing::press(window.into(), "down", cx);
+        let (top, viewport) = scrolled(cx);
+        assert_eq!(
+            top,
+            super::graph::focus_offset(true) + 1000. * NODE_ROW_HEIGHT_CLASSIC - viewport
+        );
+        visible(cx, "change999");
+        workbench(window, cx).update(cx, |v, cx| v.set_density(RowDensity::Compact, cx));
+        cx.run_until_parked();
+        visible(cx, "change999");
+        model.update(cx, |m, cx| m.select_node(Some("change0".into()), cx));
+        cx.run_until_parked();
+        assert_eq!(scrolled(cx).0, 0.);
+        visible(cx, "change0");
+    }
+
+    #[gpui::test]
+    fn a_large_set_of_sibling_lanes_is_windowed_and_the_last_lane_can_take_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = crate::testing::scratch("focus-many");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let mut snapshot = jiji_core::mock::mock_snapshot(Path::new(&repo));
+        let template = snapshot.nodes[1].clone();
+        snapshot.bookmarks.clear();
+        snapshot.nodes.clear();
+        snapshot.workstreams.clear();
+        for i in 0..300 {
+            let id = format!("change{i}");
+            snapshot.nodes.push(jiji_core::snapshot::GraphNode {
+                id: id.clone(),
+                change_id: id.clone(),
+                commit_id: format!("commit{i}"),
+                description: format!("Change {i}"),
+                parents: vec![],
+                elided_parents: vec![],
+                bookmarks: vec![],
+                ..template.clone()
+            });
+            snapshot
+                .workstreams
+                .push(jiji_core::snapshot::WorkstreamSummary {
+                    id: format!("lane{i}"),
+                    title: format!("Lane {i}"),
+                    node_ids: vec![id],
+                    bookmark: None,
+                    is_active: i == 0,
+                    behind_trunk: 0,
+                });
+        }
+        snapshot.working_copy = "change0".into();
+        model.update(cx, |m, cx| m.plant_repo(snapshot, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        crate::testing::press(window.into(), "w", cx);
+        let view = workbench(window, cx);
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("focus-sibling-1").is_some());
+        assert!(visual.debug_bounds("focus-sibling-299").is_none());
+        view.update(&mut visual, |view, cx| {
+            let max = view.scroll.max_offset();
+            view.scroll.set_offset(point(px(0.), -max.y));
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("focus-sibling-1").is_none());
+        let last = visual
+            .debug_bounds("focus-sibling-299")
+            .expect("last sibling");
+        visual.simulate_click(last.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        view.read_with(&visual, |view, _| {
+            assert_eq!(view.focus_model.as_ref().unwrap().0, "lane299");
+            assert_eq!(view.scroll.offset().y, px(0.));
+        });
+        assert!(visual.debug_bounds("focus-sibling-0").is_some());
     }
 
     /// Whether `handle` has the keys in `window`.

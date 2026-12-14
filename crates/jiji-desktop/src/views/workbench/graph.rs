@@ -18,7 +18,7 @@ use super::motion::Motion;
 use super::{ShownDiff, WorkbenchView};
 use crate::app::WorkbenchMode;
 use crate::logic::graph::{
-    emphasized_stream, full_lanes_for, gutter_width, lane_of, lane_tier, rail_x,
+    emphasized_stream, full_lanes_for, gutter_width, lane_of, lane_slot, lane_tier, rail_x,
     resolve_focused_workstream, row_bookmarks, row_gutter_width, rows_in_view, sync_glyph,
     ElisionRow, GraphModel, GraphRow, LaneTier, NodeRow, Rail, RowDensity, ELISION_ROW_HEIGHT,
 };
@@ -163,6 +163,24 @@ const REF_MAX: f32 = 148.;
 const REF_MIN: f32 = 44.;
 /// A label's padding and hairlines.
 const LABEL_PAD: f32 = 12.;
+
+const FOCUS_HEADER: f32 = 36.;
+const FOCUS_PAD: f32 = 4.;
+const BASE_HEADER: f32 = 24.;
+const BASE_WARNING: f32 = 28.;
+const SIBLING_HEADER: f32 = 28.;
+const SIBLING_PAD: f32 = 12.;
+const SIBLING_HEIGHT: f32 = 48.;
+
+/// Extra height above a focus row, shared between rendering and keyboard reveal.
+pub(super) fn focus_offset(base: bool) -> f32 {
+    let start = FOCUS_HEADER + FOCUS_PAD;
+    if base {
+        start + FOCUS_PAD + 1. + BASE_HEADER
+    } else {
+        start
+    }
+}
 
 /// Rows a rewrite took away keep their own element ids while they fold,
 /// apart from the rows drawn in their place.
@@ -2126,17 +2144,33 @@ impl WorkbenchView {
         }
     }
 
-    fn rows(
+    /// One section of the focused graph. Keep its intrinsic height even
+    /// if it has scrolled completely past the top of the pane.
+    fn focus_rows(
         &self,
-        rows: &[GraphRow],
-        key_base: usize,
+        graph: &GraphModel,
+        section: std::ops::Range<usize>,
+        offset: f32,
         style: &RowStyle,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        rows.iter()
-            .enumerate()
-            .map(|(ix, row)| self.row(row, key_base + ix, style, cx))
-            .collect()
+    ) -> Div {
+        let tops = graph.tops(self.density);
+        let start = tops[section.start];
+        let height = tops[section.end] - start;
+        let scroll_top = f32::from(-self.scroll.offset().y) - offset;
+        let visible = rows_in_view(tops, scroll_top, self.graph_viewport);
+        let mut block = div().relative().w_full().h(px(height)).flex_shrink_0();
+        for index in visible.start.max(section.start)..visible.end.min(section.end) {
+            block = block.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(tops[index] - start))
+                    .child(self.row(&graph.rows[index], index, style, cx)),
+            );
+        }
+        block
     }
 
     fn note(&self, text: impl IntoElement, cx: &App) -> Div {
@@ -2314,7 +2348,7 @@ impl WorkbenchView {
         let t = theme(cx);
         let snapshot = self.snapshot.clone();
         let focused = self.app.read(cx).ui().focused_workstream.clone();
-        let lane = resolve_focused_workstream(&snapshot, focused.as_deref()).cloned();
+        let lane = resolve_focused_workstream(&snapshot, focused.as_deref());
         let (Some(lane), Some((_, focus))) = (lane, self.focus_model.clone()) else {
             return div().size_full().child(empty_state(
                 IconName::Workbench,
@@ -2339,11 +2373,16 @@ impl WorkbenchView {
         // zone below. A change someone else's branch holds is immutable
         // to jj and is still the workstream's own: it stays in the chain,
         // and is not filed under "Trunk".
-        let split_at = focus.base_from(&snapshot);
-        let chain = self.rows(&focus.graph.rows[..split_at], 0, &style, cx);
-        let base = self.rows(&focus.graph.rows[split_at..], split_at, &style, cx);
+        let split_at = focus.base_from;
+        let rows = focus.graph.rows.len();
+        let chain = self.focus_rows(&focus.graph, 0..split_at, focus_offset(false), &style, cx);
         let gutter = style.gutter;
-        let slot = lane_of(&snapshot, &lane.id).unwrap_or(0);
+        let active = snapshot
+            .workstreams
+            .iter()
+            .position(|w| w.id == lane.id)
+            .unwrap_or(0);
+        let slot = lane_slot(active);
 
         let mut meta = h_flex()
             .flex_shrink_0()
@@ -2359,7 +2398,7 @@ impl WorkbenchView {
             );
         }
         let mut head = h_flex()
-            .h(px(36.))
+            .h(px(FOCUS_HEADER))
             .gap(px(8.))
             .pl(px(8.))
             .pr(px(12.))
@@ -2395,16 +2434,20 @@ impl WorkbenchView {
             .border_b_1()
             .border_color(t.border2)
             .child(head.child(meta))
-            .child(v_flex().py(px(4.)).children(chain));
-        if !base.is_empty() {
+            .child(v_flex().py(px(FOCUS_PAD)).child(chain));
+        let mut lane_end =
+            focus_offset(split_at < rows) + focus.graph.tops(self.density)[rows] + FOCUS_PAD + 1.;
+        if split_at < rows {
+            let base =
+                self.focus_rows(&focus.graph, split_at..rows, focus_offset(true), &style, cx);
             let mut zone = v_flex()
                 .border_t_1()
                 .border_color(t.border2)
                 .bg(t.recess)
-                .pb(px(4.))
+                .pb(px(FOCUS_PAD))
                 .child(
                     h_flex()
-                        .h(px(24.))
+                        .h(px(BASE_HEADER))
                         .child(div().w(px(gutter)).flex_shrink_0())
                         .child(
                             div()
@@ -2418,36 +2461,36 @@ impl WorkbenchView {
                                 }),
                         ),
                 )
-                .children(base);
+                .child(base);
             if focus.behind_trunk > 0 && !snapshot.trunk_bookmark.is_empty() {
+                lane_end += BASE_WARNING;
+                let message = format!(
+                    "{} is {} ahead of this base",
+                    snapshot.trunk_bookmark,
+                    counted(focus.behind_trunk as usize, "change")
+                );
                 zone = zone.child(
-                    div()
+                    h_flex()
+                        .id("base-warning")
+                        .h(px(BASE_WARNING))
                         .pl(px(46.))
                         .pr(px(16.))
-                        .py(px(4.))
                         .text_size(px(TEXT_S))
                         .text_color(t.warn)
-                        .child(format!(
-                            "{} is {} ahead of this base",
-                            snapshot.trunk_bookmark,
-                            counted(focus.behind_trunk as usize, "change")
-                        )),
+                        .tooltip(tooltip(message.clone()))
+                        .child(truncated(message)),
                 );
             }
             lane_block = lane_block.child(zone);
         }
 
-        let mut body = v_flex().w_full().pb(px(12.)).child(lane_block);
-        let siblings: Vec<&WorkstreamSummary> = snapshot
-            .workstreams
-            .iter()
-            .filter(|w| w.id != lane.id)
-            .collect();
-        if !siblings.is_empty() {
+        let mut body = v_flex().w_full().pb(px(SIBLING_PAD)).child(lane_block);
+        let count = snapshot.workstreams.len() - 1;
+        if count > 0 {
             body = body.child(
                 h_flex()
-                    .h(px(28.))
-                    .mt(px(12.))
+                    .h(px(SIBLING_HEADER))
+                    .mt(px(SIBLING_PAD))
                     .px(px(12.))
                     .gap(px(6.))
                     .text_size(px(TEXT_XS))
@@ -2458,12 +2501,31 @@ impl WorkbenchView {
                         div()
                             .font_family(t.mono.clone())
                             .font_weight(FontWeight::NORMAL)
-                            .child(siblings.len().to_string()),
+                            .child(count.to_string()),
                     ),
             );
-            for (ix, sibling) in siblings.into_iter().enumerate() {
-                body = body.child(self.sibling_lane(sibling, ix, cx));
+            let top = lane_end + SIBLING_PAD + SIBLING_HEADER;
+            let max = (count as f32 * SIBLING_HEIGHT + SIBLING_PAD - self.graph_viewport).max(0.);
+            let scroll = (f32::from(-self.scroll.offset().y) - top).min(max);
+            let first = (scroll / SIBLING_HEIGHT).floor() as usize;
+            let last = ((scroll + self.graph_viewport) / SIBLING_HEIGHT).ceil() as usize;
+            let mut other = div()
+                .relative()
+                .w_full()
+                .h(px(count as f32 * SIBLING_HEIGHT))
+                .flex_shrink_0();
+            for i in first.saturating_sub(1)..count.min(last + 1) {
+                let index = i + usize::from(i >= active);
+                other = other.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(i as f32 * SIBLING_HEIGHT))
+                        .child(self.sibling_lane(&snapshot.workstreams[index], index, cx)),
+                );
             }
+            body = body.child(other);
         }
         div().w_full().child(body)
     }
@@ -2475,7 +2537,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
-        let color = t.lane(lane_of(&self.snapshot, &workstream.id).unwrap_or(0));
+        let color = t.lane(lane_slot(key));
         let count = workstream.node_ids.len();
         // The line in miniature: a short run of track with up to three
         // stations on it.
@@ -2535,6 +2597,10 @@ impl WorkbenchView {
         let id = workstream.id.clone();
         h_flex()
             .id(("sibling", key))
+            .debug_selector(move || format!("focus-sibling-{key}"))
+            .role(Role::Button)
+            .aria_label(format!("Focus {} · {meta}", workstream.title))
+            .h(px(SIBLING_HEIGHT))
             .w_full()
             .gap(px(10.))
             .px(px(12.))
@@ -2545,11 +2611,12 @@ impl WorkbenchView {
             .on_mouse_down(MouseButton::Left, |_, _, _| {})
             .child(mini)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(line)
-                    .child(div().text_size(px(TEXT_XS)).text_color(t.text3).child(meta)),
+                v_flex().flex_1().min_w_0().child(line).child(
+                    div()
+                        .text_size(px(TEXT_XS))
+                        .text_color(t.text3)
+                        .child(truncated(meta)),
+                ),
             )
             .child(icon(IconName::ChevronRight, 14., t.text3))
     }

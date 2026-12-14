@@ -21,6 +21,11 @@ the selected query, plus anchors. **Load older changes** extends the
 window in steps of 1,000. Refresh and edits keep that window. Selecting
 a different view or closing the repository resets it.
 
+Use **Focus** to read one workstream, including its base. Arrow keys
+follow that stack, scrolling the selected change into view. Choose
+another workstream below the base to switch stacks. Both the graph and
+Focus build only the rows near the viewport.
+
 ## Windows and tabs
 
 Use **⌘N** for a new window, **⌘T** for a tab, **⌘W** to close a tab and
