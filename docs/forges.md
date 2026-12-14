@@ -141,7 +141,11 @@ work locally. Remote uploads stay on Gerrit.
 Before a first upload on another machine, or after an interrupted upload,
 check an existing change with `jiji gerrit update -r @ --number 301 --dry-run`.
 Jiji cannot detect an unknown review by number until the server reports
-its link or you supply the number. If a server hides patch-set refs,
+its link or you supply the number. If a first upload failed and no number
+was recorded, search Gerrit for each unverified `Change-Id` in the preview.
+Only when no review exists, use **Retry after checking Gerrit** or
+`jiji gerrit upload --retry-unverified`. Known patch sets still require
+verification. If a server hides patch-set refs,
 Jiji cannot verify them. Use the service to inspect the request. The
 integration test `python3 scripts/test-gerrit.py` uses the real jj CLI
 and a disposable Git receive hook. It does not cover live Gerrit access

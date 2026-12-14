@@ -28,7 +28,13 @@ pub struct Args {
 #[derive(Debug, clap::Subcommand)]
 pub enum Gerrit {
     /// Preview or send a linear stack with jj gerrit upload
-    Upload(Args),
+    Upload {
+        #[command(flatten)]
+        args: Args,
+        /// Retry an unverified first upload after confirming no change exists on Gerrit
+        #[arg(long)]
+        retry_unverified: bool,
+    },
     /// Apply a verified patch set to a local change and rebase descendants
     Update {
         #[command(flatten)]
@@ -46,14 +52,23 @@ pub enum Gerrit {
 }
 
 pub(super) fn execute(vcs: &LocalVcs, command: Gerrit, out: &mut Output) -> Result<i32> {
-    let (args, action, version, replace) = match command {
-        Gerrit::Upload(args) => (args, Action::Upload, None, false),
+    let (args, action, version, replace, retry) = match command {
+        Gerrit::Upload {
+            args,
+            retry_unverified,
+        } => (args, Action::Upload, None, false, retry_unverified),
         Gerrit::Update {
             args,
             number,
             patch_set,
             replace_local,
-        } => (args, Action::Update { number }, patch_set, replace_local),
+        } => (
+            args,
+            Action::Update { number },
+            patch_set,
+            replace_local,
+            false,
+        ),
     };
     let _lock = if args.dry_run {
         None
@@ -125,6 +140,11 @@ pub(super) fn execute(vcs: &LocalVcs, command: Gerrit, out: &mut Output) -> Resu
             plan.blockers
                 .push("Check --dry-run, then pass --replace-local to replace local edits.".into());
         }
+    }
+    if plan.unverified_first_upload && !retry {
+        plan.blockers.push(
+            "After checking that no review exists for each unverified Change-Id, pass --retry-unverified.".into()
+        );
     }
     if plan.up_to_date {
         text.push_str("Already up to date.\n");

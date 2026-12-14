@@ -68,7 +68,19 @@ def exercise(root, binary, desktop):
     dry = cli("upload", "--dry-run")
     assert len(dry["plan"]["changes"]) == 2 and dry["outcome"] is None
     assert git("show-ref") == before
-    first = cli("upload")
+    # Reject the first push before Gerrit creates any change number. A
+    # transport failure is ambiguous, so retry always requires confirmation.
+    reject = bare / "hooks/pre-receive"
+    reject.write_text("#!/bin/sh\nexit 1\n")
+    reject.chmod(0o755)
+    failed = subprocess.run([binary, "gerrit", "upload"], cwd=repo, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert failed.returncode and "upload failed" in failed.stderr, failed
+    reject.unlink()
+    blocked = cli("upload", expected=3)["plan"]
+    assert blocked["unverified_first_upload"] and "--retry-unverified" in blocked["blockers"][0]
+    assert git("show-ref") == before
+    first = cli("upload", "--retry-unverified")
     assert len(first["outcome"]["links"]) == 2 and not first["outcome"]["warnings"]
     again = cli("upload")
     assert again["plan"]["up_to_date"] and again["outcome"] is None
@@ -83,6 +95,7 @@ def exercise(root, binary, desktop):
     git("update-ref", "refs/changes/01/301/2", second)
     advanced = git("show-ref")
     assert cli("upload", expected=3)["plan"]["blockers"]
+    assert cli("upload", "--retry-unverified", expected=3)["plan"]["blockers"]
     assert git("show-ref") == advanced
     if desktop:
         evidence = root / "gerrit-preview.json"
@@ -109,6 +122,8 @@ def exercise(root, binary, desktop):
     assert cli("upload", expected=3)["plan"]["blockers"]
     assert cli(*target, expected=3)["plan"]["incoming"]["replaces_local"]
     assert cli(*target, "--replace-local")["outcome"]["operation"]
+    assert (repo / "rules").read_text() == "weekdays\n"
+    assert (repo / "tests").read_text() == "keep this file\n"
     # Wrong identity must not be accepted, even without local receipts.
     env["JIJI_DATA_DIR"] = str(root / "another client")
     wrong = subprocess.run([binary, "gerrit", *target, "--number", "302", "--dry-run"],

@@ -273,6 +273,7 @@ fn prepare(
         blockers: vec![],
         warnings: vec![],
         up_to_date: false,
+        unverified_first_upload: false,
     };
     let mut incoming = None;
     match request.action {
@@ -309,7 +310,15 @@ fn prepare(
                     }
                 }
                 if receipts.get(&c.gerrit_id).is_some_and(|r| r.uncertain) {
-                    plan.blockers.push(format!("The last upload of {} was not verified. Update from Gerrit using its change number before uploading again.", &c.change[..8]));
+                    if c.known.is_some() {
+                        plan.blockers.push(format!("The last upload of {} was not verified. Update from Gerrit before uploading again.", &c.change[..8]));
+                    } else {
+                        plan.unverified_first_upload = true;
+                        plan.warnings.push(format!(
+                            "Search Gerrit for {}. If it exists, update by number. Retry only if no change was created.",
+                            c.gerrit_id
+                        ));
+                    }
                 }
             }
             if plan.changes.iter().any(|c| c.known.is_none()) {
@@ -484,16 +493,35 @@ pub(super) fn run(
             || incoming.description != current.description()
         {
             let mut tx = repo.start_transaction();
-            let rewritten = tx
+            let mut builder = tx
                 .repo_mut()
                 .rewrite_commit(current)
                 .block_on()
                 .set_tree(tree)
                 .set_description(incoming.description.clone())
-                .set_author(remote.author().clone())
-                .write()
-                .block_on()
-                .map_err(mutation_err)?;
+                .set_author(remote.author().clone());
+            // Undo leaves the previous application in the index. Reapplying
+            // the very same patch in one Git timestamp tick would recreate
+            // that commit, which jj forbids as a new rewrite.
+            if let Some(previous) = fresh
+                .receipts
+                .get(&change.gerrit_id)
+                .filter(|r| r.patch.as_ref() == Some(&patch))
+                .and_then(|r| resolve(&repo, r.local.as_deref()?).ok())
+                .filter(|c| {
+                    c.change_id() == current.change_id()
+                        && c.parent_ids() == current.parent_ids()
+                        && c.tree().tree_ids() == builder.tree_ids()
+                        && c.description() == builder.description()
+                })
+            {
+                let mut committer = builder.committer().clone();
+                let last = previous.committer().timestamp.timestamp.0;
+                let time = &mut committer.timestamp.timestamp.0;
+                *time = (*time).max(last.saturating_add(1000));
+                builder = builder.set_committer(committer);
+            }
+            let rewritten = builder.write().block_on().map_err(mutation_err)?;
             cancelled(cancel)?;
             let result = finish_mutation(&mut ws, &repo, tx, summary.clone())?;
             operation = Some(short_operation_id(result.op_id()));

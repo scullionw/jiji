@@ -460,6 +460,7 @@ impl Render for Gerrit {
                 let label = match &plan.incoming {
                     Some(incoming) if incoming.replaces_local => "Replace local edits",
                     Some(_) => "Apply patch set",
+                    None if plan.unverified_first_upload => "Retry after checking Gerrit",
                     None => "Upload stack",
                 };
                 bar = bar.child(
@@ -475,8 +476,11 @@ impl Render for Gerrit {
                     && event.keystroke.key == "enter"
                 {
                     cx.stop_propagation();
-                    if this.preview.is_some() {
-                        this.apply(cx);
+                    if let Some(plan) = &this.preview {
+                        // A retry needs an explicit click on the confirmation.
+                        if !plan.unverified_first_upload {
+                            this.apply(cx);
+                        }
                     } else {
                         this.check(cx);
                     }

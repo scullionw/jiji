@@ -67,6 +67,8 @@ pub struct Preview {
     pub blockers: Vec<String>,
     pub warnings: Vec<String>,
     pub up_to_date: bool,
+    /// No patch number was recorded. Confirm absence on Gerrit before a retry.
+    pub unverified_first_upload: bool,
     #[serde(skip)]
     pub(crate) project: String,
 }
