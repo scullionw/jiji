@@ -77,6 +77,8 @@ jiji clone "/path/to/a local repo" ./another-copy --json
 The last argument is optional. Jiji creates a new folder under an existing
 parent, runs Git without submodules, and sets up a colocated jj workspace.
 Credentials come from Git. Keep passwords and tokens out of the URL.
+Clone and PR checkout run noninteractively. For SSH, verify the host key
+and add your key to the SSH agent before starting.
 Choose **Clone** on a new tab for the same workflow in the app. Check the
 destination before choosing **Clone and open**. Existing paths are refused,
 including empty directories. `JIJI_OFFLINE=1` allows local sources only.

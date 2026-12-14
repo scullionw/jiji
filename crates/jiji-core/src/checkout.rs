@@ -168,7 +168,7 @@ pub fn clone_into(
     if !output.success() {
         // Git diagnostic output can contain credentials from helpers and
         // rewritten URLs. Never embed it in user-visible error reports.
-        return Err(error("Git could not clone the repository. Check the address, access and disk space. Authenticate with Git first for private repositories."));
+        return Err(error("Git could not clone the repository. Check the address, access and disk space. Authenticate with Git first. For SSH, verify the host key and load your key into the agent."));
     }
     if work.join(".jj").symlink_metadata().is_ok() {
         return Err(error("The cloned tree contains a reserved .jj entry."));

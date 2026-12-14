@@ -150,10 +150,26 @@ pub(crate) fn stop(child: &mut Child) {
 }
 
 pub(crate) fn isolate(command: &mut Command) {
+    // Git can start ssh, which opens /dev/tty even with stdin redirected.
+    // A background process group would stop on that read until our timeout.
+    let noninteractive_git = command.get_envs().any(|(key, value)| {
+        key == "GIT_TERMINAL_PROMPT" && value == Some(std::ffi::OsStr::new("0"))
+    });
+    if noninteractive_git {
+        command.env("SSH_ASKPASS_REQUIRE", "never");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        if noninteractive_git {
+            // SAFETY: setsid is async-signal-safe. It also gives the child
+            // its own process group, as required by stop().
+            unsafe {
+                command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
+            }
+        } else {
+            command.process_group(0);
+        }
     }
     #[cfg(windows)]
     {

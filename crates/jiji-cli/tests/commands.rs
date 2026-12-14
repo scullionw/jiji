@@ -59,6 +59,47 @@ fn offline_failure_does_not_create_a_repo_or_lock_files() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_background_clone_cannot_ask_for_a_password_on_the_callers_terminal() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().join("ssh");
+    std::fs::write(
+        &ssh,
+        r#"#!/bin/sh
+if (exec 3</dev/tty) 2>/dev/null; then
+    echo tty > "$HOME/prompt"
+else
+    echo "$SSH_ASKPASS_REQUIRE" > "$HOME/prompt"
+fi
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_jiji"))
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("JIJI_OFFLINE", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_SSH_COMMAND")
+        .env("GIT_SSH_VARIANT", "ssh")
+        .env("GIT_SSH", ssh)
+        .args(["clone", "git@example.invalid:project.git", "out"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("prompt"))
+            .unwrap()
+            .trim(),
+        "never"
+    );
+    assert!(!dir.path().join("out").exists());
+}
+
 #[test]
 fn command_names_take_precedence_over_same_named_directories() {
     let dir = tempfile::tempdir().unwrap();

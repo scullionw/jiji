@@ -73,7 +73,7 @@ impl Git {
         }
         if !out.success() {
             return Err(mutation_err(if self.network {
-                "Git could not read the review ref. Check the remote, request number and Git credentials."
+                "Git could not read the review ref. Check the remote, request number and Git credentials. For SSH, verify the host key and load your key into the agent."
             } else {
                 "Only local Git remotes are available in offline mode."
             }));
