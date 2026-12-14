@@ -4487,7 +4487,8 @@ fn finish_mutation_by(
     // Each operation names its workspace, as the CLI's do, so that undo and
     // redo in another workspace refuse it.
     tx.set_workspace_name(by);
-    let new_repo = pollster::block_on(tx.commit(op_description)).map_err(mutation_err)?;
+    let new_repo = pollster::block_on(tx.commit(op_description))
+        .map_err(|err| mutation_err(error_chain(&err)))?;
     committed();
 
     if wc_moved {
