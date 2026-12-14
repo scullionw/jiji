@@ -77,6 +77,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .success())
     };
     git(&["init", "-q", "-b", "main"]);
+    // A commit can start a detached repack in the middle of setup, leaving
+    // the base packed and the working copy loose on high-file-count cases.
+    // Configure only the disposable repository we just created.
+    git(&["config", "maintenance.auto", "false"]);
+    git(&["config", "gc.auto", "0"]);
     let text_files = if case == "media" { 1 } else { files };
     if case == "history" {
         fixtures::history(root)?;
@@ -166,21 +171,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let snap = setup.refresh(root)?;
     drop(setup);
-    if packed {
-        // Remove redundant loose copies only in the disposable fixture
-        // we just created. Verify the packed case can't read a loose blob.
-        git(&["repack", "-a", "-d", "-q"]);
+    let prepare_storage = || -> std::io::Result<()> {
+        if packed {
+            git(&["repack", "-a", "-d", "-q"]);
+        }
         let count = Command::new("git")
             .args(["count-objects", "-v"])
+            .env("LC_ALL", "C")
             .current_dir(root)
             .output()?;
         assert!(count.status.success());
-        let storage = String::from_utf8(count.stdout)?;
-        assert!(storage.lines().any(|line| line == "count: 0"), "{storage}");
-        assert!(storage
-            .lines()
-            .any(|line| line.starts_with("packs: ") && line != "packs: 0"));
-    }
+        let storage = String::from_utf8_lossy(&count.stdout);
+        let objects = |prefix: &str| {
+            storage
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("Missing {prefix} in {storage}"))
+        };
+        assert_eq!(objects("count: ") > 0, !packed, "{storage}");
+        assert_eq!(objects("in-pack: ") > 0, packed, "{storage}");
+        Ok(())
+    };
+    prepare_storage()?;
     let mut backend = JjBackend::default();
     let mut expected = vec![snap.working_copy.clone()];
     // The stack has a known, linear ancestry. Navigation must actually
@@ -360,6 +373,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tip = backend.refresh(root)?.working_copy;
         }
         expected.push(tip);
+        // The desktop opens this repository after both descendants exist.
+        prepare_storage()?;
     }
     println!(
         "{}",

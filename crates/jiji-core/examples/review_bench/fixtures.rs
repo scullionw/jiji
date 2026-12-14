@@ -53,7 +53,19 @@ pub fn history(root: &Path) -> io::Result<()> {
             title.len(),
         )?;
     }
-    stream(root, "git", &["fast-import", "--quiet"], &commands)
+    // Keep all 1,499 commits, trees and blobs loose until the benchmark
+    // explicitly requests a repack.
+    stream(
+        root,
+        "git",
+        &[
+            "-c",
+            "fastimport.unpackLimit=10000",
+            "fast-import",
+            "--quiet",
+        ],
+        &commands,
+    )
 }
 
 /// Exercise the minified-code path with one changed token near the center.
