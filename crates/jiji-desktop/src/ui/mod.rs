@@ -6,6 +6,7 @@ pub mod a11y;
 mod button;
 mod files;
 pub mod focus;
+mod graph;
 pub mod icon;
 pub mod input;
 mod label;
@@ -33,6 +34,7 @@ pub use self::a11y::NodeExt;
 pub use self::button::{btn, checkbox, icon_btn, kbd, segmented, Btn, Segment};
 pub use self::files::{file_glyph, file_icon, file_name, status_glyph};
 pub use self::focus::{keyboard_on, ring, Tabbable};
+pub use self::graph::GraphLine;
 pub use self::icon::{icon, IconName};
 pub use self::input::{InputEvent, TextInput};
 pub use self::marks::{line_of, mark_for, node_mark, Mark};
@@ -61,12 +63,19 @@ use crate::theme::theme;
 /// in a column hold still as they change.
 pub trait Tabular: Styled {
     fn tabular(mut self) -> Self {
-        self.text_style().font_features = Some(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+        self.text_style().font_features = Some(tabular_features());
         self
     }
 }
 
 impl<E: Styled> Tabular for E {}
+
+fn tabular_features() -> FontFeatures {
+    static FEATURES: std::sync::OnceLock<FontFeatures> = std::sync::OnceLock::new();
+    FEATURES
+        .get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+        .clone()
+}
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()

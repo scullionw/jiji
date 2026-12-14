@@ -1470,123 +1470,7 @@ impl WorkbenchView {
             height,
         );
 
-        // jj's change id: the shortest unique prefix in full ink, the rest
-        // receding — the part you would actually type stands out.
-        let short = |text: &str, from: usize, to: usize| -> String {
-            text.chars().skip(from).take(to - from).collect()
-        };
-        let ids: AnyElement = if node.is_divergent {
-            // jj's ?? state: the change id names several commits, so it
-            // renders alarmed and the commit id becomes the row's real
-            // identity.
-            h_flex()
-                .id(("divergent", key))
-                .flex_shrink_0()
-                .gap(px(8.))
-                .font_family(t.mono.clone())
-                .text_size(px(TEXT_S))
-                .tooltip(tooltip(format!(
-                    "Divergent change: several visible commits share {} — this copy is commit {}",
-                    node.change_id, node.commit_id
-                )))
-                .child(
-                    h_flex()
-                        .text_color(t.danger)
-                        .child(short(&node.change_id, 0, 8))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("??")),
-                )
-                .child(
-                    div()
-                        .text_color(t.text3)
-                        .child(short(&node.commit_id, 0, 8)),
-                )
-                .into_any_element()
-        } else {
-            // The part you would type wears the line's color, the way jj
-            // colors it in a terminal; history keeps it neutral.
-            let ink = if is_base {
-                t.text2
-            } else if hot || selected {
-                lane_color
-            } else {
-                Theme::blend(lane_color, 0.78, t.text2)
-            };
-            h_flex()
-                .flex_shrink_0()
-                .font_family(t.mono.clone())
-                .text_size(px(TEXT_S))
-                .text_color(t.text3)
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(ink)
-                        .child(short(&node.id, 0, 2)),
-                )
-                .child(short(&node.id, 2, 8))
-                .into_any_element()
-        };
-
-        let ids = if row.is_working_copy {
-            let from = node.id.clone();
-            h_flex()
-                .flex_shrink_0()
-                .gap(px(4.))
-                .child(
-                    label_box(t.working_copy, Theme::fade(t.working_copy, 0.4))
-                        .id(("drag-wc", key))
-                        .debug_selector(|| "drag-working-copy".into())
-                        .font_family(t.mono.clone())
-                        .child("@")
-                        .cursor(gpui::CursorStyle::OpenHand)
-                        .tooltip(tooltip("Drag to edit another change"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.press_drag(
-                                    &from,
-                                    event.position,
-                                    crate::logic::dnd::Payload::WorkingCopy,
-                                );
-                            }),
-                        ),
-                )
-                .child(ids)
-                .into_any_element()
-        } else {
-            ids
-        };
         let title = summary_of(&node.description);
-        let mut desc = div()
-            .id(("subject", key))
-            .when(!title.is_empty(), |el| {
-                el.tooltip(tooltip(title.to_owned()))
-            })
-            .min_w(px(40.))
-            .flex_shrink_1()
-            .text_size(px(if classic { TEXT_L } else { TEXT_M }));
-        desc = if title.is_empty() {
-            desc.text_color(t.text3)
-                .italic()
-                .child(truncated("No description yet"))
-        } else {
-            desc.text_color(if is_base {
-                t.text3
-            } else if hot || selected {
-                t.text1
-            } else {
-                t.text2
-            })
-            .when(classic && !is_base, |el| {
-                el.font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-            })
-            .child(truncated(title.to_owned()))
-        };
-
         let is_compare_base = style
             .comparison
             .is_some_and(|shown| shown.from.as_deref() == Some(node.id.as_str()));
@@ -1864,41 +1748,7 @@ impl WorkbenchView {
             (labels.left() - 6.).min(76.)
         };
         let show_author = style.authors || (classic && author_room >= 34.);
-        let tags = labels.into_row(("more-refs", key), t);
-
-        // The description owns the row: long author names give way first,
-        // and in a squeezed pane the author leaves for the tooltip.
-        let meta = h_flex()
-            .id(("meta", key))
-            .flex_shrink_0()
-            .gap(px(6.))
-            .text_size(px(TEXT_XS))
-            .text_color(t.text3)
-            .tooltip(tooltip(format!(
-                "{} · {}",
-                node.author,
-                absolute_time(&node.timestamp)
-            )))
-            .when(show_author, |meta| {
-                meta.child(
-                    div()
-                        .max_w(px(author_room))
-                        .child(truncated(node.author.clone())),
-                )
-            })
-            .child(
-                div()
-                    .min_w(px(24.))
-                    .flex()
-                    .justify_end()
-                    .tabular()
-                    .child(short_age(&node.timestamp)),
-            );
-        // What pushes the meta to the row's far edge. (A spacer, not an
-        // auto margin: the layout engine drops a row's gaps when an auto
-        // margin absorbs free space.)
-        let spacer = || div().flex_1().min_w_0();
-
+        let author_time = format!("{} · {}", node.author, absolute_time(&node.timestamp));
         let id = node.id.clone();
         let focus = self.graph_focus.clone();
         let anchor = style.anchor.as_deref() == Some(node.id.as_str());
@@ -1909,11 +1759,7 @@ impl WorkbenchView {
             .id(("node", key))
             .role(Role::ListBoxOption)
             .aria_label(row_name(node, title, row.is_working_copy, is_base))
-            .aria_description(format!(
-                "{} · {}",
-                node.author,
-                absolute_time(&node.timestamp)
-            ))
+            .aria_description(author_time.clone())
             .aria_selected(selected)
             .when(style.keys.focused && anchor, |el| {
                 el.aria_active_descendant()
@@ -1994,6 +1840,176 @@ impl WorkbenchView {
             el = el.child(lead_bar(cx));
         }
         el = el.child(gutter);
+        let short = |text: &str, from: usize, to: usize| -> String {
+            text.chars().skip(from).take(to - from).collect()
+        };
+        let prefix_color = if is_base {
+            t.text2
+        } else if hot || selected {
+            lane_color
+        } else {
+            Theme::blend(lane_color, 0.78, t.text2)
+        };
+        let title_color = if is_base {
+            t.text3
+        } else if hot || selected {
+            t.text1
+        } else {
+            t.text2
+        };
+        if !classic
+            && !row.is_working_copy
+            && !node.is_divergent
+            && !title.is_empty()
+            && labels.shown.is_empty()
+            && labels.hidden.is_empty()
+        {
+            let line = crate::ui::GraphLine {
+                prefix: short(&node.id, 0, 2),
+                suffix: short(&node.id, 2, 8),
+                prefix_color,
+                title: title.to_owned(),
+                title_color,
+                author: show_author.then(|| node.author.clone()),
+                age: short_age(&node.timestamp),
+                gap: ROW_GAP,
+            };
+            return el
+                .tooltip(tooltip(format!("{title}\n{author_time}")))
+                .child(line.element());
+        }
+
+        // jj's change id: the shortest unique prefix in full ink, the rest
+        // receding — the part you would actually type stands out.
+        let ids: AnyElement = if node.is_divergent {
+            // jj's ?? state: the change id names several commits, so it
+            // renders alarmed and the commit id becomes the row's real
+            // identity.
+            h_flex()
+                .id(("divergent", key))
+                .flex_shrink_0()
+                .gap(px(8.))
+                .font_family(t.mono.clone())
+                .text_size(px(TEXT_S))
+                .tooltip(tooltip(format!(
+                    "Divergent change: several visible commits share {} — this copy is commit {}",
+                    node.change_id, node.commit_id
+                )))
+                .child(
+                    h_flex()
+                        .text_color(t.danger)
+                        .child(short(&node.change_id, 0, 8))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("??")),
+                )
+                .child(
+                    div()
+                        .text_color(t.text3)
+                        .child(short(&node.commit_id, 0, 8)),
+                )
+                .into_any_element()
+        } else {
+            // The part you would type wears the line's color, the way jj
+            // colors it in a terminal; history keeps it neutral.
+            h_flex()
+                .flex_shrink_0()
+                .font_family(t.mono.clone())
+                .text_size(px(TEXT_S))
+                .text_color(t.text3)
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(prefix_color)
+                        .child(short(&node.id, 0, 2)),
+                )
+                .child(short(&node.id, 2, 8))
+                .into_any_element()
+        };
+
+        let ids = if row.is_working_copy {
+            let from = node.id.clone();
+            h_flex()
+                .flex_shrink_0()
+                .gap(px(4.))
+                .child(
+                    label_box(t.working_copy, Theme::fade(t.working_copy, 0.4))
+                        .id(("drag-wc", key))
+                        .debug_selector(|| "drag-working-copy".into())
+                        .font_family(t.mono.clone())
+                        .child("@")
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .tooltip(tooltip("Drag to edit another change"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.press_drag(
+                                    &from,
+                                    event.position,
+                                    crate::logic::dnd::Payload::WorkingCopy,
+                                );
+                            }),
+                        ),
+                )
+                .child(ids)
+                .into_any_element()
+        } else {
+            ids
+        };
+        let mut desc = div()
+            .id(("subject", key))
+            .when(!title.is_empty(), |el| {
+                el.tooltip(tooltip(title.to_owned()))
+            })
+            .min_w(px(40.))
+            .flex_shrink_1()
+            .text_size(px(if classic { TEXT_L } else { TEXT_M }));
+        desc = if title.is_empty() {
+            desc.text_color(t.text3)
+                .italic()
+                .child(truncated("No description yet"))
+        } else {
+            desc.text_color(title_color)
+                .when(classic && !is_base, |el| {
+                    el.font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                })
+                .child(truncated(title.to_owned()))
+        };
+
+        let tags = labels.into_row(("more-refs", key), t);
+
+        // The description owns the row: long author names give way first,
+        // and in a squeezed pane the author leaves for the tooltip.
+        let meta = h_flex()
+            .id(("meta", key))
+            .flex_shrink_0()
+            .gap(px(6.))
+            .text_size(px(TEXT_XS))
+            .text_color(t.text3)
+            .tooltip(tooltip(author_time))
+            .when(show_author, |meta| {
+                meta.child(
+                    div()
+                        .max_w(px(author_room))
+                        .child(truncated(node.author.clone())),
+                )
+            })
+            .child(
+                div()
+                    .min_w(px(24.))
+                    .flex()
+                    .justify_end()
+                    .tabular()
+                    .child(short_age(&node.timestamp)),
+            );
+        // What pushes the meta to the row's far edge. (A spacer, not an
+        // auto margin: the layout engine drops a row's gaps when an auto
+        // margin absorbs free space.)
+        let spacer = || div().flex_1().min_w_0();
+
         if classic {
             // Keep long subjects clear of even a whole stack of refs.
             el.child(
