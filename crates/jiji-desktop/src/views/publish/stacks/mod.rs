@@ -329,9 +329,23 @@ impl PublishView {
         if self.executing() || self.job_active(cx) || plan.actions.is_empty() {
             return;
         }
+        let Some(prs) = model.forge.prs.as_ref() else {
+            return;
+        };
+        if let Err(err) = plan.check_heads(&repo, prs) {
+            self.app
+                .update(cx, |m, cx| m.set_error_for(&path, Some(err.into()), cx));
+            return;
+        }
+        let service = repo.provider.name();
         let (action, title) = match plan.target {
-            PrReadiness::ReadyForReview => ("Mark ready", "Mark ready for review on GitHub?"),
-            PrReadiness::Draft => ("Convert to draft", "Convert to draft on GitHub?"),
+            PrReadiness::ReadyForReview => {
+                ("Mark ready", format!("Mark ready for review on {service}?"))
+            }
+            PrReadiness::Draft => (
+                "Convert to draft",
+                format!("Convert to draft on {service}?"),
+            ),
         };
         let numbers = plan
             .actions
@@ -345,7 +359,7 @@ impl PublishView {
         );
         let answer = window.prompt(
             gpui::PromptLevel::Info,
-            title,
+            &title,
             Some(&detail),
             &[action, "Cancel"],
             cx,

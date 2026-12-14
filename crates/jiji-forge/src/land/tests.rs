@@ -565,6 +565,28 @@ fn a_conflicted_bookmark_blocks_even_if_one_target_matches_the_remote() {
 }
 
 #[test]
+fn a_shared_gitlab_head_never_guesses_which_target_to_land_or_mark_ready() {
+    let mut snap = land_snapshot();
+    let url = "https://gitlab.com/o/r";
+    snap.git_remotes[0] = jiji_core::snapshot::GitRemote::new("origin", url);
+    let repo = crate::parse_forge_url("origin", url).unwrap();
+    let prs = pr_state(
+        vec![open_pr(1, "auth", "main"), open_pr(2, "auth", "stable")],
+        false,
+    );
+    let forge = StubLandForge::default();
+    let error = plan_land(&snap, &prs, &repo, "auth", &forge, &at_plan(), &opts()).unwrap_err();
+    assert!(error.to_string().contains("More than one"));
+    assert!(forge.calls.borrow().is_empty());
+    let stack = crate::discover_stacks(&snap, Some(&prs))
+        .into_iter()
+        .find_map(|s| s.through_bookmark("auth"))
+        .unwrap();
+    let plan = crate::plan_readiness(&stack, crate::PrReadiness::Draft);
+    assert!(plan.check_heads(&repo, &prs).is_err());
+}
+
+#[test]
 fn status_can_explain_a_stack_even_when_its_push_destination_is_ambiguous() {
     let mut snap = land_snapshot();
     snap.git_remotes[0].push_url = None;

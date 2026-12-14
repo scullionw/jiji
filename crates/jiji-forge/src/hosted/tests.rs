@@ -581,21 +581,109 @@ fn codeberg_reads_a_long_discussion_once_and_limits_history_to_the_requested_bra
 }
 
 #[test]
-fn repeated_pages_and_ambiguous_heads_never_become_submission_inputs() {
-    for duplicate in [true, false] {
+fn gitlab_accepts_page_overlap_but_rejects_two_versions_of_the_same_request() {
+    for moved in [false, true] {
         with_server(
             GitLab,
-            |_, _, _| {
-                let one = request(GitLab, 1);
-                let mut other = one.clone();
-                if !duplicate {
-                    other["iid"] = 2.into();
+            |_, path, _| {
+                assert!(path.contains("order_by=created_at&sort=asc"));
+                if path.ends_with("&page=1") {
+                    return (200, "X-Next-Page: 2\r\n", json!([request(GitLab, 1)]));
                 }
-                ok(json!([one, other]))
+                assert!(path.ends_with("&page=2"));
+                let mut repeat = request(GitLab, 1);
+                repeat["title"] = "Edited".into();
+                if moved {
+                    repeat["sha"] = TOP.into();
+                }
+                ok(json!([repeat, request(GitLab, 2)]))
             },
             |client, repo| {
-                let message = client.open_prs(repo).unwrap_err().to_string();
-                assert!(message.contains(if duplicate { "list" } else { "More than one" }));
+                let listing = client.bind(repo).open_list(false);
+                if moved {
+                    assert!(listing.unwrap_err().to_string().contains("changed"));
+                } else {
+                    let prs = listing.unwrap().prs;
+                    assert_eq!(prs.len(), 2);
+                    assert_eq!((prs[0].number, prs[1].number), (2, 1));
+                    assert_eq!(prs[1].title, "Edited");
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn shared_heads_only_block_the_affected_branches() {
+    for service in [GitLab, Codeberg, CursorOrigin] {
+        with_server(
+            service,
+            |_, path, _| {
+                if path.contains("/comments") || path.contains("/notes") {
+                    return ok(if service == CursorOrigin {
+                        json!({"comments":[]})
+                    } else {
+                        json!([])
+                    });
+                }
+                let mut feature = request(service, 2);
+                let mut backport = feature.clone();
+                if service == GitLab {
+                    backport["iid"] = 3.into();
+                    feature["target_branch"] = "main".into();
+                    backport["target_branch"] = "stable".into();
+                } else {
+                    backport["number"] = 3.into();
+                    feature["base"]["ref"] = "main".into();
+                    backport["base"]["ref"] = "stable".into();
+                }
+                let rows = json!([feature, backport, request(service, 1)]);
+                ok(if service == CursorOrigin {
+                    json!({"pullRequests":rows})
+                } else {
+                    rows
+                })
+            },
+            |client, repo| {
+                let project = client.bind(repo);
+                let prs = RepoPrState::new(project.open_list(false).unwrap(), &repo.owner);
+                assert_eq!(prs.report.prs.len(), 3);
+                assert!(prs.require_unique_heads(repo, ["auth"]).is_ok());
+                assert!(prs.require_unique_heads(repo, ["profile"]).is_err());
+                let mut snap = snapshot(
+                    vec![
+                        node("b", "profile", NodeKind::WorkingCopy, &["m"], &["profile"]),
+                        node("a", "auth", NodeKind::Mutable, &["m"], &["auth"]),
+                        node("m", "base", NodeKind::Immutable, &[], &["main"]),
+                    ],
+                    vec![
+                        bookmark("main", "m", SyncState::Synced, true),
+                        bookmark("auth", "a", SyncState::Synced, false),
+                        bookmark("profile", "b", SyncState::Synced, false),
+                    ],
+                );
+                snap.git_remotes = vec![GitRemote::new("origin", remote(service))];
+                let plan = |name: &str| {
+                    crate::plan_submit(
+                        &snap,
+                        &prs,
+                        repo,
+                        &SubmitHead::Bookmark { name: name.into() },
+                        &project,
+                        None,
+                        &SubmitOptions::default(),
+                    )
+                };
+                assert!(plan("profile")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("More than one"));
+                let auth = plan("auth").unwrap();
+                assert_eq!(auth.segments[0].pr.as_ref().unwrap().number, 1);
+                assert!(crate::plan_ship(&snap, Some(&prs), "origin", "b")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("More than one"));
             },
         );
     }

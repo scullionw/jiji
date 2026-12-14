@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 impl Project<'_> {
     pub(super) fn ensure_writable_origin(&self) -> Result<()> {
@@ -18,34 +18,49 @@ impl Project<'_> {
     }
 
     pub(super) fn open_list(&self, checks: bool) -> Result<PrStateReport> {
+        // Updating an MR must not move it across our page boundary. New
+        // GitLab requests append, then the overview shows newest first.
         let query = if self.service() == GitLab {
-            "state=opened&scope=all&order_by=updated_at"
+            "state=opened&scope=all&order_by=created_at&sort=asc"
         } else {
             "state=open"
         };
-        let mut prs = Vec::new();
-        let mut ids = HashSet::new();
-        let mut branches = HashSet::new();
+        let mut prs: Vec<PrSummary> = Vec::new();
+        let mut ids = HashMap::<u64, usize>::new();
         let route = format!("{}?{query}", self.route());
         self.pages(&route, "pullRequests", |rows| {
             for item in rows {
                 let pr = self.parse(item)?;
-                if pr.state != PrState::Open || !ids.insert(pr.number) {
-                    return Err(self.error(
+                let changed = || {
+                    self.error(
                         "The list of open requests changed during loading. Refresh and retry.",
-                    ));
+                    )
+                };
+                if pr.state != PrState::Open {
+                    return Err(changed());
                 }
-                if self.own(&pr) && !branches.insert(pr.head_branch.clone()) {
-                    return Err(self.error(format!(
-                        "More than one open request uses {}. \
-                         Choose one base on the service before publishing.",
-                        pr.head_branch
-                    )));
+                if let Some(&index) = ids.get(&pr.number) {
+                    // A page can overlap its neighbour. Accept refreshed
+                    // metadata only while both branches and the tip agree.
+                    let old = &prs[index];
+                    if old.head_branch != pr.head_branch
+                        || old.head_owner != pr.head_owner
+                        || old.head_commit != pr.head_commit
+                        || old.base_branch != pr.base_branch
+                    {
+                        return Err(changed());
+                    }
+                    prs[index] = pr;
+                } else {
+                    ids.insert(pr.number, prs.len());
+                    prs.push(pr);
                 }
-                prs.push(pr);
             }
             Ok(false)
         })?;
+        if self.service() == GitLab {
+            prs.reverse();
+        }
         if checks {
             self.fill_checks(&mut prs);
         }

@@ -956,6 +956,7 @@ fn readiness(
     let forge = ForgeContext::connect(&snapshot)?;
     let stacks = discover_stacks(&snapshot, Some(&forge.prs));
     let plan = plan_readiness(&select_stack(&stacks, args.head.as_deref())?, target);
+    plan.check_heads(&forge.repo, &forge.prs)?;
     out.preflight(&output::readiness_plan(&plan))?;
     let side = forge.client.publishing(&forge.repo);
     let outcome = execute_if_ready(args.dry_run, !plan.blockers.is_empty(), || {

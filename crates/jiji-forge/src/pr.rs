@@ -177,6 +177,37 @@ impl RepoPrState {
         Ok(())
     }
 
+    /// The REST adapters list every target of a shared head. The first
+    /// item used for a badge must never silently choose a request to edit,
+    /// merge, or delete the branch of. GitHub has its own stack selection.
+    pub(crate) fn require_unique_heads<'a>(
+        &self,
+        repo: &crate::ForgeRepo,
+        branches: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), ForgeError> {
+        if repo.provider == crate::ForgeProvider::GitHub {
+            return Ok(());
+        }
+        let names: HashSet<_> = branches.into_iter().collect();
+        for pr in &self.report.prs {
+            if names.contains(pr.head_branch.as_str())
+                && pr.head_owner.as_deref() == Some(repo.owner.as_str())
+            {
+                if let Some(other) = self
+                    .by_branch
+                    .get(&pr.head_branch)
+                    .filter(|p| p.number != pr.number)
+                {
+                    return Err(ForgeError::Plan(format!(
+                        "More than one open request uses {} (#{} and #{}). Choose a single target on {} before continuing.",
+                        pr.head_branch, other.number, pr.number, repo.provider.name()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `pr` is the one this repository's own branch of that name
     /// has. A pull request from a fork has a branch name too, and it may
     /// be the name of a bookmark here; it names nothing here. A plan
@@ -415,7 +446,7 @@ fn malformed(what: &str) -> ForgeError {
 /// Cross-fork PRs are excluded — a fork's branch name says nothing about
 /// this repo's bookmarks (jjpr's fork rule). When several same-repo PRs
 /// share a head branch (one branch targeting two bases), the first —
-/// most recently updated — wins.
+/// newest in the provider's listing — supplies the badge.
 pub fn prs_by_branch<'a>(
     prs: &'a [PrSummary],
     owner: &str,

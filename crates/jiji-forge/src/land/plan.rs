@@ -481,6 +481,7 @@ pub fn plan_land(
                 .ok_or(ForgeError::Land(message));
         }
     };
+    prs.require_unique_heads(repo, raw_segments.iter().map(|raw| raw.bookmark))?;
     // A landed bookmark can also be what the stack sits on, with the
     // stack's bottom pull request still pointing at its branch.
     let still_based_on = raw_segments

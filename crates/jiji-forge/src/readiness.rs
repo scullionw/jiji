@@ -60,6 +60,25 @@ pub struct ReadinessPlan {
     pub warnings: Vec<String>,
 }
 
+impl ReadinessPlan {
+    /// Each action came from a branch badge. Verify that it identifies a
+    /// single request before offering to change its review status.
+    pub fn check_heads(
+        &self,
+        repo: &crate::ForgeRepo,
+        prs: &crate::RepoPrState,
+    ) -> Result<(), ForgeError> {
+        prs.require_complete()?;
+        prs.require_unique_heads(
+            repo,
+            self.actions.iter().map(|step| match step {
+                ReadinessAction::MarkReadyPr { bookmark, .. }
+                | ReadinessAction::ConvertPrToDraft { bookmark, .. } => bookmark.as_str(),
+            }),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadinessStep {

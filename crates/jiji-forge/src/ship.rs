@@ -279,11 +279,13 @@ pub fn plan_ship(
     head_id: &str,
 ) -> Result<ShipPlan, ForgeError> {
     crate::remote::check_push(snapshot, remote)?;
-    let service = snapshot
+    let repo = snapshot
         .git_remotes
         .iter()
         .find(|r| r.name == remote)
-        .and_then(|r| crate::parse_forge_url(remote, &r.url))
+        .and_then(|r| crate::parse_forge_url(remote, &r.url));
+    let service = repo
+        .as_ref()
         .map_or("the server", |repo| repo.provider.name());
     if let Some(prs) = prs {
         prs.require_complete()?;
@@ -464,6 +466,9 @@ pub fn plan_ship(
                 confirm.push(pr.number);
                 shipped.push(pr);
             }
+        }
+        if let Some(repo) = &repo {
+            prs.require_unique_heads(repo, shipped_branches.iter().copied())?;
         }
         // A pull request of the work that was someone else's and was
         // taken over ships like the rest. Named, with what a push of its

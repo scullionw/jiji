@@ -78,6 +78,10 @@ requests on the service afterward.
 - Cursor Origin uses dependent requests. Jiji declines a direct merge of
   a native Origin stack or a write to an inbound mirror. Verification
   reports the service name when it has no account username to show.
+- GitLab, Codeberg and Origin can list multiple requests from the same
+  project branch, including requests targeting different release lines.
+  Publish, Land, Ship and draft changes stop if they would have to choose
+  between them. Unrelated branches remain available.
 - For GitLab, Codeberg and Origin, the overview reads checks for up to
   16 local-project requests, four at a time. Inspect a request by number
   for fresh checks. Land reads checks again. Unsupported or uncertain

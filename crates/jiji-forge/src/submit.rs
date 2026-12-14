@@ -635,6 +635,7 @@ pub fn plan_submit(
         }
         planned_segments(snapshot, prs, parts)
     };
+    prs.require_unique_heads(repo, planned.iter().map(|s| s.name.as_str()))?;
     let head_bookmark = planned
         .last()
         .map(|seg| seg.name.clone())
