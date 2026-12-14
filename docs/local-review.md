@@ -156,6 +156,21 @@ workspace without exposing another tab’s selection. `desktop_overview`
 opens the local overview for the user. Only `desktop_selection` is exposed
 when combining `--read-only` and `--desktop`.
 
+## Image diffs
+
+The diff decodes visible pictures in the background, two sides at a time.
+An inline image can be up to 8 MiB on disk, with a 16 MiB budget for a
+diff page. Jiji checks the pixel count separately. Each side can be up to
+16,384 pixels across or tall, with at most 25,165,824 pixels. The caption
+shows the original oriented dimensions. Display thumbnails are at most
+2,048 pixels on the longer side. macOS uses ImageIO for AVIF and HEIC.
+
+GIF and WebP animations play when they fit within 256 frames and 32 MiB
+of uncompressed RGBA frames. Larger animations show **First frame**. Moving
+to another change or scrolling away releases decoded images once the last
+window showing them has moved on. The file inspector below has its own
+limits.
+
 ## Inspect a file
 
 With a file in the diff, press **⌘⇧I**. Choose a commit that touched the

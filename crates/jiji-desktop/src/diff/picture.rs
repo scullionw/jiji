@@ -1,23 +1,24 @@
 //! The pictures of an image diff: decoded off the UI thread through GPUI's
 //! asset cache, only once a side is drawn, and the frame an animated one is
-//! on. GPUI decodes its own formats; AVIF and HEIC go through the system's
-//! ImageIO, as they did in the webview, so what previews follows what the
-//! Mac can read.
+//! on. AVIF and HEIC use the system's ImageIO on macOS.
+
+mod decode;
 
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Asset, Image, ImageFormat, RenderImage, SvgRenderer};
+use gpui::{App, Asset, RenderImage};
+use image::ImageFormat;
 
 use crate::diff::model::format_bytes;
 
 /// How a side's bytes decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
-    /// One GPUI decodes.
-    Gpui(ImageFormat),
+    /// A portable raster decoder.
+    Raster(ImageFormat),
     /// One the system decodes, by its uniform type identifier.
     System(&'static str),
 }
@@ -26,13 +27,13 @@ pub enum Format {
 /// nothing here reads.
 pub fn format_for(mime: &str) -> Option<Format> {
     Some(match mime {
-        "image/png" => Format::Gpui(ImageFormat::Png),
-        "image/jpeg" => Format::Gpui(ImageFormat::Jpeg),
-        "image/gif" => Format::Gpui(ImageFormat::Gif),
-        "image/webp" => Format::Gpui(ImageFormat::Webp),
-        "image/bmp" => Format::Gpui(ImageFormat::Bmp),
-        "image/tiff" => Format::Gpui(ImageFormat::Tiff),
-        "image/x-icon" => Format::Gpui(ImageFormat::Ico),
+        "image/png" => Format::Raster(ImageFormat::Png),
+        "image/jpeg" => Format::Raster(ImageFormat::Jpeg),
+        "image/gif" => Format::Raster(ImageFormat::Gif),
+        "image/webp" => Format::Raster(ImageFormat::WebP),
+        "image/bmp" => Format::Raster(ImageFormat::Bmp),
+        "image/tiff" => Format::Raster(ImageFormat::Tiff),
+        "image/x-icon" => Format::Raster(ImageFormat::Ico),
         "image/avif" => Format::System("public.avif"),
         "image/heic" => Format::System("public.heic"),
         _ => return None,
@@ -51,6 +52,8 @@ pub enum Undrawable {
     OverBudget,
     /// Nothing on this Mac decodes the format.
     Unsupported,
+    /// A small input can still expand into a very large picture.
+    Dimensions,
     /// The bytes did not decode.
     Corrupt,
 }
@@ -74,6 +77,7 @@ impl Undrawable {
                 };
                 format!("No preview for {kind} on this system")
             }
+            Undrawable::Dimensions => "Too many pixels to preview".to_owned(),
             Undrawable::Corrupt => "This image could not be read".to_owned(),
         }
     }
@@ -105,24 +109,6 @@ impl Picture {
             bytes: bytes.into(),
         }
     }
-
-    fn decode(&self, svg: SvgRenderer) -> Result<Decoded, Undrawable> {
-        let (format, bytes) = match self.format {
-            Format::Gpui(format) => (format, self.bytes.to_vec()),
-            Format::System(uti) => (ImageFormat::Png, image_io::png(&self.bytes, uti)?),
-        };
-        let image = Image::from_bytes(format, bytes)
-            .to_image_data(svg)
-            .map_err(|_| Undrawable::Corrupt)?;
-        // Frames are BGRA: every fourth byte is a pixel's alpha.
-        let opaque = (0..image.frame_count()).all(|frame| {
-            image.as_bytes(frame).is_some_and(|pixels| {
-                let (pixels, _) = pixels.as_chunks::<4>();
-                pixels.iter().all(|pixel| pixel[3] == u8::MAX)
-            })
-        });
-        Ok(Decoded { image, opaque })
-    }
 }
 
 /// A decoded picture, and whether all of it covers what lies behind it.
@@ -130,14 +116,29 @@ impl Picture {
 pub struct Decoded {
     pub image: Arc<RenderImage>,
     pub opaque: bool,
+    pub original: (u32, u32),
+    pub first_only: bool,
 }
 
 /// The GPUI asset cache keeps completed loads until explicitly removed.
 /// A picture belongs to the surfaces painting it, independent of how many
 /// documents are in the prepared diff cache. The same bytes may be on
 /// both sides, on adjacent revisions or visible in multiple windows.
-#[derive(Default)]
-struct Readers(HashMap<(Format, u64), usize>);
+struct Readers {
+    claims: HashMap<(Format, u64), usize>,
+    decoders: Arc<async_lock::Semaphore>,
+}
+
+impl Default for Readers {
+    fn default() -> Self {
+        Self {
+            claims: HashMap::new(),
+            // A pair can decode concurrently. More large sides wait
+            // asynchronously and can be cancelled before they allocate.
+            decoders: Arc::new(async_lock::Semaphore::new(2)),
+        }
+    }
+}
 
 impl gpui::Global for Readers {}
 
@@ -163,7 +164,7 @@ impl Pictures {
                 return;
             }
         }
-        let readers = &mut cx.default_global::<Readers>().0;
+        let readers = &mut cx.default_global::<Readers>().claims;
         *readers.entry((source.format, source.id)).or_default() += 1;
         self.0.push((source.clone(), true));
     }
@@ -174,7 +175,7 @@ impl Pictures {
                 return true;
             }
             let key = (picture.format, picture.id);
-            let readers = &mut cx.global_mut::<Readers>().0;
+            let readers = &mut cx.global_mut::<Readers>().claims;
             let count = readers
                 .get_mut(&key)
                 .expect("this surface claimed the picture");
@@ -212,8 +213,11 @@ impl Asset for PictureLoader {
         source: Self::Source,
         cx: &mut App,
     ) -> impl std::future::Future<Output = Self::Output> + Send + 'static {
-        let svg = cx.svg_renderer();
-        async move { source.decode(svg) }
+        let decoders = cx.default_global::<Readers>().decoders.clone();
+        async move {
+            let _permit = decoders.acquire().await;
+            source.decode()
+        }
     }
 }
 
@@ -260,7 +264,8 @@ mod image_io {
     use std::sync::OnceLock;
 
     use core_foundation::array::{CFArray, CFArrayRef};
-    use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+    use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
+    use core_foundation::number::CFNumber;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::data::{CFData, CFDataRef};
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -272,6 +277,11 @@ mod image_io {
     extern "C" {
         fn CGImageSourceCopyTypeIdentifiers() -> CFArrayRef;
         fn CGImageSourceCreateWithData(data: CFDataRef, options: CFDictionaryRef) -> CFTypeRef;
+        fn CGImageSourceCopyPropertiesAtIndex(
+            source: CFTypeRef,
+            index: usize,
+            options: CFDictionaryRef,
+        ) -> CFDictionaryRef;
         fn CGImageSourceCreateThumbnailAtIndex(
             source: CFTypeRef,
             index: usize,
@@ -289,6 +299,10 @@ mod image_io {
             properties: CFDictionaryRef,
         );
         fn CGImageDestinationFinalize(destination: CFTypeRef) -> bool;
+        static kCGImagePropertyPixelWidth: CFStringRef;
+        static kCGImagePropertyPixelHeight: CFStringRef;
+        static kCGImagePropertyOrientation: CFStringRef;
+        static kCGImageSourceThumbnailMaxPixelSize: CFStringRef;
         static kCGImageSourceCreateThumbnailFromImageAlways: CFStringRef;
         static kCGImageSourceCreateThumbnailWithTransform: CFStringRef;
     }
@@ -330,7 +344,7 @@ mod image_io {
             .any(|known| known == uti)
     }
 
-    pub fn png(bytes: &[u8], uti: &str) -> Result<Vec<u8>, Undrawable> {
+    pub fn png(bytes: &[u8], uti: &str) -> Result<(Vec<u8>, (u32, u32)), Undrawable> {
         if !readable(uti) {
             return Err(Undrawable::Unsupported);
         }
@@ -340,16 +354,39 @@ mod image_io {
                 data.as_concrete_TypeRef(),
                 ptr::null(),
             ))?;
-            // A thumbnail is ImageIO's way to the picture turned as its
-            // metadata says; asked for with no size cap, it is full size.
+            // Read the original size before asking ImageIO for a bounded,
+            // oriented thumbnail. The copied property list is retained by
+            // this dictionary and every looked-up number is type checked.
+            let properties = CGImageSourceCopyPropertiesAtIndex(source.0, 0, ptr::null());
+            if properties.is_null() {
+                return Err(Undrawable::Corrupt);
+            }
+            let properties: CFDictionary<CFString, CFType> =
+                CFDictionary::wrap_under_create_rule(properties);
+            let number = |key| {
+                let value = properties.find(CFString::wrap_under_get_rule(key))?;
+                u32::try_from(value.downcast::<CFNumber>()?.to_i64()?).ok()
+            };
+            let width = number(kCGImagePropertyPixelWidth).ok_or(Undrawable::Corrupt)?;
+            let height = number(kCGImagePropertyPixelHeight).ok_or(Undrawable::Corrupt)?;
+            super::decode::dimensions((width, height))?;
+            let original = if matches!(number(kCGImagePropertyOrientation), Some(5..=8)) {
+                (height, width)
+            } else {
+                (width, height)
+            };
             let options = CFDictionary::from_CFType_pairs(&[
                 (
+                    CFString::wrap_under_get_rule(kCGImageSourceThumbnailMaxPixelSize),
+                    CFNumber::from(i64::from(super::decode::PREVIEW_SIDE)).as_CFType(),
+                ),
+                (
                     CFString::wrap_under_get_rule(kCGImageSourceCreateThumbnailFromImageAlways),
-                    CFBoolean::true_value(),
+                    CFBoolean::true_value().as_CFType(),
                 ),
                 (
                     CFString::wrap_under_get_rule(kCGImageSourceCreateThumbnailWithTransform),
-                    CFBoolean::true_value(),
+                    CFBoolean::true_value().as_CFType(),
                 ),
             ]);
             let image = Owned::new(CGImageSourceCreateThumbnailAtIndex(
@@ -370,7 +407,7 @@ mod image_io {
                 return Err(Undrawable::Corrupt);
             }
             drop(destination);
-            Ok(out.bytes().to_vec())
+            Ok((out.bytes().to_vec(), original))
         }
     }
 }
@@ -379,7 +416,7 @@ mod image_io {
 mod image_io {
     use super::Undrawable;
 
-    pub fn png(_bytes: &[u8], _uti: &str) -> Result<Vec<u8>, Undrawable> {
+    pub fn png(_bytes: &[u8], _uti: &str) -> Result<(Vec<u8>, (u32, u32)), Undrawable> {
         Err(Undrawable::Unsupported)
     }
 }
@@ -475,7 +512,7 @@ mod tests {
             second.clear(cx);
             assert!(pixels.upgrade().is_none());
             assert!(!cx.has_asset::<PictureLoader>(&picture));
-            assert!(cx.global::<Readers>().0.is_empty());
+            assert!(cx.global::<Readers>().claims.is_empty());
         });
     }
 
@@ -495,9 +532,8 @@ mod tests {
         cx.update(|cx| assert!(!cx.has_asset::<PictureLoader>(&picture)));
     }
 
-    #[gpui::test]
-    fn every_format_the_backend_sends_previews(cx: &mut gpui::TestAppContext) {
-        let svg = cx.update(|cx| cx.svg_renderer());
+    #[test]
+    fn every_format_the_backend_sends_previews() {
         for Fixture {
             bytes,
             mime,
@@ -509,15 +545,14 @@ mod tests {
             let picture = Picture::new(format_for(mime).expect(mime), bytes.to_vec());
             #[cfg(not(target_os = "macos"))]
             if matches!(mime, "image/avif" | "image/heic") {
-                assert_eq!(
-                    picture.decode(svg.clone()).err(),
-                    Some(Undrawable::Unsupported)
-                );
+                assert_eq!(picture.decode().err(), Some(Undrawable::Unsupported));
                 continue;
             }
             let decoded = picture
-                .decode(svg.clone())
+                .decode()
                 .unwrap_or_else(|why| panic!("{mime}: {why:?}"));
+            assert_eq!(decoded.original, (width as u32, height as u32));
+            assert!(!decoded.first_only);
             let size = decoded.image.size(0);
             assert_eq!((size.width.0, size.height.0), (width, height), "{mime}");
             assert_eq!(decoded.image.frame_count(), frames, "{mime}");
@@ -535,25 +570,20 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn what_does_not_decode_and_what_nothing_reads_say_so(cx: &mut gpui::TestAppContext) {
-        let svg = cx.update(|cx| cx.svg_renderer());
-        // GPUI's decoder and the system's both refuse what is not a picture.
+    #[test]
+    fn what_does_not_decode_and_what_nothing_reads_say_so() {
+        // Both decoders reject an unreadable picture.
         for mime in [
             "image/png",
             #[cfg(target_os = "macos")]
             "image/avif",
         ] {
             let picture = Picture::new(format_for(mime).unwrap(), b"not a picture".to_vec());
-            assert_eq!(
-                picture.decode(svg.clone()).err(),
-                Some(Undrawable::Corrupt),
-                "{mime}"
-            );
+            assert_eq!(picture.decode().err(), Some(Undrawable::Corrupt), "{mime}");
         }
         // A format this Mac has no decoder for, which is not the same.
         let unread = Picture::new(Format::System("public.no-such-picture"), b"x".to_vec());
-        assert_eq!(unread.decode(svg).err(), Some(Undrawable::Unsupported));
+        assert_eq!(unread.decode().err(), Some(Undrawable::Unsupported));
         assert!(format_for("image/jxl").is_none());
     }
 
@@ -575,6 +605,7 @@ mod tests {
             Undrawable::OverBudget,
             Undrawable::Unsupported,
             Undrawable::Corrupt,
+            Undrawable::Dimensions,
         ]
         .into_iter()
         .map(|why| why.note("image/avif"))
@@ -587,5 +618,6 @@ mod tests {
             "No preview for ICO on this system"
         );
         assert_eq!(notes[3], "This image could not be read");
+        assert_eq!(notes[4], "Too many pixels to preview");
     }
 }

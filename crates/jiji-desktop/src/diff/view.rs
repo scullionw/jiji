@@ -2056,10 +2056,10 @@ impl DiffSurface {
                                 .and_then(|picture| pictures.draw(picture, window, cx).transpose());
                             match decoded {
                                 Ok(Some(decoded)) => {
-                                    let natural = decoded.image.size(0);
+                                    let (width, height) = decoded.original;
                                     let (w, h) = (
-                                        natural.width.0 as f32 / window.scale_factor(),
-                                        natural.height.0 as f32 / window.scale_factor(),
+                                        width as f32 / window.scale_factor(),
+                                        height as f32 / window.scale_factor(),
                                     );
                                     // Fit inside the box; never enlarge
                                     // past the picture's own pixels.
@@ -2097,10 +2097,10 @@ impl DiffSurface {
                                         }
                                     }
                                     let _ = painted;
-                                    caption.push((
-                                        format!("{}×{}", natural.width.0, natural.height.0),
-                                        theme.text3,
-                                    ));
+                                    if decoded.first_only {
+                                        caption.push(("First frame".to_owned(), theme.text2));
+                                    }
+                                    caption.push((format!("{width}×{height}"), theme.text3));
                                 }
                                 state => {
                                     let note = match state {
@@ -2133,12 +2133,28 @@ impl DiffSurface {
                                 }
                             }
                             caption.push((side.size.clone(), theme.text3));
-                            let mut cx_x = x;
+                            // Keep both sides legible in a narrow pane.
+                            // Status has priority over dimensions and byte size.
+                            let (mut cx_x, mut line) = (x, 0);
                             for (text, color) in caption {
                                 let shaped = label(text, &metrics.ui, XS, color, window);
+                                let width = f32::from(shaped.width);
+                                if width > box_w {
+                                    continue;
+                                }
+                                if cx_x + width > x + box_w {
+                                    if line == 1 {
+                                        break;
+                                    }
+                                    cx_x = x;
+                                    line += 1;
+                                }
                                 shaped
                                     .paint(
-                                        point(px(cx_x), px(y + 16. + box_h + 6.)),
+                                        point(
+                                            px(cx_x),
+                                            px(y + 16. + box_h + 6. + line as f32 * 15.),
+                                        ),
                                         px(18.),
                                         TextAlign::Left,
                                         None,
@@ -2146,7 +2162,7 @@ impl DiffSurface {
                                         cx,
                                     )
                                     .ok();
-                                cx_x += f32::from(shaped.width) + 12.;
+                                cx_x += width + 12.;
                             }
                             x += box_w + 16.;
                         }

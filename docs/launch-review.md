@@ -191,6 +191,18 @@ two small descendant changes are added after the repack.
   resizing and Find. Neither covers process startup.
   Headless timing requires both `JIJI_HEADLESS=1` and `JIJI_TIMINGS=1`.
 
+The longer media test uses the installed jj, a headless release build
+and a temporary linear history. Each revision changes a 1,536 × 1,024 PNG
+and a Rust file. The test requires the expected graph selection, both
+decoded sides and text in the same paint. It records each key through
+that paint, and the process high-water mark on macOS. The optional
+`--max-mib` budget applies to the highest process peak.
+
+```sh
+python3 scripts/test-media.py --runs 3 --output /tmp/jiji-media.json \
+  --traces /tmp/jiji-media-events
+```
+
 ### Results after paging, virtual lists and cache limits
 
 On the same machine, the release benchmark at `532774aa` verified all 500
@@ -271,6 +283,25 @@ matched. The panes rebuild on each frame with accessibility active.
 | 500 × 500 | 5.49 ms | 5.86 ms | 14.24 ms |
 | 500 × 150 | 6.02 ms | 6.39 ms | 17.30 ms |
 | Images | 5.27 ms | 4.96 ms | 16.27 ms |
+
+### Memory during a long image review
+
+On the same M4 Pro, three new processes per build walked 48 revisions
+at 200 ms per key. Each PNG was unique and expanded to 6 MiB of RGBA.
+The first revision was ready before navigation. All 141 key presses per
+build led to a paint containing both sides and the expected text diff.
+
+| Build | Median peak RSS | Maximum peak RSS | Key to both images median / p95 |
+| --- | ---: | ---: | ---: |
+| `fa50dc47` | 505.4 MiB | 508.9 MiB | 31.0 / 40.3 ms |
+| `e3736472`, release pictures leaving the viewport | 168.1 MiB | 169.2 MiB | 29.5 / 37.7 ms |
+| With [decoder limits](local-review.md#image-diffs) | 161.8 MiB | 162.1 MiB | 28.2 / 36.4 ms |
+
+GPUI retained each decoded image after the diff itself had been evicted.
+Jiji now releases pixels and atlas entries after the last surface showing
+a picture moves on. The test also covers reuse of the side shared by
+successive revisions. These numbers describe process RSS, excluding
+separate system services. They are not a global memory limit.
 
 ## Changes on this branch
 
