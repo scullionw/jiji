@@ -85,10 +85,10 @@ fn repo_folder(snapshot: &RepoSnapshot) -> &str {
 /// What the folder field names: `~` is the home folder, and a relative
 /// path sits beside the repository's folder.
 fn folder_path(text: &str, repo_folder: &str) -> PathBuf {
-    let text = match (text.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
-        _ => PathBuf::from(text),
-    };
+    // Match short_path's home component with either Windows separator.
+    if let (Ok(rest), Some(home)) = (Path::new(text).strip_prefix("~"), std::env::home_dir()) {
+        return home.join(rest);
+    }
     let beside = Path::new(repo_folder).parent();
     beside.unwrap_or(Path::new("/")).join(text)
 }
@@ -625,6 +625,21 @@ mod tests {
     use crate::app::{AppModel, Section};
     use crate::shell::Shell;
 
+    #[test]
+    fn suggested_workspace_round_trips_under_the_home_folder() {
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
+        let repo = home.join("my projects").join("repo");
+        let folder = repo.with_file_name("repo-agent");
+        let shown = super::short_path(folder.to_str().unwrap());
+        assert_eq!(super::folder_path(&shown, repo.to_str().unwrap()), folder);
+        assert_eq!(
+            super::folder_path("~/my projects/repo-agent", repo.to_str().unwrap()),
+            folder
+        );
+    }
+
     /// The mock repository in a window, opened through the host so that
     /// the pages show what the backend serves, on `section`.
     fn page(
@@ -661,9 +676,12 @@ mod tests {
         let folder = format!("{repo}-agent");
         model.read_with(cx, |model, _| {
             let listed = model.host.snapshot_for(repo).unwrap().workspaces.clone();
-            assert!(listed
-                .iter()
-                .any(|w| w.name == "agent" && w.path.as_ref() == Some(&folder)));
+            assert!(
+                listed
+                    .iter()
+                    .any(|w| w.name == "agent" && w.path.as_ref() == Some(&folder)),
+                "expected {folder}, listed {listed:?}"
+            );
             assert_eq!(
                 model.repo_path(),
                 Some(folder.clone()),

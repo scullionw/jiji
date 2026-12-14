@@ -6538,7 +6538,13 @@ fn colocated_recovery_keeps_a_committed_link_if_checkout_fails() {
 fn colocated_add_makes_a_git_worktree_and_forget_unlinks_it() {
     let dir = tempfile::tempdir().unwrap();
     let (backend, root, agent) = colocated_pair(dir.path());
-    let listed = || git(&root, &["worktree", "list"]).contains(agent.to_str().unwrap());
+    // Compare paths, since Git for Windows prints forward slashes.
+    let listed = || {
+        git(&root, &["worktree", "list", "--porcelain", "-z"])
+            .split('\0')
+            .filter_map(|field| field.strip_prefix("worktree "))
+            .any(|path| Path::new(path) == agent)
+    };
     let file = || std::fs::read_to_string(agent.join("file.txt")).unwrap();
 
     assert!(listed());

@@ -62,10 +62,10 @@ impl WelcomeView {
 }
 
 pub(super) fn short_path(path: &str) -> String {
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = home.to_string_lossy();
-        if let Some(rest) = path.strip_prefix(home.as_ref()) {
-            return format!("~{rest}");
+    use std::path::Path;
+    if let Some(home) = std::env::home_dir() {
+        if let Ok(rest) = Path::new(path).strip_prefix(home) {
+            return Path::new("~").join(rest).display().to_string();
         }
     }
     path.to_owned()

@@ -192,8 +192,27 @@ pub fn publish_to_new_directory(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn publish_to_new_directory(from: &Path, to: &Path) -> std::io::Result<()> {
-    // Windows never replaces an existing directory with a directory.
-    std::fs::rename(from, to)
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut path: Vec<_> = path.as_os_str().encode_wide().collect();
+        if path.contains(&0) {
+            return Err(Error::new(ErrorKind::InvalidInput, "NUL in path"));
+        }
+        path.push(0);
+        Ok(path)
+    }
+
+    // std::fs::rename can replace an empty directory. MoveFileW requires
+    // a new name even if the destination appeared while Git was cloning.
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both buffers are NUL-terminated and live through the call.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(not(any(
@@ -251,8 +270,14 @@ mod tests {
         let work = parent.path().join("new");
         let dest = parent.path().join("mine");
         std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("staged"), "new").unwrap();
         std::fs::create_dir(&dest).unwrap();
         assert!(publish_to_new_directory(&work, &dest).is_err());
-        assert!(work.exists() && dest.exists());
+        assert!(dest.read_dir().unwrap().next().is_none());
+        let file = parent.path().join("file");
+        std::fs::write(&file, "existing").unwrap();
+        assert!(publish_to_new_directory(&work, &file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "existing");
+        assert!(work.join("staged").is_file());
     }
 }

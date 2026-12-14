@@ -34,3 +34,4 @@ rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
