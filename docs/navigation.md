@@ -192,9 +192,10 @@ with Terminal, then choose Good, Bad or Skip. Alternatively enter a shell
 test and choose **Run once** or **Run to end**. For instance, in a trusted
 project that uses Cargo, try `cargo test --locked regression_name`.
 
-- Exit 0 means Good. Exit 125 skips. Exit 127, a signal, cancellation
-  or a ten-minute timeout stops without making a decision. Other exit
-  codes mean Bad. Review the output, particularly if setup failed.
+- Exit 0 means Good, 1–124 mean Bad and 125 skips. Any other code,
+  a signal, cancellation or a ten-minute timeout stops without a decision.
+  This includes shell reports of a command that could not run or a child
+  killed by a signal. Review the output, particularly if setup failed.
 - Your shell command runs with your permissions in the temporary tree.
   It can access other files and the network. This folder has no jj
   or Git metadata, installed dependencies or untracked files. Scripts

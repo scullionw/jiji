@@ -145,9 +145,11 @@ impl Checkout {
         } else {
             match output.status.code() {
                 Some(0) => Some(Mark::Good),
+                Some(1..=124) => Some(Mark::Bad),
                 Some(125) => Some(Mark::Skip),
-                Some(127) | None => None,
-                Some(_) => Some(Mark::Bad),
+                // The shell can report a missing/unusable command (126/127)
+                // or encode a child's signal as an ordinary exit (128 + n).
+                _ => None,
             }
         };
         let status = output

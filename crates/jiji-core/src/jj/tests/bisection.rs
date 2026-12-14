@@ -141,8 +141,13 @@ fn abort_timeout_and_skip_never_silently_mark_a_revision_bad() {
     let checkout = s.checkout().unwrap();
     for (script, expected) in [
         ("exit 125", Some(Mark::Skip)),
+        ("exit 126", None),
         ("exit 127", None),
+        ("exit 128", None),
+        ("exit 255", None),
+        ("sh -c 'kill -TERM $$'; exit $?", None),
         ("exit 1", Some(Mark::Bad)),
+        ("exit 124", Some(Mark::Bad)),
         ("sleep 20", None),
     ] {
         let result = checkout

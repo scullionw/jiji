@@ -479,7 +479,7 @@ impl Render for Bisect {
                              when the tab closes. Keep it first to retain edits."
                         };
                         let run_hint = "Tests run with your permissions. Exit 0 marks Good, \
-                            125 skips, 127 stops. Other exit codes mark Bad. Close to pause.";
+                            1–124 mark Bad, 125 skips. Other codes stop. Close to pause.";
                         body = body.child(
                             v_flex()
                                 .gap(px(7.))
