@@ -43,8 +43,9 @@ def check(root, binary):
                         "--side", "new", "-m", f"Check stop {line - 1}")
     assert len(before["files"][0]["hunks"]) == 4, before
     initial, final = root / "ready.json", root / "updated.json"
-    script = (f"wait=1150;key=cmd-shift-r;wait=1000;a11y={initial};"
-              f"wait=4500;a11y={final}")
+    script = ("wait=1150;key=cmd-shift-r;wait=1000;key=cmd-shift-l;wait=250;"
+              f"type=Draft before rewrite;wait=150;a11y={initial};"
+              f"wait=4500;type= and after;key=enter;wait=250;a11y={final}")
     with subprocess.Popen([binary], env=dict(env, JIJI_OPEN_PATH=str(repo), JIJI_CONTROL="1",
                           JIJI_HEADLESS="1", JIJI_SCRIPT=script), cwd=root,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as app:
@@ -56,6 +57,7 @@ def check(root, binary):
             old = json.loads(run(binary, "desktop", "selection", "--json"))["selection"]
             assert before["commit_id"].startswith(old["commit_prefix"]), old
             assert "2 of 2 files reviewed" in initial.read_text(), initial.read_text()[:800]
+            assert "Draft before rewrite" in initial.read_text()
             # No refresh or navigation call. The watcher has to notice both
             # the new file contents and the operation created outside Jiji.
             lines[40] = "Use a different platform\n"
@@ -78,7 +80,10 @@ def check(root, binary):
             if app.poll() is None:
                 app.terminate()
                 app.wait(timeout=5)
-    assert "1 of 2 files reviewed" in final.read_text(), final.read_text()[:800]
+    screen = final.read_text()
+    assert "1 of 2 files reviewed" in screen, screen[:800]
+    assert "Draft before rewrite and after" in screen
+    assert "This file changed. Choose Note" in screen
     stale = run(binary, "review", "mark", name, "--commit", before["commit_id"],
                 "--if-version", str(before["version"]), "--json", fail=True)
     assert json.loads(stale)["error"]["code"] == "plan_stale", stale
@@ -88,6 +93,7 @@ def check(root, binary):
     assert file["path"] == name and file["outdated"] == ["human"], file
     assert [h["owners"] for h in file["hunks"]] == [["human"], [], ["human"], ["human"]], file
     notes = {n["body"]: n["state"] for n in status["notes"]}
+    assert "Draft before rewrite and after" not in notes
     assert notes["Check stop 40"] == "stale" and notes["Check stop 70"] in ("current", "moved"), notes
     print("Live rewrite passed. Three hunk marks survived, one note went stale and a late write failed.")
 

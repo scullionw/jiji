@@ -841,14 +841,24 @@ impl WorkbenchView {
             .text_color(t.text2)
             .child(bar);
         if let Some(err) = &self.review.error {
-            panel = panel.child(div().text_color(t.danger).child(wrapped(err.clone())));
+            panel = panel.child(
+                div()
+                    .id("review-error")
+                    .alert(err.clone())
+                    .text_color(t.danger)
+                    .child(wrapped(err.clone())),
+            );
         }
         if let Some(draft) = &self.review.compose {
             if draft.stale {
-                panel = panel.child(wrapped(
-                    "This file changed. Choose Note on a file, hunk or line to move your draft."
-                        .to_owned(),
-                ));
+                let message =
+                    "This file changed. Choose Note on a file, hunk or line to move your draft.";
+                panel = panel.child(
+                    div()
+                        .id("review-draft-stale")
+                        .status(message)
+                        .child(wrapped(message)),
+                );
             }
             let target = note_target(&draft.path, draft.anchor.as_ref());
             panel = panel.child(
