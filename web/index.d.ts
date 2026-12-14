@@ -29,6 +29,8 @@ export interface Manifest {
     from?: string | null;
     status: string;
     kind: string;
+    /** Old and new byte counts, when available. */
+    sizes?: [number | null, number | null];
     mode?: string;
     partial: boolean;
     fileOnly: boolean;
@@ -106,7 +108,11 @@ export interface BackendCalls {
   open: [Input, { doc: Manifest; state: State }];
   page: [PageRequest, Page];
   image: [{ file: number }, { old?: Blob; new?: Blob }];
-  find: [{ query: string }, { matches: (Target & { file: number })[]; limited: boolean }];
+  /** Highlight offsets are UTF-16 indices into the original line, end exclusive. */
+  find: [
+    { query: string },
+    { matches: (Target & { file: number; start?: number; end?: number })[]; limited: boolean },
+  ];
   edit: [Edit, State];
   feedback: [undefined, Feedback];
   related: [undefined, { name: string; url: string }[]];

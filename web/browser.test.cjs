@@ -128,6 +128,36 @@ test("large file sizes survive an offline review without implying a complete pat
   await tab.getByText(/Old 2,000 bytes → New 24,000,000 bytes · This patch is incomplete/).waitFor();
 });
 
+test("Find reveals a distant match on a long line and clears stale highlights", async (t) => {
+  const tab = await setup(t);
+  await tab.goto(url);
+  await tab.locator("input[type=file]").setInputFiles({
+    name: "long.diff",
+    mimeType: "text/plain",
+    buffer: Buffer.from("--- /dev/null\n+++ b/path\n@@ -0,0 +1 @@\n+İ " + "x".repeat(5500) + " Next()\n"),
+  });
+  await tab.locator(".row").first().waitFor();
+  for (const split of [false, true]) {
+    if (split) await tab.locator(".split").click();
+    await tab.keyboard.press("Control+f");
+    const input = tab.getByLabel("Find in all files");
+    await input.fill("next()");
+    await tab.locator(".search-panel").getByText("1 / 1").waitFor();
+    await tab.locator(".row.match mark").waitFor();
+    await tab.waitForFunction(() => {
+      const root = document.querySelector("jiji-review").shadowRoot;
+      const hit = root.querySelector(".row.match mark");
+      const bounds = (hit.closest(".code-clip") || root.querySelector(".viewport")).getBoundingClientRect();
+      const rect = hit.getBoundingClientRect();
+      return hit.textContent === "Next()" && rect.left >= bounds.left && rect.right <= bounds.right;
+    });
+    await input.fill("missing");
+    await tab.locator(".search-panel").getByText("No results").waitFor();
+    assert.equal(await tab.locator(".row.match, .row mark").count(), 0);
+    await input.press("Escape");
+  }
+});
+
 test("search reaches file 1201, line 21000 without rendering the whole patch", async (t) => {
   const tab = await setup(t);
   await tab.goto(url);

@@ -152,21 +152,10 @@
   // intraline spans. For a plain patch emphasize the edited middle.
   const token =
     /\/\/.*|#.*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:const|let|var|fn|def|func|function|async|await|class|interface|struct|enum|pub|impl|export|import|return|if|else|for|in|from|match|while|break|use|new|type|true|false|null|None|Some|void|int|number|string|bool|mut|case|switch|try|catch|throw)\b|\b\d+(?:\.\d+)?\b|\b[\w$]+(?=\()/g;
-  function source(node, text, query) {
+  function source(node, text) {
     if (text.length > 3500) {
       node.append(text);
       return;
-    }
-    if (query) {
-      const at = text.toLowerCase().indexOf(query.toLowerCase());
-      if (at >= 0) {
-        node.append(
-          text.slice(0, at),
-          element("mark", "", text.slice(at, at + query.length)),
-          text.slice(at + query.length),
-        );
-        return;
-      }
     }
     let index = 0;
     for (const t of text.matchAll(token)) {
@@ -185,17 +174,33 @@
     }
     node.append(text.slice(index));
   }
-  function code(row, peer, query) {
+  function highlight(node, text, hit, query) {
+    // Custom backends can still provide just the matching line.
+    let { start, end } = hit;
+    if (start == null) {
+      const folded = text.toLowerCase();
+      const needle = query.toLowerCase();
+      start = folded.length === text.length ? folded.indexOf(needle) : -1;
+      end = start + needle.length;
+    }
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > text.length) {
+      node.append(text);
+      return;
+    }
+    node.append(text.slice(0, start), element("mark", "", text.slice(start, end)), text.slice(end));
+  }
+  function code(row, peer, hit, query) {
     const node = element("code");
     const line = row.line;
     const text = line.text ?? line.segments.map((s) => s.text).join("");
-    if (!query && line.pair != null && line.segments) {
+    if (hit) {
+      highlight(node, text, hit, query);
+    } else if (line.pair != null && line.segments) {
       for (const { text, changed } of line.segments) {
         if (changed) node.append(span("word", text));
         else source(node, text);
       }
     } else if (
-      !query &&
       line.kind !== "context" &&
       text.length < 3500 &&
       (peer?.line.text ?? row.peer)?.length < 3500
@@ -211,7 +216,7 @@
       if (start || end) node.append(span("word", a.slice(start, a.length - end).join("")));
       else source(node, text);
       source(node, a.slice(a.length - end).join(""));
-    } else source(node, text, query);
+    } else source(node, text);
     if (line.eof) node.append(span("eof", " No final newline"));
     return node;
   }
@@ -333,8 +338,8 @@
       if (viewport) this.observer.unobserve(viewport);
       this.client?.close();
       this.client = this.doc = this.state = this.page = this.index = null;
-      this.matches = [];
-      this.query = this.filter = "";
+      this.clearMatches();
+      this.filter = "";
       this.unread = false;
       this.saving = 0;
       this.fileUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -848,12 +853,24 @@
         });
         if (id !== this.viewId) return;
         this.starts = page.starts;
-        this.matchRow = target ? page.at : null;
+        const finding = target && target === this.matches[this.matchIndex];
+        this.matchRow = finding || target?.path ? page.at : null;
         paper.style.height = page.total * 22 + "px";
         this.sizePaper(viewport, page);
         this.paint(page);
         if (page.at != null)
           viewport.scrollTop = Math.max(0, (page.at - (target?.lineIndex != null ? 4 : target ? 1 : 0)) * 22);
+        if (finding) {
+          const mark = paper.querySelector(".row.match code.current mark");
+          if (mark) {
+            const box = (mark.closest(".code-clip") || viewport).getBoundingClientRect();
+            const rect = mark.getBoundingClientRect();
+            if (rect.right > box.right) {
+              viewport.scrollLeft = Math.max(0, rect.left - box.left - box.width / 4);
+              this.sizePaper(viewport, page);
+            }
+          }
+        }
         this.rows();
       } catch (err) {
         if (id === this.viewId) paper.replaceChildren(div("blank error", err.message));
@@ -925,7 +942,7 @@
           .filter((n) => !n.resolved && n.state !== "stale")
           .map((n) => n.path + "\0" + n.hunk + "/" + (n.side || "") + "/" + (n.line || "")),
       );
-      let f;
+      let f, index;
       const cell = (item, peer, hunk, side) => {
         if (!item) return div("cell absent");
         const el = div("cell " + item.line.kind);
@@ -943,7 +960,9 @@
         if (side !== "old") el.append(gutter(item.next, "new"));
         const kind = item.line.kind;
         el.append(span("sign", kind === "added" ? "+" : kind === "removed" ? "−" : ""));
-        const content = code(item, peer, this.query);
+        const hit = this.hits?.get(index + ":" + hunk + ":" + item.index);
+        const content = code(item, peer, hit, this.query);
+        if (hit && hit === this.matches[this.matchIndex]) content.classList.add("current");
         if (this.split) {
           const clip = div("code-clip");
           clip.append(content);
@@ -954,7 +973,7 @@
       page.rows.forEach((row, j) => {
         const n = j + page.first;
         const el = div("row");
-        const index = row.file ?? this.index;
+        index = row.file ?? this.index;
         f = this.doc.files[index];
         el.dataset.file = index;
         el.style.top = n * 22 + "px";
@@ -1199,6 +1218,12 @@
       }
       pane.replaceChildren(head, list);
     }
+    clearMatches() {
+      this.query = "";
+      this.matches = [];
+      this.hits = null;
+      this.matchRow = null;
+    }
     find() {
       const panel = this.$(".search-panel");
       if (panel.hidden) {
@@ -1219,8 +1244,8 @@
         input.oninput = () => {
           const id = ++this.searchId;
           clearTimeout(this.findTimer);
+          this.clearMatches();
           this.query = input.value;
-          this.matches = [];
           this.result.textContent = this.query ? "Searching…" : "";
           if (!this.query) {
             if (this.page) this.paint(this.page);
@@ -1231,6 +1256,9 @@
               const result = await this.client.call("find", { query: this.query });
               if (id !== this.searchId) return;
               this.matches = result.matches;
+              this.hits = new Map(
+                this.matches.map((hit) => [hit.file + ":" + hit.hunk + ":" + hit.lineIndex, hit]),
+              );
               this.limited = result.limited;
               this.matchIndex = -1;
               if (!this.matches.length) {
@@ -1261,8 +1289,7 @@
       this.searchId++;
       clearTimeout(this.findTimer);
       this.$(".search-panel").hidden = true;
-      this.query = "";
-      this.matchRow = null;
+      this.clearMatches();
       if (this.page) this.paint(this.page);
       this.$(".viewport").focus({ preventScroll: true });
     }

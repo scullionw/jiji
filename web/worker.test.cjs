@@ -58,6 +58,20 @@ test("unified patches, quoted UTF-8 Git paths, no newline and binary headers", (
   assert.ok(parsePatch(one.slice(0, -7))[0].partial);
 });
 
+test("Find returns offsets into the original line even when lowercase expands", async () => {
+  const text = "İstanbul 🚆 — Next()";
+  const doc = await openSource({ patch: "--- /dev/null\n+++ b/routes\n@@ -0,0 +1 @@\n+" + text + "\n" });
+  for (const [query, expected] of [
+    ["next()", "Next()"],
+    ["i", "İ"],
+    ["🚆", "🚆"],
+    ["İsta", "İsta"],
+  ]) {
+    const [hit] = search(doc, query).matches;
+    assert.equal(text.slice(hit.start, hit.end), expected);
+  }
+});
+
 test("large patches have bounded pages, aligned rows, and cross-file search", async () => {
   const rows = 21000;
   const doc = await openSource({

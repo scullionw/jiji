@@ -919,6 +919,26 @@ class Continuous {
   }
 }
 
+// The DOM slices the original UTF-16 string. Lowercasing can expand a
+// character (for example İ), so translate both edges on those lines only.
+function matchRange(text, query) {
+  const folded = text.toLowerCase();
+  const at = folded.indexOf(query);
+  if (at < 0) return null;
+  const end = at + query.length;
+  if (folded.length === text.length) return { start: at, end };
+  let pos = 0,
+    lower = 0,
+    start;
+  for (const c of text) {
+    lower += c.toLowerCase().length;
+    if (start == null && lower > at) start = pos;
+    pos += c.length;
+    if (lower >= end) return { start, end: pos };
+  }
+  return null;
+}
+
 function search(doc, raw) {
   const query = raw.toLowerCase();
   const matches = [];
@@ -927,8 +947,9 @@ function search(doc, raw) {
       for (let i = 0; i < f.hunks.length; i++) {
         const lines = f.hunks[i].lines;
         for (let k = 0; k < lines.length; k++) {
-          if (textOf(lines[k]).toLowerCase().includes(query)) {
-            matches.push({ file, hunk: i + 1, lineIndex: k });
+          const range = matchRange(textOf(lines[k]), query);
+          if (range) {
+            matches.push({ file, hunk: i + 1, lineIndex: k, ...range });
             if (matches.length === 10000) return { matches, limited: true };
           }
         }
