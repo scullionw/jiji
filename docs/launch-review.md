@@ -1,15 +1,36 @@
 # Large repositories and local review
 
-[Baseline](#baseline-on-13-december-2026) · [How to measure](#running-the-review-benchmark)
-· [Reference results](#reference-results) · [Implementation and verification](#implementation-and-verification-log)
+[Latest measurements](#reference-results) · [Jiji and JayJay](#jiji-and-jayjay-on-the-same-checkout)
+· [Repeat the comparison](#repeat-the-comparison)
+· [Desktop benchmark](#running-the-review-benchmark)
+· [Implementation and verification](#implementation-and-verification-log)
+· [Original comparison](#baseline-on-13-december-2026)
 
-Jiji now reaches the last file in the 1,200-path fixture and counts all
-3,500 additions and 3,500 deletions in the dense 500-file change. On the
-reference machine a cached switch in that case took 10.95 ms median and
-18.13 ms p95 through the matching offscreen draw. The reference run on
-the 37-file Jiji edit took 29.49 / 35.73 ms on a first click. Two cases
-missed a latency target. See the [measurements](#reference-results) before
-quoting numbers or making a frame-rate claim.
+The 1,200-path change now reaches its last file. The dense change
+reports all 3,500 additions and 3,500 deletions across 500 files. On a
+14-core M4 Pro, counting the 1,200-path change with fresh readers took
+Jiji 16.91 ms median and JayJay 51.06 ms with loose Git objects.
+JayJay had a small lead on the smallest change. See the
+[full comparison](#jiji-and-jayjay-on-the-same-checkout) before using
+these numbers.
+
+Across ten fixtures the [Jiji desktop](#reference-results) took 29.43 ms
+median and 41.96 ms p95 from a first press to an offscreen draw with the
+requested text. A cached switch took 10.12 / 15.67 ms. These results
+exclude physical display latency. Syntax colors can arrive later.
+
+## What to try first
+
+1. [Walk through a stack](cli.md#try-a-stack-offline) with no account.
+   Inspect the original mixed change, the two patches and the failed
+   check. Follow the recovery and see what lands on main. The repositories
+   are real and temporary. Pull requests and CI are simulated.
+2. [Review two hunks](local-review.md), then rewrite one from a terminal.
+   Reopen the review and check which mark survived. The live regression
+   script is [`test-live-review.py`](../scripts/test-live-review.py).
+3. [Repeat the performance test](#running-the-review-benchmark) with
+   `wide dense beyond rename`. Save the trace directory with the report.
+   Compare input latency and draw time separately.
 
 ## Baseline on 13 December 2026
 
@@ -78,6 +99,10 @@ direction. This was a scoping experiment with a synthetic frame pump.
 
 ## Product comparison and follow-through
 
+These were the priorities from the original comparison. The
+[verification log](#implementation-and-verification-log) records how to
+try each one and where testing still depends on a real service or OS.
+
 - **Review.** JayJay persisted four reviewed hunks over a restart. Editing
   one kept three reviewed and invalidated a stale write. Both notes in the
   file became stale, including one on an untouched hunk. Keep local marks,
@@ -106,6 +131,45 @@ direction. This was a scoping experiment with a synthetic frame pump.
   change split into a stack, a failed check, recovery, bottom-up landing,
   trunk verification, rebasing and resuming with `jiji watch`. Preserve
   previews, stale-operation checks and recovery while improving latency.
+
+## Repeat the comparison
+
+The [driver](../scripts/compare-review.py) builds the
+[paired Rust probe](../scripts/compare-review/probe.rs) with its own
+[lockfile](../scripts/compare-review/Cargo.lock). This is optional.
+Normal builds and tests have no dependency on JayJay. Use a trusted local
+[JayJay checkout at the measured revision](https://github.com/hewigovens/jayjay/tree/b87a76da2cd76a14061fe8ec2e8ba9c7f49a09bf).
+The driver builds code from both checkouts in release mode and creates
+disposable local repositories. The two sources can be anywhere on disk.
+
+From a full Jiji clone with Git, tar, Python 3 and Rust 1.100, replace
+`../jayjay` with the path to the other source tree and choose a new
+output filename. Cargo may fetch dependencies on first use. The
+measurements work offline.
+
+```sh
+python3 scripts/compare-review.py --jayjay ../jayjay --output /tmp/paired.jsonl
+python3 scripts/compare-review.py --replay /tmp/paired.jsonl
+```
+
+The replay command only needs Python. Both commands print median / p95
+tables for complete counts. They check every pair, including the order
+of the readers, file and line totals, the commit and first path in both
+previews, and the source of a rename. The output records Git revisions.
+Local edits affect builds without changing those revisions. Use clean
+checkouts for published comparisons.
+
+For a quick check or a shallow clone, append `--runs 2 tiny dense rename`
+to **both** commands. Use an even number to balance which reader goes
+first. The [reported results](#jiji-and-jayjay-on-the-same-checkout) use
+the default 32 pairs and all eight cases in loose and packed storage.
+The historical case, `real`, needs Jiji's Git history.
+
+We repeated the complete run with this driver. Fresh-reader medians
+favored Jiji on the seven larger changes and JayJay on the smallest in
+both storage modes, as in the first run. For 1,200 paths the second run
+gave 17.63 vs 52.92 ms loose and 8.82 vs 33.34 ms packed. The two runs
+are separate. The table below uses the first run only.
 
 ## Running the review benchmark
 
@@ -252,6 +316,223 @@ python3 scripts/test-media.py --runs 3 --output /tmp/jiji-media.json \
 python3 scripts/test-media.py --replay /tmp/jiji-media.json --traces /tmp/jiji-media-events
 ```
 
+## Reference results
+
+Build `8552d83a` on the M4 Pro described [above](#where-the-time-went).
+The release build had headless test support. The 1,280-point window used
+2× scale and a synthetic 120 Hz clock. The three desktop runs used
+fresh profiles and loose Git objects. There were 120 navigation processes,
+120 first visits with no added pause and 120 with a requested 60 ms hold.
+All 360 traces passed replay.
+
+**Milliseconds.** The first visit ends when the requested change has
+text in a completed draw. It can still be waiting for syntax colors.
+The held-click test reports both the whole interaction and the time
+after release. The other input timings include scheduling and drawing,
+except resize, which ends at paint. These are application timings.
+Physical input, composition and scanout are outside the test.
+
+| Interaction | Samples | Median / p95 | Max | Target | Over |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Press to draw | 120 | 29.43 / 41.96 | 47.96 | 50 | 0 |
+| Hold duration | 120 | 62.93 / 65.25 | 68.16 | — | — |
+| Held, press to draw | 120 | 79.01 / 92.19 | 96.51 | — | — |
+| Held, release to draw | 120 | 15.99 / 29.07 | 31.67 | 50 | 0 |
+| Cached switch | 672 | 10.12 / 15.67 | 20.11 | 50 | 0 |
+| Cached draw | 672 | 3.77 / 6.29 | 8.71 | 8.3 | 3 |
+| Scroll to draw | 112 | 10.37 / 14.67 | 17.64 | 50 | 0 |
+| Scroll draw | 112 | 5.03 / 6.48 | 8.10 | 8.3 | 0 |
+| Last arrow to draw | 16 | 10.31 / 16.76 | 16.76 | 50 | 0 |
+| Expand | 16 | 28.15 / 37.12 | 37.12 | 50 | 0 |
+| Toggle wrap | 16 | 12.23 / 19.68 | 19.68 | 50 | 0 |
+| Resize to paint | 112 | 9.52 / 13.80 | 18.89 | 50 | 0 |
+| Find | 112 | 17.59 / 30.56 | 40.87 | 50 | 0 |
+
+“Over” counts individual samples slower than the target. The regression
+check uses each case's p95. Three cached draws exceeded 8.3 ms, one with
+1,500 commits and two on the historical change. No scrolling draw
+exceeded the target. The largest p95s for these two stages were 7.80
+and 8.10 ms respectively. Callbacks arrived 8.32 / 10.00 ms apart,
+including idle ticks. The longest interval was 64.89 ms. A draw under
+8.3 ms alone cannot establish sustained 120 Hz presentation.
+
+With no added pause, all 120 first visits met 50 ms. The slowest
+was an edited rename at 47.96 ms. Syntax paint occurred in 84 visits,
+taking 41.30 / 54.36 ms from release. The other visits have no syntax
+sample. They still had to show text from the requested revision. Across
+104 startup samples the first text paint from process entry took
+123.74 / 155.56 ms.
+
+For comparison, the earlier `9dabfaf3` run took 30.11 / 40.77 ms
+from press to draw and 16.42 / 30.65 ms from release after a requested
+60 ms hold. The new build improved the first-click median and had a
+higher p95. These are separate runs. The [alternating reader tests](#what-changed-after-measuring-the-two-readers)
+isolate changes to the backend.
+
+<details>
+<summary>Median / p95 by interaction and fixture</summary>
+
+The first-click column starts at press. The held column starts at
+release. The last two columns measure only the matching draw. A dash
+means the fixture had no such measurement. The p95 of 12 independent
+first visits is the slowest sample.
+
+| Change | First click | Held, from release | Cached input | Cached draw | Scroll draw |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 19.09 / 21.71 | 16.00 / 20.30 | 9.52 / 14.25 | 3.64 / 4.87 | — |
+| 500 × 500 | 28.53 / 35.75 | 16.14 / 18.36 | 10.92 / 14.64 | 4.89 / 6.09 | 5.30 / 5.82 |
+| 500 × 150 | 28.73 / 36.06 | 15.16 / 20.87 | 11.22 / 16.74 | 4.64 / 6.70 | 5.54 / 7.21 |
+| 1,200 paths | 31.47 / 42.34 | 16.09 / 18.87 | 11.28 / 13.74 | 4.73 / 5.85 | 5.12 / 5.72 |
+| 6,000 lines | 31.44 / 36.27 | 10.68 / 15.95 | 9.64 / 12.86 | 4.06 / 4.90 | 4.72 / 5.44 |
+| 1.76 MB | — | — | 8.63 / 12.95 | 2.62 / 3.71 | — |
+| 200 renames | 41.79 / 47.96 | 15.67 / 17.94 | 12.31 / 17.63 | 5.09 / 6.42 | 5.57 / 6.48 |
+| 37 real files | 36.17 / 41.57 | 26.25 / 31.67 | 10.68 / 17.00 | 5.29 / 7.80 | 5.43 / 8.10 |
+| Media | — | — | 10.45 / 16.33 | 4.59 / 5.63 | 4.75 / 5.56 |
+| Conflict | — | — | 9.77 / 13.82 | 4.11 / 5.23 | — |
+| Minified | 21.05 / 25.48 | 12.37 / 14.83 | 8.32 / 11.84 | 2.15 / 3.99 | — |
+| 4 MiB repeat | — | — | 8.83 / 13.62 | 3.15 / 4.95 | — |
+| Unicode | 35.01 / 40.73 | 25.38 / 30.75 | 8.47 / 13.50 | 2.04 / 3.40 | — |
+| 1,500 commits | 21.00 / 25.53 | 17.30 / 21.24 | 12.36 / 19.64 | 5.27 / 7.43 | — |
+
+</details>
+
+<details>
+<summary>Opening a change, startup and memory</summary>
+
+The first three columns measure the backend from the graph to the
+first hunk after pairing or explicit expansion. Each storage mode
+used eight fresh readers and 32 repeats. Startup measures desktop
+process entry to first text paint, excluding cases awaiting explicit
+expansion. The final column is the highest resident memory recorded across eight navigation
+processes per fixture, in MiB.
+
+| Change | New, loose | New, packed | Repeat, loose | Startup to text | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 0.35 / 0.55 | 0.07 / 0.13 | 0.01 / 0.03 | 117.52 / 143.21 | 122.4 |
+| 500 × 500 | 1.07 / 1.12 | 0.56 / 0.63 | 0.21 / 0.23 | 124.30 / 132.00 | 187.1 |
+| 500 × 150 | 0.98 / 1.26 | 0.54 / 0.58 | 0.20 / 0.24 | 115.48 / 126.46 | 170.7 |
+| 1,200 paths | 1.41 / 1.70 | 1.10 / 1.14 | 0.49 / 0.60 | 121.77 / 137.84 | 144.0 |
+| 6,000 lines | 2.56 / 3.50 | 2.14 / 2.50 | 2.09 / 2.34 | 119.48 / 130.97 | 128.1 |
+| 1.76 MB | 4.82 / 6.37 | 4.73 / 5.13 | 4.43 / 4.69 | — | 131.9 |
+| 200 renames | 6.78 / 8.43 | 3.04 / 3.88 | 0.28 / 0.31 | 133.09 / 164.07 | 147.9 |
+| 37 real files | 6.38 / 8.43 | 3.23 / 3.42 | 0.07 / 0.09 | 136.82 / 155.56 | 174.9 |
+| Media | 1.11 / 1.75 | 0.18 / 0.31 | 0.28 / 0.31 | 114.56 / 122.37 | 123.0 |
+| Conflict | 0.24 / 0.36 | 0.05 / 0.12 | 0.17 / 0.20 | 119.75 / 124.49 | 121.3 |
+| Minified | 2.46 / 3.46 | 2.53 / 2.82 | 2.25 / 2.54 | 130.80 / 156.65 | 119.7 |
+| 4 MiB repeat | 5.11 / 6.08 | 4.83 / 4.86 | 2.68 / 2.86 | — | 132.9 |
+| Unicode | 0.73 / 1.12 | 0.40 / 0.46 | 0.01 / 0.01 | 143.07 / 164.41 | 124.2 |
+| 1,500 commits | 0.35 / 0.64 | 0.08 / 0.13 | 0.03 / 0.04 | 133.36 / 175.26 | 127.2 |
+
+Reading the recorded state of the clean 30,000-file checkout took
+1.17 / 1.41 ms with loose objects. Refresh took 30.75 / 31.68 ms.
+The packed equivalents were 1.52 / 1.70 and 32.44 / 33.19 ms. Loading
+the longer graph with 1,500 commits took 7.96 / 8.27 ms on the loose
+fixture. For 200 renames a fresh reader produced the provisional list
+in 0.52 / 0.63 ms. The first resolved file took 6.78 / 8.43 ms from
+the same start.
+
+</details>
+
+
+### Jiji and JayJay on the same checkout
+
+On this M4 Pro, Jiji was faster at **counting a complete change**
+on the seven larger fixtures, including the edited renames. JayJay
+finished the smallest one sooner in both Git storage modes. The
+median difference on that case was 0.02 ms loose and 0.11 ms packed.
+
+These are **median / p95 milliseconds** for a new backend, including
+opening the repository. The clock stops once the file count, additions
+and deletions are available. Both sides receive the working-copy change
+ID. Jiji also receives the graph's operation ID. Setup and lookup of
+those IDs happen before timing. The OS cache is warm.
+
+| Change | Jiji loose | JayJay loose | Jiji packed | JayJay packed |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 0.976 / 1.191 | 0.960 / 1.147 | 0.757 / 0.787 | 0.649 / 0.685 |
+| 500 × 500 | 15.454 / 20.974 | 49.961 / 52.014 | 7.780 / 8.134 | 36.942 / 37.481 |
+| 500 × 150 | 15.295 / 15.984 | 41.340 / 42.163 | 7.331 / 7.719 | 22.320 / 22.892 |
+| 1,200 paths | 16.908 / 17.246 | 51.061 / 52.869 | 9.236 / 10.007 | 33.715 / 34.584 |
+| 6,000 lines | 1.953 / 2.140 | 7.313 / 7.855 | 1.807 / 2.066 | 7.100 / 7.428 |
+| 1.76 MB | 2.490 / 3.042 | 3.489 / 3.644 | 2.248 / 2.387 | 3.122 / 3.316 |
+| 200 renames | 11.865 / 12.324 | 92.330 / 96.678 | 5.232 / 5.691 | 69.513 / 69.921 |
+| 37 real files | 11.566 / 12.014 | 15.897 / 16.361 | 7.831 / 8.312 | 11.730 / 12.127 |
+
+A single optimized Rust probe linked Jiji `8552d83a` and JayJay
+`b87a76da` against the same jj-lib 0.48. The generator was
+[`review_bench`](../crates/jiji-core/examples/review_bench.rs). For
+each storage mode, both libraries read the same temporary checkout.
+We alternated which library went first over 32 timed pairs after a
+warm-up. The Jiji probe used `diff_session`, `resolve_renames`, `stats`
+and a sum over all returned files. JayJay's `diff_stats` does the sum
+internally. File counts agreed everywhere. Seven fixtures matched on
+both line totals. On the historical edit Jiji and `jj diff --stat` gave
++3,334/−1,377, JayJay gave +3,322/−1,365 and Git gave +3,320/−1,363.
+Different line matching can produce different totals for the same edit.
+
+Reusing a reader for the same change strongly favors caching. On 1,200
+paths with loose objects, a repeat took 0.73 / 0.77 ms in Jiji and
+46.41 / 47.81 ms in JayJay. The apps can also keep state above these
+library calls. Neither result measures switching revisions in a GUI.
+
+We recorded a separate preview series. For every pair the commit,
+first path, rename source and final file count had to agree. Both sides
+had to produce changed text. The clocks cover different work. Jiji
+builds hunk data and schedules syntax separately. JayJay's probe also
+computed styled lines and moves. Comparing either preview to the other's
+first visible frame would be misleading.
+
+### What changed after measuring the two readers
+
+A fresh count of the 1.76 MB sparse edit previously took Jiji 7.31 ms
+and JayJay 3.64 ms with loose objects. `270951af` avoids building two
+full line indexes when bytes are identical or a single changed line
+has no possible counterpart elsewhere. The same code supplies the
+preview, counts and split verifier. Repeated candidates and comparisons
+that ignore whitespace go through jj. The tests compare byte ranges
+against jj for every fast path accepted among 16,129 short input pairs.
+They also cover long repeated context and missing newlines.
+
+The graph used to open an immutable repository and discard it before the
+first diff. `3c4e96d3` passed that repository to the diff reader for a
+matching workspace and operation. A refresh or write still reads current
+state. An unchanged refresh replaced the warm reader, slowing repeated
+reads of the dense change from 0.23 to 0.92 ms. `8552d83a` preserves that
+reader. The regression test checks that reopening and refreshing an
+unchanged checkout retain the same handle.
+
+A separate experiment alternated four runs per build with 16 fresh
+readers and eight repeats each, using resolved paths. **Median / p95
+milliseconds.** The first two columns start after graph load and refresh.
+The last two sum recorded graph, refresh and first diff within each sample,
+then compute percentiles. All four median totals improved. On the real
+fixture the combined p95 rose from 11.29 to 11.43 ms.
+
+| Change | First, `270951af` | First, `8552d83a` | Combined, `270951af` | Combined, `8552d83a` |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 1.06 / 1.52 | 0.34 / 0.48 | 3.91 / 5.84 | 3.48 / 5.01 |
+| 500 × 150 | 1.95 / 2.10 | 1.15 / 1.29 | 5.82 / 6.28 | 5.16 / 5.93 |
+| 200 renames | 7.29 / 8.74 | 6.46 / 7.82 | 10.94 / 12.31 | 9.85 / 11.24 |
+| 37 real files | 6.74 / 7.12 | 6.00 / 6.79 | 10.67 / 11.29 | 10.08 / 11.43 |
+
+Repeated first diffs of the dense change took 0.23 / 0.25 ms in both
+builds. Including the graph and refresh they took 3.56 / 3.98 ms before
+and 3.68 / 4.43 ms after. These repeated measurements also include the
+effects of disk caches and contention.
+
+An earlier prototype missed the cache when the macOS temporary directory
+was reached through `/var` and jj returned a resolved path. The final
+lookup resolves aliases outside the lock and checks the operation ID.
+With the alias, the small first diff went from 1.09 to 0.33 ms median.
+A test changes a symlink's destination between reads and verifies that
+the old workspace can no longer be read through that alias.
+
+
+## Measurement history
+
+<details>
+<summary>Earlier builds, rejected experiments and memory profiles</summary>
+
 ### Results after paging, virtual lists and cache limits
 
 On the same machine, the release benchmark at `532774aa` verified all 500
@@ -333,7 +614,7 @@ matched. The panes rebuild on each frame with accessibility active.
 | 500 × 150 | 6.02 ms | 6.39 ms | 17.30 ms |
 | Images | 5.27 ms | 4.96 ms | 16.27 ms |
 
-### Reference results
+### Earlier reference results
 
 Build `ffc009dc` on the same M4 Pro. Each backend report used eight new
 readers and 32 warm reads per fixture, including a second pass over packed
@@ -593,6 +874,8 @@ Median peak RSS fell from 87.5 MiB (`8faec3ff`) to 21.5 MiB (`46071c5e`).
 Median elapsed time fell from 18.79 to 12.10 ms. Editing the last byte
 invalidated the whole-file mark.
 
+</details>
+
 ## Changes on this branch
 
 The session reader pins both trees, defers costly copy matching and
@@ -658,8 +941,47 @@ case only. Keep release claims tied to the build and environment tested.
 | Descriptions | [Suggest a description](navigation.md#suggesting-a-description) locally or with an explicitly selected provider. | Exercised the bundled Apple helper on the test Mac. Hosted CLI dispatch used fixture commands. |
 | Browser | [Embed the review component or export a standalone file](../web/README.md). | Tested Chromium and WebKit, offline edits and returning a reply to the local ledger. GitHub calls used fixture data. No public deployment. |
 | SSH | [Open remote workspaces](ssh.md), review locally, reconnect and refresh. | Real OpenSSH and SFTP in a networkless ARM64 Linux guest. Exercised a lost write reply and automatic refresh with a local desktop relay. Windows host and signed release downloads still need live verification. |
-| Distribution | [Linux and Windows builds](platforms.md), [macOS cask](../Casks/jiji.rb) and release scripts. | Ran a Linux ARM64 guest under X11 and nested Wayland. Windows cross-check only. Verified an ad hoc Mac bundle. The cask tracks the published build and needs an update after release. |
+| Distribution | [Linux and Windows builds](platforms.md), [macOS cask](../Casks/jiji.rb) and release scripts. | Matched both binaries in the portable archive and Debian package on Linux ARM64. Verified desktop identity and CLI navigation under X11 and nested Wayland. Windows cross-check only. Verified an ad hoc Mac bundle. The cask tracks the published build and needs an update after release. |
 
-Before publishing, repeat the benchmark on the release candidate and
-record the tails as well as the medians. Verify the full recovery and
-landing demo on a repository where publishing is authorized.
+### Final local checks
+
+The application and the following checks used `8552d83a`. The later
+comparison driver and this writeup are independent of the app build.
+
+- On Apple Silicon, `cargo test --locked --workspace` passed 1,411 tests
+  with none ignored. Clippy passed for all targets with the headless
+  feature and warnings denied. The production bundle passed a strict ad
+  hoc signature check, including the Swift description helper. Its
+  embedded CLI ran `demo --json` in an isolated profile.
+- On ARM64 Linux the ten cross-built Rust test binaries passed 1,403
+  tests in a Debian 13 guest. Both the command-line and desktop release
+  binaries matched across the archive and package. In the guest,
+  `dpkg` installed the package into a disposable root with a fixture
+  package database. The installed programs ran as an ordinary user.
+  After the [desktop navigation check](../scripts/test-control.py),
+  removing the package removed both executables, the icon and launcher.
+  This checks the package layout and behavior with dependencies present.
+  A clean Ubuntu installation still needs a separate test.
+- The [browser worker](../web/worker.test.cjs) passed eight tests.
+  All five [browser scenarios](../web/browser.test.cjs) passed in both
+  Chromium and WebKit. The TypeScript declarations passed strict checking.
+- The [review workflow](../.github/workflows/review.yml) exercises the
+  trace verifier, media, terminal handoffs, live rewrites, local Gerrit
+  and SSH fixtures, window restore and desktop control. Those scripts
+  passed locally. The [platform workflow](../.github/workflows/beta.yml)
+  covers two Ubuntu targets and native Windows. Local x86-64 checks for
+  Linux and Windows were compile checks only.
+
+### Before a public release
+
+- Repeat the benchmark on the release candidate. Keep the medians, tails
+  and misses. Include a real display measurement before claiming a frame
+  rate or physical input latency.
+- Test a native Windows build, including the renderer, keyboard, SSH
+  helper and portable ZIP. Confirm package installation and removal on
+  both Ubuntu architectures.
+- Exercise authentication, protected branches, request updates, checks
+  and recovery on authorized disposable projects for each provider.
+- Follow the [Mac release steps](../RELEASING.md) to sign, notarize,
+  check downloads and update the cask. The stable download still refers
+  to the previous release.

@@ -11,6 +11,9 @@
   pinned and recent repositories.
 - The workbench lists changes beyond 1,000 paths and loads file contents
   on demand. Whole-change counts are independent of the rendered context.
+  The first diff reuses the graph's repository. Unchanged refreshes keep
+  its warm index. A single unambiguous line edit can skip indexing both
+  files even when it sits in the middle of a large change.
   Open large text previews explicitly and follow moved code with ⌥M.
   [Benchmarks and limits](docs/launch-review.md) cover both small changes
   and large repositories.
@@ -33,8 +36,10 @@
   [GitLab, Codeberg, Cursor Origin and Gerrit](docs/forges.md).
   New profiles leave automatic fetching and PR refresh off. Choose
   check-only to compare remote branch tips without importing them.
-- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon), plus
-  [Linux and Windows beta build instructions](docs/platforms.md).
+- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) and
+  [Linux and Windows beta builds](docs/platforms.md). The Linux workflow
+  now produces both portable archives and Ubuntu packages for x86-64
+  and ARM64.
 
 ## 0.8.1 - 2026-12-12
 
