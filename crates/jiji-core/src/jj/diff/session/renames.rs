@@ -12,15 +12,17 @@
 //! Fall back to the backend whenever these assumptions don't hold.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasher, RandomState};
+use std::hash::BuildHasher;
 use std::sync::atomic::AtomicUsize;
 
+use foldhash::HashMapExt as _;
 use gix::diff::blob::{self, ResourceKind};
 use gix::diff::rewrites::{tracker::Change as _, Tracker};
 use gix::diff::tree::visit::Change;
 use gix::objs::tree::EntryKind;
 use jj_lib::backend::{CopyRecord, FileId};
 use rayon::prelude::*;
+use smallvec::SmallVec;
 
 use super::*;
 
@@ -185,6 +187,7 @@ fn preload(
     git: &gix::Repository,
     files: &[Candidate],
     pool: &rayon::ThreadPool,
+    cancel: &AtomicBool,
 ) -> Option<gix::odb::memory::Storage> {
     let remaining = AtomicUsize::new(MAX_BYTES);
     let sides = [false, true].map(|side| {
@@ -200,6 +203,9 @@ fn preload(
             .map_init(
                 || git::get_git_repo(store).ok(),
                 |git, file| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
                     let id = file.change.id().to_owned();
                     let data = read_candidate(
                         id,
@@ -221,9 +227,14 @@ fn partition(
     files: &[Candidate],
     git: &gix::Repository,
     cache: &mut blob::Platform,
+    cancel: &AtomicBool,
 ) -> Option<Vec<Vec<usize>>> {
-    let hash = RandomState::new();
-    let mut sources = HashMap::<u64, Vec<usize>>::new();
+    // Most lines belong to only one source file. Keep its index inline
+    // and reserve a modest number of lines per file to avoid rehashes.
+    // A collision can only add work for the exact matcher. No review
+    // fingerprint or final rename decision depends on this digest.
+    let capacity = (files.len() * 32).min(32_768);
+    let mut sources = foldhash::HashMap::<u64, SmallVec<[usize; 1]>>::with_capacity(capacity);
     let mut groups = (0..files.len()).collect::<Vec<_>>();
     let mut scores = vec![0usize; files.len()];
     let mut hits = 0;
@@ -237,6 +248,9 @@ fn partition(
             ResourceKind::OldOrSource
         };
         for (i, file) in files.iter().enumerate().filter(|(_, f)| f.added == added) {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             cache
                 .set_resource(
                     file.change.id().to_owned(),
@@ -260,7 +274,7 @@ fn partition(
                 if lines > MAX_LINES {
                     return None;
                 }
-                let key = hash.hash_one(line);
+                let key = sources.hasher().hash_one(line);
                 if !added {
                     let from = sources.entry(key).or_default();
                     if from.last() != Some(&i) {
@@ -294,7 +308,11 @@ fn partition(
     Some(components)
 }
 
-pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRecord>> {
+pub(super) fn isolated(
+    inputs: &Inputs,
+    entries: &[Entry],
+    cancel: &AtomicBool,
+) -> Option<Vec<CopyRecord>> {
     let [base] = inputs.sources.as_slice() else {
         return None;
     };
@@ -306,11 +324,11 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
     if files.len() >= 64 {
         if let Some(pool) = super::scan::workers() {
             git.objects
-                .set_object_memory(preload(inputs, &git, &files, pool)?);
+                .set_object_memory(preload(inputs, &git, &files, pool, cancel)?);
         }
     }
     let mut cache = platform(&git)?;
-    let components = partition(&files, &git, &mut cache)?;
+    let components = partition(&files, &git, &mut cache, cancel)?;
     // The platform now holds the resources it needs.
     git.objects.take_object_memory();
     let mut records = Vec::new();
@@ -319,6 +337,9 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
         .map(|f| (f.change.id().to_owned(), f.path))
         .collect();
     for group in components.into_iter().filter(|group| group.len() > 1) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut tracker = Tracker::new(gix::diff::Rewrites {
             copies: None,
             percentage: Some(0.5),
@@ -334,9 +355,16 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
                 return None;
             }
         }
+        // emit can return success after an early Break. Never publish the
+        // prefix it emitted, even if the caller resets the flag.
+        let mut interrupted = false;
         tracker
             .emit(
                 |target, source| {
+                    if cancel.load(Ordering::Relaxed) {
+                        interrupted = true;
+                        return std::ops::ControlFlow::Break(());
+                    }
                     if let Some(source) = source {
                         records.push(CopyRecord {
                             source: paths[&source.id].to_owned(),
@@ -353,15 +381,18 @@ pub(super) fn isolated(inputs: &Inputs, entries: &[Entry]) -> Option<Vec<CopyRec
                 |_| Ok::<_, std::convert::Infallible>(()),
             )
             .ok()?;
+        if interrupted {
+            return None;
+        }
     }
-    Some(records)
+    (!cancel.load(Ordering::Relaxed)).then_some(records)
 }
 
 #[cfg(test)]
 impl DiffSession {
     pub(in crate::jj) fn full_pairing_for_test(&self, expect_sparse: bool) -> ChangeDetail {
         assert_eq!(
-            isolated(&self.inputs, &self.entries).is_some(),
+            isolated(&self.inputs, &self.entries, &AtomicBool::new(false)).is_some(),
             expect_sparse
         );
         // Bypass the pair cache and sparse partitioning entirely.

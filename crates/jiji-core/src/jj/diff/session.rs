@@ -383,24 +383,42 @@ impl DiffSession {
     }
 
     pub fn resolve_renames(self: &Arc<Self>) -> Result<Arc<Self>, BackendError> {
-        if !self.renames_pending() {
-            return Ok(self.clone());
+        Ok(self
+            .resolve_with_cancel(&AtomicBool::new(false))?
+            .expect("an uncancellable read always returns a reader"))
+    }
+
+    pub fn resolve_with_cancel(
+        self: &Arc<Self>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Arc<Self>>, BackendError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
         }
-        if let Some(copies) = Self::cached_copies(&self.inputs) {
-            return Ok(Arc::new(Self {
+        if !self.renames_pending() {
+            return Ok(Some(self.clone()));
+        }
+        let resolved = if let Some(copies) = Self::cached_copies(&self.inputs) {
+            Self {
                 inputs: self.inputs.clone(),
                 entries: Self::index(&self.inputs, &copies)?,
                 pairing: Pairing::Ready,
                 moves: OnceLock::new(),
-            }));
-        }
-        if let Some(records) = renames::isolated(&self.inputs, &self.entries) {
+            }
+        } else if let Some(records) = renames::isolated(&self.inputs, &self.entries, cancel) {
             let bytes = records.iter().map(copy_weight).sum();
             let mut copies = CopyRecords::default();
             copies.add_records(records);
-            return Self::with_records(self.inputs.clone(), copies, bytes).map(Arc::new);
-        }
-        Self::paired(self.inputs.clone()).map(Arc::new)
+            Self::with_records(self.inputs.clone(), copies, bytes)?
+        } else {
+            // A cancelled preload must never start the expensive fallback.
+            // Once entered, jj's copy detector is a single backend operation.
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            Self::paired(self.inputs.clone())?
+        };
+        Ok((!cancel.load(Ordering::Relaxed)).then(|| Arc::new(resolved)))
     }
 
     fn options(&self) -> ConflictMaterializeOptions {

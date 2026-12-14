@@ -636,7 +636,16 @@ fn sparse_edited_renames_agree_with_the_full_backend_including_ties_and_repeated
     }
     let draft = pinned(&backend, root);
     assert!(draft.renames_pending());
-    let resolved = draft.resolve_renames().unwrap();
+    let stopped = AtomicBool::new(true);
+    assert!(draft.resolve_with_cancel(&stopped).unwrap().is_none());
+    // Cancelling a press does not consume the shared draft or cache a
+    // partial match. A later selection can resolve all of the same pairs.
+    let resolved = draft
+        .resolve_with_cancel(&AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert!(draft.resolve_with_cancel(&stopped).unwrap().is_none());
+    assert!(draft.review_document(&stopped).unwrap().is_none());
     assert_eq!(resolved.detail(), draft.full_pairing_for_test(true));
     assert!(
         resolved
