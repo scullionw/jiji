@@ -546,6 +546,41 @@ fn checks_and_native_stack_boundaries_gate_landing_even_when_a_request_has_no_co
 }
 
 #[test]
+fn codeberg_reads_a_long_discussion_once_and_limits_history_to_the_requested_branch() {
+    let mut calls = Vec::new();
+    with_server(
+        Codeberg,
+        |method, path, _| {
+            assert_eq!(method, "GET");
+            calls.push(path.to_owned());
+            if path.contains("/comments") {
+                return ok(json!(vec![json!({"body":"ordinary comment"}); 72]));
+            }
+            let mut fork = request(Codeberg, 2);
+            fork["head"]["ref"] = "new/auth".into();
+            fork["head"]["repo_id"] = 99.into();
+            fork["merged"] = true.into();
+            fork["state"] = "closed".into();
+            let mut ours = fork.clone();
+            ours["head"]["repo_id"] = 8.into();
+            ours["number"] = 3.into();
+            ok(json!([fork, ours]))
+        },
+        |client, repo| {
+            let project = client.bind(repo);
+            assert!(project.stack_comment(1).unwrap().is_none());
+            assert_eq!(
+                project.find_merged_pr("new/auth").unwrap().unwrap().number,
+                3
+            );
+        },
+    );
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].ends_with("/issues/1/comments"));
+    assert!(calls[1].contains("state=closed&sort=recentclose&head=new%2Fauth&"));
+}
+
+#[test]
 fn repeated_pages_and_ambiguous_heads_never_become_submission_inputs() {
     for duplicate in [true, false] {
         with_server(

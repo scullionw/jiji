@@ -107,7 +107,7 @@ impl Project<'_> {
 impl StackCommentSource for Project<'_> {
     fn stack_comment(&self, number: u64) -> Result<Option<ExistingComment>> {
         let mut answer = None;
-        self.pages(&self.discussion(number), "comments", |rows| {
+        let mut find = |rows: &[Value]| {
             for item in rows {
                 let Some(body) = text(&item["body"]) else {
                     continue;
@@ -122,7 +122,19 @@ impl StackCommentSource for Project<'_> {
                 return Ok(true);
             }
             Ok(false)
-        })?;
+        };
+        let path = self.discussion(number);
+        if self.service() == Codeberg {
+            // Forgejo returns all comments on one issue. It ignores page
+            // and limit, even when there are more than 50 comments.
+            let data = self.get(&path)?;
+            find(
+                data.as_array()
+                    .ok_or_else(|| self.error("Expected a list of comments."))?,
+            )?;
+        } else {
+            self.pages(&path, "comments", find)?;
+        }
         Ok(answer)
     }
 }

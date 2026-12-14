@@ -167,7 +167,7 @@ impl Project<'_> {
                 encode(branch)
             ),
             CursorOrigin => format!("state=closed&head={}", encode(branch)),
-            Codeberg => "state=closed&sort=recentupdate".into(),
+            Codeberg => format!("state=closed&sort=recentclose&head={}", encode(branch)),
             GitHub => unreachable!(),
         };
         let mut found = None;
