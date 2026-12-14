@@ -13,16 +13,16 @@ use std::path::PathBuf;
 
 use super::*;
 
-mod checkout;
 mod bisection;
+mod checkout;
 mod convergence;
 mod diff_session;
-mod inspection;
-mod siblings;
 #[cfg(unix)]
 mod formatting;
-mod tags;
+mod inspection;
 mod review;
+mod siblings;
+mod tags;
 
 /// A backend that ignores this machine's `~/.config/jj`, so tests only
 /// see jj-lib defaults, Jiji's default aliases, and per-repo config.

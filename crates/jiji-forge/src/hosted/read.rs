@@ -1,5 +1,5 @@
-use std::collections::HashSet;
 use super::*;
+use std::collections::HashSet;
 
 impl Project<'_> {
     pub(super) fn ensure_writable_origin(&self) -> Result<()> {

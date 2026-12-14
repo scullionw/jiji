@@ -1,8 +1,8 @@
 use super::*;
-use std::sync::atomic::AtomicBool;
 use crate::review::{
     Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Side, Status, HUMAN,
 };
+use std::sync::atomic::AtomicBool;
 
 fn document(backend: &JjBackend, root: &Path) -> Document {
     backend

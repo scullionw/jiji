@@ -5,7 +5,9 @@ use std::sync::{
     Arc,
 };
 
-use gpui::{div, prelude::*, px, AnyView, App, ClipboardItem, Context, Entity, ScrollHandle, Window};
+use gpui::{
+    div, prelude::*, px, AnyView, App, ClipboardItem, Context, Entity, ScrollHandle, Window,
+};
 use jiji_core::process::jj_args;
 
 use super::dialog;

@@ -110,20 +110,20 @@ pub(super) fn serve(
 }
 
 pub(super) const OPTIONS: &[&str] = &[
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oClearAllForwardings=yes",
-        "-oForwardAgent=no",
-        "-oForwardX11=no",
-        "-oControlMaster=no",
-        "-oControlPath=none",
-        "-oPermitLocalCommand=no",
-        "-oRemoteCommand=none",
-        "-oConnectTimeout=10",
-        "-oServerAliveInterval=15",
-        "-oServerAliveCountMax=2",
-        "-oUpdateHostKeys=no",
-        "-oCompression=yes",
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oClearAllForwardings=yes",
+    "-oForwardAgent=no",
+    "-oForwardX11=no",
+    "-oControlMaster=no",
+    "-oControlPath=none",
+    "-oPermitLocalCommand=no",
+    "-oRemoteCommand=none",
+    "-oConnectTimeout=10",
+    "-oServerAliveInterval=15",
+    "-oServerAliveCountMax=2",
+    "-oUpdateHostKeys=no",
+    "-oCompression=yes",
 ];
 
 pub(super) fn ssh(host: &str, script: &str) -> Result<Command> {

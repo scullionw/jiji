@@ -1,15 +1,17 @@
 //! Choose a tag by name, then confirm against the loaded operation.
 //! Nothing is fetched by this panel. Targets come from the last sync.
-use std::path::PathBuf;
-use std::sync::Arc;
-use gpui::{div, prelude::*, px, App, AnyView, ClipboardItem, Context, Entity, ScrollHandle, Window};
-use jiji_core::tags::{Action, Index};
+use super::dialog;
 use crate::app::app;
 use crate::theme::{theme, TEXT_S};
 use crate::ui::{
-    btn, h_flex, input::field, truncated, v_flex, wrapped, InputEvent, TextInput, focus::Trap,
+    btn, focus::Trap, h_flex, input::field, truncated, v_flex, wrapped, InputEvent, TextInput,
 };
-use super::dialog;
+use gpui::{
+    div, prelude::*, px, AnyView, App, ClipboardItem, Context, Entity, ScrollHandle, Window,
+};
+use jiji_core::tags::{Action, Index};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Tags {
     owner: gpui::Entity<crate::app::AppModel>,

@@ -33,8 +33,8 @@ fn entry_status(
 mod session;
 mod session_cache;
 pub mod tool;
-pub use session::{DiffSession, DiffStat};
 pub(super) use session::ReadCache;
+pub use session::{DiffSession, DiffStat};
 
 pub(super) fn build_change_detail(
     repo: &Arc<ReadonlyRepo>,

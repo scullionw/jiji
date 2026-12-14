@@ -1,9 +1,9 @@
 //! Native windows each own their tabs, history lens, jobs and selection.
 //! A single GPUI application handles the Dock, open events and local IPC.
-use gpui::{point, prelude::*, px, App, TitlebarOptions, WindowOptions};
 use crate::app::{self, AppModel};
 use crate::shell::{placement, Shell};
 use crate::store::{RecentRepo, Store, WindowState};
+use gpui::{point, prelude::*, px, App, TitlebarOptions, WindowOptions};
 
 pub fn options(saved: Option<WindowState>, focus: bool, headless: bool, cx: &App) -> WindowOptions {
     let placed = placement::restore(
@@ -94,8 +94,8 @@ fn launch(
 #[cfg(target_os = "macos")]
 mod dock {
     use super::*;
-    use gpui::{Action, MenuItem};
     use crate::shell::{NewWindow, OpenRepo};
+    use gpui::{Action, MenuItem};
 
     #[derive(Clone, PartialEq, Action)]
     #[action(namespace = jiji, no_json)]

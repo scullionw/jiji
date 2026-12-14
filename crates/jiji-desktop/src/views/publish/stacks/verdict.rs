@@ -308,7 +308,7 @@ impl PublishView {
         let mut verdict = Verdict::new(t.text2, Glyph::Icon(IconName::ArrowDown), title).lede(
             "Fetch its head to review it here, or take it over to publish and land it as \
                  your own.",
-            );
+        );
         if let Some(number) = bottom {
             verdict = verdict.action(
                 btn("plan-take-over", format!("Take over #{number}\u{2026}"))

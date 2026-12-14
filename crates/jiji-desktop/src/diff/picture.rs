@@ -265,10 +265,10 @@ mod image_io {
 
     use core_foundation::array::{CFArray, CFArrayRef};
     use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
-    use core_foundation::number::CFNumber;
     use core_foundation::boolean::CFBoolean;
     use core_foundation::data::{CFData, CFDataRef};
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
 
     use super::Undrawable;

@@ -1,9 +1,9 @@
 //! REST adapters for dependent requests outside GitHub. The request planner
 //! and Git push still use the same operation and lease checks as GitHub.
 mod checks;
-mod read;
-mod publish;
 mod land;
+mod publish;
+mod read;
 #[cfg(test)]
 mod tests;
 
@@ -16,8 +16,8 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use crate::client::{ForgeClient, Publishing};
-use crate::github::feedback::{Feedback, Check};
-use crate::ForgeProvider::{self, Codeberg, CursorOrigin, GitLab, GitHub};
+use crate::github::feedback::{Check, Feedback};
+use crate::ForgeProvider::{self, Codeberg, CursorOrigin, GitHub, GitLab};
 use crate::{
     ChecksRollup, CiRerunReport, ForgeError, ForgeRepo, LandForge, PrState, PrStateReport,
     PrSummary, RepoPrState, ReviewDecision,

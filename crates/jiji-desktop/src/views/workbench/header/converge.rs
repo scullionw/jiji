@@ -2,10 +2,10 @@
 //! below the tray available while picking fields and previewing conflicts.
 
 use super::*;
+use crate::logic::text::{counted, short_id};
+use crate::ui::{btn, h_flex, input::field};
 use gpui::{KeyDownEvent, Subscription};
 use jiji_core::convergence::{Choices, Preview, Version};
-use crate::ui::{btn, h_flex, input::field};
-use crate::logic::text::{counted, short_id};
 
 pub(super) struct Panel {
     plan: Option<Arc<Preview>>,

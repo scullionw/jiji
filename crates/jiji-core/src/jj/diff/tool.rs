@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use jj_lib::diff_presentation::FileContent;
-use jj_lib::files::{FileMergeHunkLevel, MergeOptions, MergeResult, merge_hunks};
+use jj_lib::files::{merge_hunks, FileMergeHunkLevel, MergeOptions, MergeResult};
 use jj_lib::merge::SameChange;
 
 use super::*;
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn never_write_through_links_and_restore_executable_bits() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempdir().unwrap();
         let a = dir.path().join("left");
         let b = dir.path().join("right");

@@ -598,7 +598,7 @@ impl DiffSession {
             DiffBudget::new(false),
             &AtomicBool::new(false),
         )
-            .map(|diff| diff.expect("a synchronous read cannot be cancelled"))
+        .map(|diff| diff.expect("a synchronous read cannot be cancelled"))
     }
 
     /// Always return all paths in canonical order. Only entries in the requested

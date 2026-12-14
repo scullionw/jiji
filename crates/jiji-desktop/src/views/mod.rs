@@ -1,16 +1,16 @@
 //! The section views and the overlays above them.
 
 pub mod archive;
+pub mod bisect;
 mod bookmarks;
-mod conflicts;
 pub mod checkout;
 pub mod command;
-mod dialog;
-pub mod bisect;
+mod conflicts;
 pub mod description;
+mod dialog;
+pub mod feedback;
 pub mod formatters;
 pub mod gerrit;
-pub mod feedback;
 pub mod menu;
 pub mod operations;
 pub mod overview;

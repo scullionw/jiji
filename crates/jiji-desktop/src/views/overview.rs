@@ -1059,7 +1059,7 @@ impl Render for Overview {
 mod tests {
     use super::*;
     use crate::shell::Shell;
-    use crate::testing::{scratch, install, jj_repo, press};
+    use crate::testing::{install, jj_repo, press, scratch};
     use gpui::TestAppContext;
 
     #[gpui::test]

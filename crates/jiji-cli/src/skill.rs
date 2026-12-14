@@ -1,8 +1,8 @@
 //! Ship the same skill as the repository. Installing is an explicit
 //! directory creation, never an edit to an agent's configuration.
-use std::{fs, path::Path};
 use crate::{Error, Output, Result};
 use serde_json::json;
+use std::{fs, path::Path};
 
 const SKILL: &str = include_str!("../../../skills/jiji-review/SKILL.md");
 const UI: &str = include_str!("../../../skills/jiji-review/agents/openai.yaml");

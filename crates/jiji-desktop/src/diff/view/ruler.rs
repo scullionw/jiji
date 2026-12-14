@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use gpui::{fill, Hsla, Window};
 
-use super::{rect, Matches, Geo, Kind, Layout, Row, Theme};
+use super::{rect, Geo, Kind, Layout, Matches, Row, Theme};
 
 /// Quantize before merging so both memory and drawing work stay bounded.
 /// Positions are relative to the document and survive a window resize.

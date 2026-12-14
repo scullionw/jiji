@@ -3,11 +3,13 @@
 mod stack;
 
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 
-use gpui::{div, prelude::*, px, AnyView, App, Context, FontWeight, KeyDownEvent, ScrollHandle, Window};
+use gpui::{
+    div, prelude::*, px, AnyView, App, Context, FontWeight, KeyDownEvent, ScrollHandle, Window,
+};
 use jiji_cli::DemoReport;
 
 use super::dialog;

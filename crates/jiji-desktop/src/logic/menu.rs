@@ -274,7 +274,8 @@ pub fn bookmark_taken(name: &str, bookmarks: &[BookmarkState]) -> bool {
 }
 
 pub fn can_rerun(pr: &PrSummary) -> bool {
-    pr.state == PrState::Open && pr.checks == ChecksRollup::Failing
+    pr.state == PrState::Open
+        && pr.checks == ChecksRollup::Failing
         && jiji_core::request::Project::parse(&pr.url).is_some_and(|url| {
             jiji_forge::ForgeProvider::for_host(&url.host)
                 == Some(jiji_forge::ForgeProvider::GitHub)

@@ -1,8 +1,7 @@
 //! The only simulated part is the hosting service. Read every open head
 //! from the private bare remote. A merge writes a real squash commit so
 //! the normal fetch, trunk verification and local reconciliation must work.
-use std::cell::RefCell;
-use std::path::PathBuf;
+use super::git;
 use jiji_forge::{
     github::{AsyncMerge, Restack},
     land::Mergeable,
@@ -10,7 +9,8 @@ use jiji_forge::{
     MergeStateStatus, PrLandState, PrState, PrStateReport, PrSummary, RepoPrState, ReviewDecision,
     StackCommentSource, SubmitForge,
 };
-use super::git;
+use std::cell::RefCell;
+use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, ForgeError>;
 

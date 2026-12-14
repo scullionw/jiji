@@ -1063,57 +1063,58 @@ impl Render for WorkbenchView {
             .on_action(
                 cx.listener(|this, _: &SelectLast, _, cx| {
                     this.travel(|_, len| len as isize - 1, cx)
-                }))
-                .on_action(cx.listener(|this, _: &GoToWorkingCopy, _, cx| {
-                    let id = this.snapshot.working_copy.clone();
-                    this.app
-                        .update(cx, |model, cx| model.jump_to_change(&id, cx));
-                }))
-                .on_action(cx.listener(|this, _: &GraphMode, window, cx| {
-                    this.set_mode(WorkbenchMode::Graph, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FocusMode, window, cx| {
-                    this.set_mode(WorkbenchMode::Focus, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
-                .on_action(cx.listener(|this, _: &ScrubOlder, _, cx| {
-                    if !this.scrub_evolution(-1, false, cx) {
-                        cx.propagate();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &ScrubNewer, _, cx| {
-                    if !this.scrub_evolution(1, false, cx) {
-                        cx.propagate();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &WidenOlder, _, cx| {
-                    if !this.scrub_evolution(-1, true, cx) {
-                        cx.propagate();
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &WidenNewer, _, cx| {
-                    if !this.scrub_evolution(1, true, cx) {
-                        cx.propagate();
-                    }
-                }))
-                .on_mouse_move(cx.listener(Self::drag_divider))
-                .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_tree_divider(event, cx)))
-                .on_mouse_move(cx.listener(Self::drag_row_move))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.end_resize(cx);
-                        this.end_tree_resize(cx);
-                        this.drop_row(window, cx);
-                    }),
-                )
-                .on_modifiers_changed(cx.listener(
-                    |this, event: &gpui::ModifiersChangedEvent, _, cx| {
-                        this.drag_modifiers(event.modifiers, cx)
-                    },
-                ))
-                .children(self.render_drag_card(window, cx))
-                .child(bounds_probe(self.bounds.clone()));
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GoToWorkingCopy, _, cx| {
+                let id = this.snapshot.working_copy.clone();
+                this.app
+                    .update(cx, |model, cx| model.jump_to_change(&id, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GraphMode, window, cx| {
+                this.set_mode(WorkbenchMode::Graph, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusMode, window, cx| {
+                this.set_mode(WorkbenchMode::Focus, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &ScrubOlder, _, cx| {
+                if !this.scrub_evolution(-1, false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ScrubNewer, _, cx| {
+                if !this.scrub_evolution(1, false, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WidenOlder, _, cx| {
+                if !this.scrub_evolution(-1, true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &WidenNewer, _, cx| {
+                if !this.scrub_evolution(1, true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_move(cx.listener(Self::drag_divider))
+            .on_mouse_move(cx.listener(|this, event, _, cx| this.drag_tree_divider(event, cx)))
+            .on_mouse_move(cx.listener(Self::drag_row_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.end_resize(cx);
+                    this.end_tree_resize(cx);
+                    this.drop_row(window, cx);
+                }),
+            )
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    this.drag_modifiers(event.modifiers, cx)
+                },
+            ))
+            .children(self.render_drag_card(window, cx))
+            .child(bounds_probe(self.bounds.clone()));
         if resizing {
             root = root.cursor(CursorStyle::ResizeLeftRight);
         } else if self.drag.active {
@@ -1398,8 +1399,8 @@ mod tests {
 
     #[gpui::test]
     fn drag_handles_distinguish_refs_edits_and_range_plans(cx: &mut TestAppContext) {
-        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
         use super::header::Tray;
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
         let dir = crate::testing::scratch("drag-handles");
         let model = crate::testing::install(&dir, cx);
         let window = cx.add_window(Shell::new);
@@ -3352,7 +3353,7 @@ mod tests {
 
     #[gpui::test]
     fn local_review_can_split_an_unloaded_hunk(cx: &mut TestAppContext) {
-        use jiji_core::{RepoBackend as _, snapshot::FileDiffContent};
+        use jiji_core::{snapshot::FileDiffContent, RepoBackend as _};
         let dir = crate::testing::scratch("review-split");
         let repo = crate::testing::jj_repo(&dir, "review");
         let root = Path::new(&repo);

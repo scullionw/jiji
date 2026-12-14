@@ -1,12 +1,8 @@
 //! One SSH transport per browser. A connection does not enter the host's
 //! session map until the user chooses a folder and activates Connect.
 use super::dialog;
-use crate::host::remote as deploy;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use crate::app::app;
+use crate::host::remote as deploy;
 use crate::theme::{theme, TEXT_S, TEXT_XS};
 use crate::ui::{
     btn, focus::Trap, h_flex, icon, icon_btn, input::field, scrollbar, truncated, v_flex,
@@ -17,6 +13,10 @@ use gpui::{
     UniformListScrollHandle, Window,
 };
 use jiji_core::remote::{self, Browser, Folder};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 struct Remote {
     owner: gpui::Entity<crate::app::AppModel>,

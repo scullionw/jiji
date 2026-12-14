@@ -301,8 +301,8 @@ fn fold(ch: char) -> char {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tests::added_doc;
+    use super::*;
 
     #[test]
     fn highlights_merge_only_touching_hits_with_the_same_tint() {

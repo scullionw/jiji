@@ -668,16 +668,16 @@ impl BookmarksView {
                 )));
             }
             if has_remotes {
-            let open = key.clone();
-            actions = actions.child(
-                small("delete-remote", "Delete on remote")
-                    .danger()
-                    .tooltip("Push a deletion of this branch to the remote")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirming = Some((open.clone(), DeleteKind::Remote));
-                        cx.notify();
-                    })),
-            );
+                let open = key.clone();
+                actions = actions.child(
+                    small("delete-remote", "Delete on remote")
+                        .danger()
+                        .tooltip("Push a deletion of this branch to the remote")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirming = Some((open.clone(), DeleteKind::Remote));
+                            cx.notify();
+                        })),
+                );
             }
         }
         let meta = h_flex()

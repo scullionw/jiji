@@ -1,6 +1,8 @@
 //! Review a specific Gerrit destination and set of patch sets. Reading
 //! the graph never launches jj or asks a remote for a patch.
-use gpui::{div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, SharedString, Window,
+};
 use jiji_core::gerrit::{Action, Outcome, Preview, Request};
 use jiji_core::snapshot::MutationOutcome;
 use std::path::Path;
@@ -10,10 +12,10 @@ use std::sync::{
 };
 
 use super::dialog;
-use crate::ui::NodeExt as _;
 use crate::app::app;
 use crate::logic::text::counted;
 use crate::theme::{theme, TEXT_S, TEXT_XS};
+use crate::ui::NodeExt as _;
 use crate::ui::{
     btn, focus::Trap, h_flex, input::field, selectable, v_flex, wrapped, InputEvent, TextInput,
 };

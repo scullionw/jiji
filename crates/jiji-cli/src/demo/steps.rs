@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use jiji_core::{
+    review::{Action, Actor, Edit, ReviewStore, HUMAN},
     RepoBackend,
-    review::{Action, Actor, Edit, HUMAN, ReviewStore},
 };
 use jiji_forge::{
     AutoLandPhase, AutoLandPrs, AutoLandState, ChecksRollup, SubmitHead, SubmitOptions,
     WorkflowRepo,
 };
 
+use super::workspace::{Workspace, BASE, TOP};
 use super::{DemoChange, DemoReport, DemoState};
-use super::workspace::{BASE, TOP, Workspace};
 use crate::{Error, Result};
 
 fn context(step: &str) -> impl FnOnce(Error) -> Error + '_ {

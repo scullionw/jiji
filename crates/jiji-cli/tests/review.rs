@@ -1,8 +1,8 @@
-use std::process::{Command, Output};
 use jj_lib::{
-    config::StackedConfig, settings::UserSettings, workspace::Workspace, ref_name::WorkspaceName,
+    config::StackedConfig, ref_name::WorkspaceName, settings::UserSettings, workspace::Workspace,
 };
 use serde_json::Value;
+use std::process::{Command, Output};
 
 fn run(root: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_jiji"))

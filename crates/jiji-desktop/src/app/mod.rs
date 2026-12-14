@@ -4,28 +4,30 @@
 //! it and call its methods; only this module (and its submodules) writes
 //! it.
 
-mod diffs;
-pub(crate) mod drafts;
 pub(crate) mod bisect;
 mod control;
+mod diffs;
+pub(crate) mod drafts;
 mod forge;
-mod remote;
 mod menu;
 mod mutations;
 mod navigation;
 mod prefs;
+mod remote;
 mod tabs;
 mod windows;
 
-pub use windows::{all, app, try_app, focused, attach, activated, closed, quit};
 use windows::AppGlobal;
+pub use windows::{activated, all, app, attach, closed, focused, quit, try_app};
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt as _;
-use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task,
+};
 use jiji_core::snapshot::{MutationOutcome, RepoSnapshot, SnapshotView};
 
 pub use self::diffs::{DiffCache, DiffKey, DiffRead, PendingDiff};

@@ -1,14 +1,14 @@
 //! Real HTTP on loopback, with fake credentials and repositories. No API
 //! endpoint override or unencrypted transport is available in the app.
 use super::*;
-use crate::MergeMethod;
 use crate::test_support::{bookmark, node, snapshot};
+use crate::MergeMethod;
 use crate::{
-    SubmitVcs, SubmitForge, StackCommentSource, SubmitOptions, SubmitHead, StackLink, SubmitAction,
+    StackCommentSource, StackLink, SubmitAction, SubmitForge, SubmitHead, SubmitOptions, SubmitVcs,
 };
 use jiji_core::{
-    BackendError,
     snapshot::{GitRemote, NodeKind, SyncState},
+    BackendError,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -53,7 +53,9 @@ fn with_server(
                     return;
                 }
                 let mut stream = stream.unwrap();
-                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();

@@ -33,9 +33,9 @@ mod notes;
 mod ruler;
 mod search;
 mod shaping;
-use shaping::Shapes;
 use controls::Controls;
 use ruler::Ruler;
+use shaping::Shapes;
 
 use crate::diff::highlight::Syn;
 use crate::diff::model::{

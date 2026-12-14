@@ -6,17 +6,17 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    mpsc, Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
 };
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
-use serde::{Serialize, Deserialize};
-use serde_json::Value;
 
 const POINTER: &str = "desktop-v1.json";
 const LIMIT: usize = 64 * 1024;

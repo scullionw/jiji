@@ -37,6 +37,7 @@ pub use self::focus::{keyboard_on, ring, Tabbable};
 pub use self::graph::GraphLine;
 pub use self::icon::{icon, IconName};
 pub use self::input::{InputEvent, TextInput};
+pub use self::label::{truncated, wrapped};
 pub use self::marks::{line_of, mark_for, node_mark, Mark};
 pub use self::page::{
     all_clear, consequences, empty_state, group_head, page_bar, page_bar_marked, page_filter,
@@ -50,13 +51,12 @@ pub use self::popover::{
 pub use self::scroll::{pan_scrollbar, scrollbar, vertical_only, wheel_first, AxisLock, ScrollY};
 pub use self::select::selectable;
 pub use self::text::{
-    diffstat, label_box, middot, ref_label, rich, tag, text_width, text_width_in, paint_stat,
-    shape_label, trunk_label, LABEL_H,
+    diffstat, label_box, middot, paint_stat, ref_label, rich, shape_label, tag, text_width,
+    text_width_in, trunk_label, LABEL_H,
 };
 pub use self::time::{absolute_time, from_now, short_age};
-pub use self::tree::{tree_line, TreeLine};
 pub use self::tooltip::{tooltip, tooltip_guard};
-pub use self::label::{truncated, wrapped};
+pub use self::tree::{tree_line, TreeLine};
 use crate::theme::theme;
 
 /// Figures that line up: every digit one width, so ages, counts and times

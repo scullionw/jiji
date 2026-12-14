@@ -685,7 +685,11 @@ fn sparse_edited_renames_agree_with_the_full_backend_including_ties_and_repeated
             };
             s.push_str(&line);
             if n != 11 {
-                s.push_str(if group.is_multiple_of(2) { "\n" } else { "\r\n" });
+                s.push_str(if group.is_multiple_of(2) {
+                    "\n"
+                } else {
+                    "\r\n"
+                });
             }
         }
         s

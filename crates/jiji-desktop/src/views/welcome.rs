@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use crate::app::{app, AppModel};
-use crate::store::RecentRepo;
 use crate::logic::palette::cli_notice;
+use crate::store::RecentRepo;
 use crate::theme::{
     theme, Theme, RADIUS_L, RADIUS_M, RADIUS_S, STATUSBAR_H, TEXT_L, TEXT_M, TEXT_S, TEXT_XL,
     TEXT_XS, TITLEBAR_H,

@@ -1,12 +1,14 @@
 //! Local-only review commands. A CLI and desktop on the same machine
 //! share the same locked ledger, revision guards and split coordinates.
-use std::fmt::Write as _;
-use std::sync::atomic::AtomicBool;
-use clap::{Subcommand, ValueEnum};
-use jiji_core::review::{Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Side, Status};
-use jiji_core::RepoBackend;
 use crate::output::{clean, Output};
 use crate::{Error, LocalVcs, Result};
+use clap::{Subcommand, ValueEnum};
+use jiji_core::review::{
+    Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Side, Status,
+};
+use jiji_core::RepoBackend;
+use std::fmt::Write as _;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, clap::Args)]
 pub struct Args {

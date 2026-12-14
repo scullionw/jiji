@@ -3,8 +3,8 @@
 use crate::output::{clean, Output};
 use crate::{LocalVcs, Result};
 use jiji_core::{
-    RepoBackend,
     gerrit::{Action, Request},
+    RepoBackend,
 };
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;

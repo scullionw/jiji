@@ -656,33 +656,33 @@ impl WorkbenchView {
             }
         };
         if confirm != Confirm::Parallelize {
-        if snapshot.may_hide_descendants() {
-            items.push((
-                "Any dependent changes rebase, including those outside this view.".into(),
-                false,
-            ));
-        } else if descendants > 0 {
-            let verb = if descendants == 1 {
-                "rebases"
-            } else {
-                "rebase"
-            };
-            items.push((
-                format!(
-                    "{} {verb} onto the nearest remaining parent.",
-                    counted(descendants, "descendant change")
-                ),
-                false,
-            ));
-        }
-        if sources.contains(&snapshot.working_copy) {
-            items.push((
-                "The working copy restarts on the nearest remaining parent.".into(),
-                false,
-            ));
-        } else if dependents.iter().any(|d| d.id == snapshot.working_copy) {
-            items.push(("The working copy follows the rebase.".into(), false));
-        }
+            if snapshot.may_hide_descendants() {
+                items.push((
+                    "Any dependent changes rebase, including those outside this view.".into(),
+                    false,
+                ));
+            } else if descendants > 0 {
+                let verb = if descendants == 1 {
+                    "rebases"
+                } else {
+                    "rebase"
+                };
+                items.push((
+                    format!(
+                        "{} {verb} onto the nearest remaining parent.",
+                        counted(descendants, "descendant change")
+                    ),
+                    false,
+                ));
+            }
+            if sources.contains(&snapshot.working_copy) {
+                items.push((
+                    "The working copy restarts on the nearest remaining parent.".into(),
+                    false,
+                ));
+            } else if dependents.iter().any(|d| d.id == snapshot.working_copy) {
+                items.push(("The working copy follows the rebase.".into(), false));
+            }
         }
         let mut tray = self
             .tray(

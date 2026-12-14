@@ -1,7 +1,7 @@
 //! Routing is by window handle, including inactive windows rendering
 //! behind the key window. Only app-level commands use the focused window.
-use gpui::{AnyWindowHandle, App, Context, Entity, Global, Task, Window, WindowId};
 use super::AppModel;
+use gpui::{AnyWindowHandle, App, Context, Entity, Global, Task, Window, WindowId};
 
 pub(super) struct AppGlobal {
     // Also the model during startup before GPUI installs the first Shell.

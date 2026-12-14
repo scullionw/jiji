@@ -3,8 +3,8 @@
 mod tracking;
 mod transport;
 
-use super::*;
 use super::requests::Git;
+use super::*;
 use crate::gerrit::{Action, Change, Incoming, Outcome, Patch, Preview, Request, Target};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

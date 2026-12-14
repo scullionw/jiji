@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Entity, Focusable, KeyDownEvent, TitlebarOptions, Window, WindowOptions, div,
-    prelude::*, px,
+    div, prelude::*, px, App, Context, Entity, Focusable, KeyDownEvent, TitlebarOptions, Window,
+    WindowOptions,
 };
 use jiji_cli::Tool;
 use jiji_core::jj::tool::{DirectoryDiff, Resolution, ThreeWay};
@@ -15,8 +15,8 @@ use crate::diff::model::Prepared;
 use crate::diff::view::{self, DiffEvent, DiffSurface, ResolveOffer};
 use crate::logic::split::{self, Selection, SplitPick};
 use crate::shell::placement;
-use crate::theme::{self, Theme, theme};
-use crate::ui::{self, InputEvent, Segment, TextInput, btn, h_flex, segmented, v_flex};
+use crate::theme::{self, theme, Theme};
+use crate::ui::{self, btn, h_flex, segmented, v_flex, InputEvent, Segment, TextInput};
 use crate::{headless, script};
 
 enum Session {
@@ -443,8 +443,8 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use ui::NodeExt;
         use ui::focus::{FocusNext, FocusPrev};
+        use ui::NodeExt;
         let t = theme(cx);
         let files = &self.prepared.diff().files;
         let read = matches!(*self.session, Session::Read);

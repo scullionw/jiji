@@ -1,12 +1,12 @@
 //! Summarize mutable work without walking trees, loading diffs or touching
 //! a working copy. Node order and lane ownership come from one snapshot.
+use crate::review::{Progress, ReviewStore};
+use crate::snapshot::{GraphNode, RepoSnapshot};
+use crate::{BackendError, RepoBackend};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use serde::Serialize;
-use crate::review::{Progress, ReviewStore};
-use crate::{BackendError, RepoBackend};
-use crate::snapshot::{GraphNode, RepoSnapshot};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Checkout {

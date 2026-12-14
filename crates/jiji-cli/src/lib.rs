@@ -24,11 +24,11 @@ use jiji_forge::*;
 use serde_json::json;
 
 pub use args::Tool;
-pub use config::ToolConfig;
-pub use demo::{DemoChange, DemoReport, DemoState, DemoStep, stack_demo};
-pub use skill::mcp_configuration;
 use args::{AuthCommand, Cli, Command, PrCommand, PublishArgs, TakeOverArgs, WriteArgs};
+pub use config::ToolConfig;
+pub use demo::{stack_demo, DemoChange, DemoReport, DemoState, DemoStep};
 use output::Output;
+pub use skill::mcp_configuration;
 use vcs::LocalVcs;
 
 #[derive(Debug)]

@@ -10,9 +10,9 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use base64::Engine as _;
 use jiji_core::jj::DiffStat;
 use jiji_core::snapshot::{FileDiffContent, FileStatus, NewMergeRequest};
-use base64::Engine as _;
 use jiji_core::{JjBackend, RepoBackend};
 use serde_json::json;
 

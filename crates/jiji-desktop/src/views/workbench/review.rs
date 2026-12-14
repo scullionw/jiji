@@ -2,14 +2,16 @@
 //! fingerprinting and persistence stay off the UI thread.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{AnyElement, Role, UniformListScrollHandle};
-use jiji_core::review::{Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Status, HUMAN};
 use crate::app::DiffKey;
 use crate::logic::split::{HunkPick, Selection, SplitPick};
 use crate::theme::{theme, TEXT_S};
 use crate::ui::{
     btn, h_flex, icon_btn, scrollbar, truncated, vertical_only, wrapped, IconName, InputEvent,
     NodeExt as _, ScrollY as _,
+};
+use gpui::{AnyElement, Role, UniformListScrollHandle};
+use jiji_core::review::{
+    Action, Actor, Anchor, Document, Edit, NoteState, ReviewStore, Status, HUMAN,
 };
 
 use super::*;

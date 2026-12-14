@@ -1,25 +1,25 @@
 //! Regression search. Closing this overlay pauses at the last complete
 //! observation. A script is never inferred from the checkout or restored.
-use std::path::Path;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-use std::time::Duration;
 use gpui::{
     div, prelude::*, px, AnyView, App, ClipboardItem, Context, Entity, ScrollHandle, SharedString,
     Window,
 };
 use jiji_core::bisect::{Checkpoint, Mark, Range, Revision, Step};
 use jiji_core::RepoBackend;
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
 
+use super::dialog;
 use crate::app::{app, bisect::Stage};
 use crate::logic::text::counted;
 use crate::theme::{theme, TEXT_S};
 use crate::ui::{
     btn, focus::Trap, h_flex, input::field, selectable, v_flex, wrapped, InputEvent, TextInput,
 };
-use super::dialog;
 
 struct Bisect {
     owner: gpui::Entity<crate::app::AppModel>,

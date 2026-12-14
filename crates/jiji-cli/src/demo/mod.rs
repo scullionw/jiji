@@ -4,11 +4,11 @@ mod origin;
 mod steps;
 mod workspace;
 
+use jiji_core::{process, snapshot::ChangeDiff};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-use serde::{Deserialize, Serialize};
-use jiji_core::{process, snapshot::ChangeDiff};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

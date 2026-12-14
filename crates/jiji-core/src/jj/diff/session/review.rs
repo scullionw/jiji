@@ -1,9 +1,9 @@
 //! Exact review anchors from the same byte-level hunks used to split a
 //! change. Include terminal newlines and unmodified context, omit offsets.
+use super::*;
+use crate::review::{Document, Fingerprint, Patch, Progress, ReviewStore};
 use jj_lib::content_hash::blake2b_hash;
 use sha2::{Digest, Sha256};
-use crate::review::{Document, Fingerprint, Patch, Progress, ReviewStore};
-use super::*;
 
 fn kind(value: &MergedTreeValue) -> u8 {
     match value.as_resolved() {

@@ -17,16 +17,16 @@ use crate::logic::merge::{can_merge, untouched_tag};
 use crate::logic::pr::{pr_badge, pr_for_bookmark, PrTone};
 use crate::logic::text::{counted, file_title, short_id};
 use crate::theme::{theme, Theme, RADIUS_S, TEXT_HEAD, TEXT_M, TEXT_S, TEXT_XS, TOOLBAR_H};
+use crate::ui::status_glyph;
 use crate::ui::vertical_only;
-use crate::views::workbench::diffpane::{TreeActivate, TreeDown, TreeEnd, TreeHome, TreeUp};
 use crate::ui::ScrollY as _;
 use crate::ui::{
     btn, diffstat, file_icon, file_name, from_now, h_flex, icon, icon_btn, label_box, node_mark,
     popover, popover_layer, scrollbar, selectable, tag, text_width, tooltip, truncated, v_flex,
     IconName, Mark, Tabbable as _, Tabular as _, LABEL_H,
 };
-use crate::ui::status_glyph;
 use crate::views::workbench::diffpane::FileTree;
+use crate::views::workbench::diffpane::{TreeActivate, TreeDown, TreeEnd, TreeHome, TreeUp};
 use crate::views::workbench::WorkbenchView;
 
 /// The header gives way by the diff pane's width. At or under each of

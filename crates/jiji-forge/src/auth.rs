@@ -8,15 +8,15 @@
 //! externally-managed tokens read as such (disconnecting in Jiji only
 //! clears the keychain).
 
+use jiji_core::process::{executable, run};
 use std::process::Command;
 use std::sync::{atomic::AtomicBool, Mutex};
 use std::time::Duration;
-use jiji_core::process::{executable, run};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::ForgeError;
-use crate::remote::{ForgeRepo, ForgeProvider};
+use crate::remote::{ForgeProvider, ForgeRepo};
 
 /// Where the active token came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

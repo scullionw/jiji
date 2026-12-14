@@ -1,6 +1,8 @@
 use super::*;
 use crate::comment::{is_stack_comment, parse_stack_data};
-use crate::{ExistingComment, PrDraftState, ReadinessForge, ShipForge, StackCommentSource, SubmitForge};
+use crate::{
+    ExistingComment, PrDraftState, ReadinessForge, ShipForge, StackCommentSource, SubmitForge,
+};
 
 #[derive(Clone)]
 pub(super) struct Comment {

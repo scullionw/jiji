@@ -1,7 +1,7 @@
 //! A pinned bisect range with replayable marks. A test checkout is not a
 //! jj workspace. It cannot move a bookmark or leave a stale working copy.
 use super::*;
-use crate::bisect::{Checkout, Checkpoint, Range, Revision, Step, Mark};
+use crate::bisect::{Checkout, Checkpoint, Mark, Range, Revision, Step};
 
 use jj_lib::bisect::{BisectionResult, Bisector, Evaluation, NextStep};
 use jj_lib::local_working_copy::{TreeState, TreeStateSettings};

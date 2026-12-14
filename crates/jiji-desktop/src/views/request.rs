@@ -6,13 +6,15 @@ use std::sync::{
     Arc,
 };
 
-use gpui::{div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, SharedString, Window};
-use jiji_core::request::Preview;
 use super::dialog;
 use crate::app::app;
 use crate::theme::{theme, TEXT_S};
 use crate::ui::focus::Trap;
 use crate::ui::{btn, h_flex, input::field, selectable, v_flex, wrapped, InputEvent, TextInput};
+use gpui::{
+    div, prelude::*, px, AnyView, App, Context, Entity, ScrollHandle, SharedString, Window,
+};
+use jiji_core::request::Preview;
 
 struct Import {
     owner: gpui::Entity<crate::app::AppModel>,

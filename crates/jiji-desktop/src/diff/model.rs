@@ -20,8 +20,8 @@ use jiji_core::snapshot::{
 
 use crate::diff::highlight::{lang_for_path, HighlightJob, Mark};
 use crate::diff::page::Page;
-use crate::logic::tree::{indexed_tree, TreeFile, TreeRow};
 use crate::diff::picture::{format_for, Picture, Undrawable};
+use crate::logic::tree::{indexed_tree, TreeFile, TreeRow};
 
 pub type LineId = u32;
 /// (file, hunk or conflict section) → lines revealed from its gap.

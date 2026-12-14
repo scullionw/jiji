@@ -535,8 +535,8 @@ impl WorkbenchView {
 
 #[cfg(test)]
 mod tests {
-    use futures::FutureExt as _;
     use super::*;
+    use futures::FutureExt as _;
 
     #[test]
     fn an_early_match_below_the_top_keeps_the_page_handoff() {

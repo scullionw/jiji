@@ -2,7 +2,7 @@
 //! measuring a line before the layout engine has.
 
 use gpui::{
-    div, prelude::*, px, App, Div, Font, FontWeight, Hsla, SharedString, ShapedLine, TextRun,
+    div, prelude::*, px, App, Div, Font, FontWeight, Hsla, ShapedLine, SharedString, TextRun,
     Window,
 };
 

@@ -2,9 +2,9 @@
 //! Only the on-screen page needs text ranges. Store one cumulative count
 //! per file for stepping through a whole change, even with a common query.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use jiji_core::snapshot::FileDiffContent;
 use super::*;
+use jiji_core::snapshot::FileDiffContent;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(super) struct Search {

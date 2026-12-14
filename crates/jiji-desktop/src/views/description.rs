@@ -1,11 +1,11 @@
 //! A local suggestion first. A model receives a bounded, visible sample
 //! only when the user asks. Suggestions always go through Describe.
+use gpui::{div, prelude::*, px, AnyView, App, Context, ScrollHandle, Window};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use gpui::{div, prelude::*, px, AnyView, App, Context, ScrollHandle, Window};
 
 use super::dialog;
 use crate::app::{app, AppModel, UiIntent};
