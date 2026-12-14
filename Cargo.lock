@@ -4204,6 +4204,7 @@ name = "jiji-cli"
 version = "0.8.1"
 dependencies = [
  "clap",
+ "embed-resource",
  "gix",
  "jiji-core",
  "jiji-forge",
@@ -4257,6 +4258,7 @@ dependencies = [
  "core-graphics",
  "core-text",
  "csv",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",

@@ -72,7 +72,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo test --locked -p jiji-cli --test commands --test review
+          cargo test --locked --no-fail-fast -p jiji-cli --test commands --test review
           cargo test --locked -p jiji-core control::tests
           cargo test --locked -p jiji-desktop shortcuts::tests
       - name: Build the native pair
@@ -88,10 +88,24 @@ jobs:
             throw "ZIP checksum failed"
           }
           Expand-Archive $zip "$env:RUNNER_TEMP/portable"
-          $desktop = "$env:RUNNER_TEMP/portable/$name/jiji-desktop.exe"
+          $folder = "$env:RUNNER_TEMP/portable/$name"
+          $version = (Get-Content "$folder/VERSION").Split(" ")[1]
+          foreach ($exe in "jiji.exe", "jiji-desktop.exe") {
+            $info = (Get-Item "$folder/$exe").VersionInfo
+            if ($info.ProductVersion -ne $version -or $info.OriginalFilename -ne $exe) {
+              throw "Incorrect Windows version information for $exe"
+            }
+          }
+          $desktop = "$folder/jiji-desktop.exe"
           python scripts/test-control.py $desktop --windowed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/test-windows.py $desktop --windowed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A nested checkout and jj's long operation IDs exceed MAX_PATH.
+          $env:TEMP = "$env:RUNNER_TEMP/a Windows profile with spaces and a long temporary path"
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP | Out-Null
+          & "$folder/jiji.exe" demo
       - name: Verify both Linux archives and exercise the installed Ubuntu package
         if: runner.os == 'Linux'
         run: |

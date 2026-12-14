@@ -1,0 +1,26 @@
+// GPUI looks up icon 1. The ICO holds the original 32, 64, 128 and 256 px
+// PNGs from jiji-desktop/resources/icon.icns.
+1 ICON "jiji.ico"
+
+1 VERSIONINFO
+FILEVERSION @major@,@minor@,@patch@,0
+PRODUCTVERSION @major@,@minor@,@patch@,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Jiji for Jujutsu"
+            VALUE "FileVersion", "@version@"
+            VALUE "OriginalFilename", "@file@"
+            VALUE "ProductName", "Jiji"
+            VALUE "ProductVersion", "@version@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

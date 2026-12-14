@@ -2,7 +2,7 @@
 name = "jiji-desktop"
 version.workspace = true
 edition.workspace = true
-build = "../windows.rs"
+build = "../windows/build.rs"
 license.workspace = true
 authors.workspace = true
 description = "Jiji: a desktop workbench for Jujutsu repositories."
@@ -103,6 +103,9 @@ core-text = "21"
 # The data, strings and dictionaries ImageIO takes, for the image formats
 # the diff decodes through the system (AVIF, HEIC). Built for GPUI already.
 core-foundation = "0.10"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
 
 [dev-dependencies]
 # Tests that drive the model or a window run on GPUI's test context: the
