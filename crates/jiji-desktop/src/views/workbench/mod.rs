@@ -1321,6 +1321,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn saving_a_view_preserves_other_windows_edits_and_checks_name_collisions(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::SavedView;
+
+        let (_dir, model, window) = mock_workbench("shared-views", cx);
+        let view = workbench(window, cx);
+        let (mut other, path) =
+            model.read_with(cx, |m, _| (m.store.new_window(), m.repo_path().unwrap()));
+        let saved = |name: &str, revset: &str| SavedView {
+            name: name.into(),
+            revset: revset.into(),
+        };
+        let mine = saved("mine", "mine()");
+        let all = saved("all", "all()");
+        let save = |cx: &mut TestAppContext| {
+            view.update(cx, |v, cx| {
+                v.view_menu
+                    .name
+                    .update(cx, |field, cx| field.set_text("mine", cx));
+                v.view_menu
+                    .revset
+                    .update(cx, |field, cx| field.set_text("mine()", cx));
+                v.commit_save_view(cx);
+            })
+        };
+        other.set_saved_views(&path, std::slice::from_ref(&all));
+        save(cx);
+        assert_eq!(other.saved_views(&path), [all, mine.clone()]);
+
+        // The other window deletes one view and replaces the one being edited.
+        let changed = saved("mine", "@");
+        other.set_saved_views(&path, std::slice::from_ref(&changed));
+        save(cx);
+        assert_eq!(other.saved_views(&path), [changed]);
+        view.read_with(cx, |v, cx| {
+            assert!(v.view_menu.error.is_some());
+            assert_eq!(v.view_menu.name.read(cx).text(), "mine");
+        });
+        save(cx);
+        assert_eq!(other.saved_views(&path), [mine]);
+    }
+
+    #[gpui::test]
     fn revset_completion_keeps_the_caret_and_undo_history(cx: &mut TestAppContext) {
         let (_dir, _, window) = mock_workbench("revset-completion", cx);
         let view = workbench(window, cx);

@@ -815,6 +815,11 @@ impl WorkbenchView {
     pub(super) fn toggle_view_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view_menu.popover.toggle(window, cx);
         if self.view_menu.popover.is_open() {
+            self.view_menu.saved = self
+                .app
+                .read(cx)
+                .store
+                .saved_views(&self.snapshot.repo_path);
             self.view_menu.error = None;
             self.view_menu.saving = false;
             self.view_menu.renaming = None;
@@ -957,6 +962,28 @@ impl WorkbenchView {
         }
     }
 
+    /// Another window can edit this repository while the menu is open.
+    /// Keep unrelated changes and ask before replacing a changed entry.
+    fn refresh_before_edit(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let latest = self
+            .app
+            .read(cx)
+            .store
+            .saved_views(&self.snapshot.repo_path);
+        let before = self.view_menu.saved.iter().find(|v| v.name == name);
+        let after = latest.iter().find(|v| v.name == name);
+        let unchanged = before == after;
+        self.view_menu.saved = latest;
+        if !unchanged {
+            self.view_menu.renaming = None;
+            self.view_menu.error = Some(format!(
+                "“{name}” changed in another window. Check the updated list and try again."
+            ));
+            cx.notify();
+        }
+        unchanged
+    }
+
     fn persist_views(&mut self, views: Vec<SavedView>, cx: &mut Context<Self>) {
         let path = self.snapshot.repo_path.clone();
         self.app
@@ -968,6 +995,9 @@ impl WorkbenchView {
     pub(super) fn commit_save_view(&mut self, cx: &mut Context<Self>) {
         let name = self.view_menu.name.read(cx).text().to_owned();
         let revset = self.view_menu.revset.read(cx).text().to_owned();
+        if !self.refresh_before_edit(name.trim(), cx) {
+            return;
+        }
         let Some(next) = upsert_saved_view(&self.view_menu.saved, &name, &revset) else {
             return;
         };
@@ -984,7 +1014,7 @@ impl WorkbenchView {
             return;
         };
         let new_name = self.view_menu.rename.read(cx).text().trim().to_owned();
-        if new_name.is_empty() {
+        if new_name.is_empty() || !self.refresh_before_edit(&current, cx) {
             return;
         }
         match rename_saved_view(&self.view_menu.saved, &current, &new_name) {
@@ -1201,6 +1231,9 @@ impl WorkbenchView {
                                 .label(format!("Delete view {}", view.name))
                                 .tooltip("Delete view")
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.refresh_before_edit(&delete_name, cx) {
+                                        return;
+                                    }
                                     if this.view_menu.renaming.as_deref() == Some(&delete_name) {
                                         this.view_menu.renaming = None;
                                     }
