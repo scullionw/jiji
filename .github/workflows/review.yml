@@ -42,6 +42,7 @@ jobs:
       - name: Measure review and check exact counts on disposable repositories
         run: |
           python3 scripts/test-review-trace.py
+          python3 scripts/test-compare-review.py
           python3 scripts/bench-review.py --runs 12 --fresh 3 --desktop 2 \
             --first-budget 50 --hz 120 --traces "$RUNNER_TEMP/review-events" \
             --output "$RUNNER_TEMP/review.json" \
