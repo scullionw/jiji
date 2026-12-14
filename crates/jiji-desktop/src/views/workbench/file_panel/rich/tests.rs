@@ -53,6 +53,14 @@ fn markup_shows_content_without_scripts_attributes_or_external_resources() {
 }
 
 #[test]
+fn the_html_body_can_implicitly_close_the_head() {
+    let head = "<head><title>Hidden <svg></title><meta charset=utf-8><style>body{}</style>";
+    for body in ["<body><h1>Hello</h1>", "<p>Hello</p>", "Hello"] {
+        assert_eq!(text("intro.html", format!("{head}{body}")), "Hello");
+    }
+}
+
+#[test]
 fn tables_are_flexible_quoted_and_paged() {
     let r = rich("a.csv", "a,b,c,d,e\n\"a,b\",\"one\ntwo\",3\n");
     assert_eq!(r.pages(), 2);

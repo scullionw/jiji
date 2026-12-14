@@ -147,19 +147,21 @@ impl TokenSink for Sink {
                         | "iframe"
                         | "object"
                         | "template"
-                        | "head"
+                        // HTML permits an omitted </head>. Hide its text-bearing
+                        // children individually so the body remains visible.
+                        | "title"
                         | "noscript"
                         | "svg"
                 ) {
                     if start {
                         hidden.push(name.to_owned());
-                        if matches!(name, "script" | "style" | "iframe") {
-                            return TokenSinkResult::RawData(if name == "script" {
-                                RawKind::ScriptData
-                            } else {
-                                RawKind::Rawtext
-                            });
-                        }
+                        let kind = match name {
+                            "script" => RawKind::ScriptData,
+                            "style" | "iframe" => RawKind::Rawtext,
+                            "title" => RawKind::Rcdata,
+                            _ => return TokenSinkResult::Continue,
+                        };
+                        return TokenSinkResult::RawData(kind);
                     } else if hidden.last().is_some_and(|n| n == name) {
                         hidden.pop();
                     }

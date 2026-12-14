@@ -88,13 +88,10 @@ pub fn lang_for_path(path: &str) -> Option<Lang> {
         return Some(Lang::Just);
     }
     let stem = name.split('.').next()?;
-    if stem.eq_ignore_ascii_case("dockerfile") || stem.eq_ignore_ascii_case("containerfile") {
-        return Some(Lang::Container);
-    }
     if name.ends_with(".C") || name.ends_with(".H") {
         return Some(Lang::Cpp);
     }
-    let (_, ext) = name.rsplit_once('.')?;
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     Some(match ext.to_ascii_lowercase().as_str() {
         "go" => Lang::Go,
         "c" | "h" => Lang::C,
@@ -128,6 +125,11 @@ pub fn lang_for_path(path: &str) -> Option<Lang> {
         "yaml" | "yml" => Lang::Yaml,
         "toml" => Lang::Toml,
         "svelte" => Lang::Svelte,
+        _ if stem.eq_ignore_ascii_case("dockerfile")
+            || stem.eq_ignore_ascii_case("containerfile") =>
+        {
+            Lang::Container
+        }
         _ => return None,
     })
 }
@@ -1087,6 +1089,9 @@ mod tests {
         assert_eq!(lang_for_path(".zshrc"), Some(Lang::Shell));
         assert_eq!(lang_for_path("project/.justfile"), Some(Lang::Just));
         assert_eq!(lang_for_path("ci.Containerfile"), Some(Lang::Container));
+        assert_eq!(lang_for_path("Dockerfile"), Some(Lang::Container));
+        assert_eq!(lang_for_path("src/dockerfile.rs"), Some(Lang::Rust));
+        assert_eq!(lang_for_path("Containerfile.py"), Some(Lang::Python));
     }
 
     #[test]
