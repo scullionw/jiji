@@ -26,7 +26,10 @@ The local forge simulates requests, reviews and checks. It inspects the
 test fixture as text and never runs JavaScript. Git transfers are local,
 the worker uses its own temporary home and the walkthrough requires no
 account. It discards the repositories on exit. Use `jiji demo --json` to
-see the checkpoint names, full trunk hashes and recorded jj operations.
+see the original diff, the two changes at every step in landing order,
+full trunk hashes, saved checkpoints and recorded jj operations. The
+diff IDs identify the exact commits. Once a request has landed, its
+diff comes from the squash commit on main.
 
 ## Remote workspaces
 

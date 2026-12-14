@@ -8,18 +8,40 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
-use jiji_core::process;
+use jiji_core::{process, snapshot::ChangeDiff};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DemoState {
+    Local,
+    Failing,
+    Passing,
+    Landed,
+}
+
+/// A snapshot from the private worker. The desktop can display the exact
+/// diff long after the branch has been rewritten or the checkout removed.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DemoChange {
+    pub title: String,
+    pub number: Option<u64>,
+    pub state: DemoState,
+    pub diff: ChangeDiff,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DemoStep {
     pub title: String,
     pub body: String,
     pub evidence: Vec<String>,
+    /// In landing order, bottom of the stack first.
+    pub changes: [DemoChange; 2],
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DemoReport {
+    pub original: ChangeDiff,
     pub steps: Vec<DemoStep>,
     pub checkpoints: Vec<String>,
     pub commits: Vec<String>,
@@ -27,11 +49,12 @@ pub struct DemoReport {
 }
 
 impl DemoReport {
-    fn add(&mut self, title: &str, body: &str, evidence: Vec<String>) {
+    fn add(&mut self, title: &str, body: &str, evidence: Vec<String>, changes: [DemoChange; 2]) {
         self.steps.push(DemoStep {
             title: title.into(),
             body: body.into(),
             evidence,
+            changes,
         });
     }
 

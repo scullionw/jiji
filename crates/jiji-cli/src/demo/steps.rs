@@ -10,7 +10,7 @@ use jiji_forge::{
     WorkflowRepo,
 };
 
-use super::DemoReport;
+use super::{DemoChange, DemoReport, DemoState};
 use super::workspace::{BASE, TOP, Workspace};
 use crate::{Error, Result};
 
@@ -30,7 +30,41 @@ fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
 }
 
-fn split(ws: &Workspace, report: &mut DemoReport) -> Result<(String, String)> {
+const HOURS: &str = "Run trams through midnight";
+const FORMAT: &str = "Pad single-digit minutes";
+
+fn local(ws: &Workspace, id: &str, title: &str) -> Result<DemoChange> {
+    let commit = ws.backend.review_reader(ws.path(), id)?.commit_id();
+    Ok(DemoChange {
+        title: title.into(),
+        number: None,
+        state: DemoState::Local,
+        diff: ws.backend.change_diff(ws.path(), &commit)?,
+    })
+}
+
+/// Read the pushed heads before each rewrite. After a verified landing,
+/// show the actual squash commit on main, including its new parent.
+fn published(ws: &Workspace) -> Result<[DemoChange; 2]> {
+    let capture = |number| -> Result<DemoChange> {
+        let pr = ws.origin.get(number)?;
+        let (commit, state) = match (&pr.merge_commit, pr.checks) {
+            (Some(landed), _) => (landed, DemoState::Landed),
+            (None, ChecksRollup::Passing) => (&pr.head_commit, DemoState::Passing),
+            (None, ChecksRollup::Failing) => (&pr.head_commit, DemoState::Failing),
+            _ => return Err(Error::new("demo_failed", "Missing Metro check result.")),
+        };
+        Ok(DemoChange {
+            title: pr.title,
+            number: Some(pr.number),
+            state,
+            diff: ws.backend.change_diff(ws.path(), commit)?,
+        })
+    };
+    Ok([capture(1)?, capture(2)?])
+}
+
+fn split(ws: &Workspace) -> Result<(DemoReport, String, String)> {
     let b = &ws.backend;
     let root = ws.path();
     let store = ReviewStore::new(ws.demo.data_dir());
@@ -39,6 +73,13 @@ fn split(ws: &Workspace, report: &mut DemoReport) -> Result<(String, String)> {
         .review_document(&AtomicBool::new(false))?
         .expect("an uncancelled read");
     let status = store.status(&doc)?;
+    let mut report = DemoReport {
+        original: b.change_diff(root, &status.commit_id)?,
+        steps: Vec::new(),
+        checkpoints: Vec::new(),
+        commits: Vec::new(),
+        operations: Vec::new(),
+    };
     let edits = [("README.md", None), ("schedule.js", Some(1))]
         .into_iter()
         .enumerate()
@@ -55,12 +96,7 @@ fn split(ws: &Workspace, report: &mut DemoReport) -> Result<(String, String)> {
     let status = store.edit_many(b, "@", &doc, edits, false)?;
     let selection = status.selection(HUMAN, true);
     store.with_version(&doc, status.version, || {
-        b.split_change(
-            root,
-            &status.commit_id,
-            &selection,
-            "Run trams through midnight",
-        )
+        b.split_change(root, &status.commit_id, &selection, HOURS)
     })?;
     let snap = b.open(root)?;
     let upper = snap.working_copy;
@@ -71,12 +107,16 @@ fn split(ws: &Workspace, report: &mut DemoReport) -> Result<(String, String)> {
         .and_then(|n| n.parents.first())
         .ok_or_else(|| Error::new("demo_failed", "Expected two changes after splitting."))?
         .clone();
-    b.describe(root, &upper, "Pad single-digit minutes")?;
+    b.describe(root, &upper, FORMAT)?;
     b.new_change(root, &upper)?;
-    report.add("Split a mixed change",
-        "The last tram runs later and times need leading zeros. Mark the hours in the README and the first hunk in schedule.js as reviewed. Split those into their own change.",
-        vec![format!("{lower}   Run trams through midnight"),format!("{upper}   Pad single-digit minutes")]);
-    Ok((lower, upper))
+    report.add(
+        "Split a mixed change",
+        "Two edits shared schedule.js. Jiji marked the new hours and the README as reviewed, \
+         then split them into the lower change. The time formatting stayed on top.",
+        vec![format!("{lower}   {HOURS}"), format!("{upper}   {FORMAT}")],
+        [local(ws, &lower, HOURS)?, local(ws, &upper, FORMAT)?],
+    );
+    Ok((report, lower, upper))
 }
 
 fn amend(ws: &Workspace, lower: &str, upper: &str) -> Result<()> {
@@ -100,11 +140,10 @@ fn amend(ws: &Workspace, lower: &str, upper: &str) -> Result<()> {
 }
 
 pub(super) fn walk() -> Result<DemoReport> {
-    let mut report = DemoReport::default();
     let ws = Workspace::new().map_err(context("Setting up Metro"))?;
     let origin = &ws.origin;
     let start = origin.head("main")?;
-    let (lower, upper) = split(&ws, &mut report).map_err(context("Splitting the change"))?;
+    let (mut report, lower, upper) = split(&ws).map_err(context("Splitting the change"))?;
     ws.publish(
         SubmitHead::Change {
             change: upper.clone(),
@@ -134,9 +173,23 @@ pub(super) fn walk() -> Result<DemoReport> {
                 .contains("padStart"),
         "The two published requests did not match the split.",
     )?;
-    report.add("Publish a stack",
-        "Choose one request per change. Jiji creates both bookmarks in one operation, pushes both branches and opens two linked pull requests. The second shows only the formatting change.",
-        [&one,&two].map(|p|format!("#{}   {} → {}    {}",p.number,p.head_branch,p.base_branch,short(&p.head_commit))).into());
+    report.add(
+        "Publish a stack",
+        "With one request per change, Jiji creates both bookmarks at once and pushes the \
+         branches. Request #2 targets #1, so its diff shows only the formatting change.",
+        [&one, &two]
+            .map(|p| {
+                format!(
+                    "#{}   {} → {}    {}",
+                    p.number,
+                    p.head_branch,
+                    p.base_branch,
+                    short(&p.head_commit)
+                )
+            })
+            .into(),
+        published(&ws)?,
+    );
 
     let (waiting, why) = ws
         .poll(AutoLandState::queued(TOP, ws.repo.clone()))
@@ -150,9 +203,16 @@ pub(super) fn walk() -> Result<DemoReport> {
         "Expected auto-land to wait for the failing check.",
     )?;
     report.checkpoints.push("blocked".into());
-    report.add("Catch a failing check",
-        "Queue auto-land on the top request. The old test still expects no tram at midnight. The watcher stops here for the walkthrough and saves its progress.",
-        vec![why[0].clone(),format!("main   {}   unchanged",short(&start))]);
+    report.add(
+        "Catch a failing check",
+        "Auto-land starts at the bottom. The old test still expects no tram at midnight. The \
+         watcher saves its progress and leaves main alone.",
+        vec![
+            why[0].clone(),
+            format!("main   {}   unchanged", short(&start)),
+        ],
+        published(&ws)?,
+    );
 
     amend(&ws, &lower, &upper).map_err(context("Updating the requests"))?;
     let first = origin.get(1)?;
@@ -165,9 +225,22 @@ pub(super) fn walk() -> Result<DemoReport> {
             && origin.open_prs()?.by_branch.len() == 2,
         "Expected two updated requests with passing checks.",
     )?;
-    report.add("Fix the lower change",
-        "Edit the first change to test the new last departure. jj rebases the formatting change on top. Publish again to update the same two requests.",
-        [&first,&second].map(|p|format!("#{}   {}   {}   checks passing",p.number,p.head_branch,short(&p.head_commit))).into());
+    report.add(
+        "Fix the lower change",
+        "Updating schedule.test.js in #1 rebases the formatting change on top. Publishing \
+         again updates both requests. Their numbers stay the same, their commits change.",
+        [&first, &second]
+            .map(|p| {
+                format!(
+                    "#{}   {}   {}   checks passing",
+                    p.number,
+                    p.head_branch,
+                    short(&p.head_commit)
+                )
+            })
+            .into(),
+        published(&ws)?,
+    );
 
     let (progress, reasons) = ws
         .poll(AutoLandState::resumed(waiting))
@@ -186,9 +259,20 @@ pub(super) fn walk() -> Result<DemoReport> {
         ),
     )?;
     report.checkpoints.push("restacked".into());
-    report.add("Land the first request",
-        "Resume the saved job. Jiji verifies the squash commit on main, rebases the next change, pushes it and retargets the second request. Save the job again before checking the new head.",
-        vec![format!("#1   landed on main    {}",short(&middle)),format!("#2   {} → main    {}",rebased.head_branch,short(&rebased.head_commit))]);
+    report.add(
+        "Land the first request",
+        "Jiji resumes the saved job, verifies the first squash on main and rebases #2 onto it. \
+         After pushing and retargeting #2, the watcher waits for checks on the new commit.",
+        vec![
+            format!("#1   landed on main    {}", short(&middle)),
+            format!(
+                "#2   {} → main    {}",
+                rebased.head_branch,
+                short(&rebased.head_commit)
+            ),
+        ],
+        published(&ws)?,
+    );
 
     let (done, _) = ws
         .poll(AutoLandState::resumed(progress))
@@ -205,10 +289,25 @@ pub(super) fn walk() -> Result<DemoReport> {
         "Expected both changes on main in order.",
     )?;
     report.checkpoints.push("done".into());
-    report.add("Verify the result",
-        "Resume once more. With the new checks passing, Jiji lands the second request and verifies it on main. Both changes are present. Jiji removes the temporary repositories when the walkthrough finishes.",
-        vec![format!("main   {} → {} → {}",short(&start),short(&middle),short(&finish)),
-        format!("{} verified merges   ·   {} rounds   ·   0 open requests",done.merged.len(),done.rounds)]);
+    report.add(
+        "Verify the result",
+        "The new checks passed. Jiji resumed, landed #2 and verified both commits on main. The \
+         temporary repositories are gone. These are the two final diffs.",
+        vec![
+            format!(
+                "main   {} → {} → {}",
+                short(&start),
+                short(&middle),
+                short(&finish)
+            ),
+            format!(
+                "{} verified merges   ·   {} rounds   ·   0 open requests",
+                done.merged.len(),
+                done.rounds
+            ),
+        ],
+        published(&ws)?,
+    );
     report.commits = vec![start, middle, finish];
     report.operations = ws
         .read_snapshot()?

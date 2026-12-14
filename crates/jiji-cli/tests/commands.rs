@@ -175,6 +175,64 @@ fn offline_walkthrough_restacks_two_real_git_branches_in_a_private_home() {
     );
     let report: jiji_cli::DemoReport = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report.steps.len(), 6);
+    use jiji_cli::DemoState::{Failing, Landed, Local, Passing};
+    use jiji_core::snapshot::{ChangeDiff, DiffLineKind, FileDiffContent};
+    let added = |diff: &ChangeDiff| {
+        let mut text = Vec::new();
+        for file in &diff.files {
+            let FileDiffContent::Text {
+                hunks,
+                truncated: false,
+                ..
+            } = &file.content
+            else {
+                panic!("missing text for {}", file.path);
+            };
+            for line in hunks.iter().flat_map(|h| &h.lines) {
+                if line.kind == DiffLineKind::Added {
+                    text.push(
+                        line.segments
+                            .iter()
+                            .map(|s| s.text.as_str())
+                            .collect::<String>(),
+                    );
+                }
+            }
+        }
+        text.join("\n")
+    };
+    let mixed = added(&report.original);
+    assert!(mixed.contains("24 * 60") && mixed.contains("padStart"));
+    let stages = [
+        [Local, Local],
+        [Failing, Failing],
+        [Failing, Failing],
+        [Passing, Passing],
+        [Landed, Passing],
+        [Landed, Landed],
+    ];
+    for (i, (step, states)) in report.steps.iter().zip(stages).enumerate() {
+        for (j, change) in step.changes.iter().enumerate() {
+            assert_eq!(change.state, states[j]);
+            assert_eq!(change.number, (i != 0).then_some(j as u64 + 1));
+            assert_eq!(change.diff.id.len(), 40);
+            if change.state == Landed {
+                assert_eq!(change.diff.id, report.commits[j + 1]);
+            }
+            let text = added(&change.diff);
+            assert_eq!(text.contains("padStart"), j == 1);
+            assert_eq!(text.contains("24 * 60"), j == 0);
+            assert_eq!(text.contains("nextDeparture(1441)"), i >= 3 && j == 0);
+        }
+    }
+    for i in [0, 1] {
+        let id = |step: usize| &report.steps[step].changes[i].diff.id;
+        assert_eq!(id(0), id(1));
+        assert_eq!(id(1), id(2));
+        assert_ne!(id(2), id(3));
+        assert_ne!(id(3), id(4));
+        assert_eq!(id(4) == id(5), i == 0);
+    }
     assert!(report.steps[2].evidence[0].contains("failing"));
     assert_eq!(report.checkpoints, ["blocked", "restacked", "done"]);
     assert_eq!(report.commits.len(), 3);
