@@ -146,6 +146,13 @@ def check(root, exe):
     script = f"wait=250;a11y={evidence};key=cmd-w"
     jj("diff", "--tool", "jiji")
     assert "Compare files" in evidence.read_text()
+    script = f"wait=250;a11y={evidence};click=1256,62;key=cmd-enter"
+    jj("diffedit", "--tool", "jiji")
+    assert "jj diffedit removes unchecked edits" in evidence.read_text()
+    assert (repo / "a").read_text() == "new\n"
+    assert (repo / "b").read_text() == "old\n"
+    jj("undo")
+    assert (repo / "b").read_text() == "new\n"
     script = "wait=250;click=1256,62;key=cmd-enter"
     jj("split", "--tool", "jiji", "-m", "first")
     assert jj("file", "show", "-r", "@-", "a") == b"new\n"
@@ -161,7 +168,7 @@ def check(root, exe):
     script = "wait=250;key=2;key=cmd-enter"
     jj("resolve", "--tool", "jiji")
     assert (repo / "a").read_bytes() == b"two\n"
-    print("Verified jj diff, split and resolve", flush=True)
+    print("Verified jj diff, diffedit, split and resolve", flush=True)
 
     # Two independent rewrites from the same operation. Confirming without
     # resolving the description must leave both visible versions intact.

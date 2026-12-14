@@ -1066,36 +1066,18 @@ impl WorkbenchView {
             return;
         }
         let source = node.commit_id.clone();
-        let mut selection = split_payload(&diff.files, &self.header.split);
-        // A reviewed selection can include hunks on a page that was never
-        // opened. The pinned review carries their exact split coordinates.
-        if let Some((review, _)) = &self.header.review_plan {
-            for file in &mut selection {
-                if !file.hunks.as_ref().is_some_and(|h| h.is_empty()) {
-                    continue;
-                }
-                let Some(split::SplitPick::Hunks(picks)) = self.header.split.get(&file.path) else {
-                    return;
-                };
-                let Some(mark) = review.files.iter().find(|f| f.path == file.path) else {
-                    return;
-                };
-                let Some(hunks) = picks
-                    .iter()
-                    .map(|(&index, pick)| {
-                        let mut range = mark.hunks.get(index)?.range.clone();
-                        if let split::HunkPick::Lines(lines) = pick {
-                            range.lines = Some(lines.iter().copied().collect());
-                        }
-                        Some(range)
-                    })
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return;
-                };
-                file.hunks = Some(hunks);
-            }
-        }
+        let review = self
+            .header
+            .review_plan
+            .as_ref()
+            .map(|(status, _)| &**status);
+        let Some(selection) = split_payload(&diff.files, &self.header.split, review) else {
+            self.header.error = Some(
+                "The selected edits are no longer available. Review the selection again.".into(),
+            );
+            cx.notify();
+            return;
+        };
         let dest = self
             .current_dest(cx)
             .and_then(|id| find_node(&self.snapshot, &id))

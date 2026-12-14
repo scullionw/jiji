@@ -243,32 +243,59 @@ pub fn split_summary(diff: &ChangeDiff, selection: &Selection) -> SplitSummary {
     summary
 }
 
-/// What the backend receives: checked files in diff order, each whole or
-/// as the coordinates of its picked hunks.
-pub fn split_payload(files: &[FileDiff], selection: &Selection) -> Vec<SplitSelection> {
-    files
-        .iter()
-        .filter_map(|file| match selection.get(&file.path)? {
-            SplitPick::All => Some(SplitSelection::whole(file.path.clone())),
-            SplitPick::Hunks(map) => {
-                let hunks = file_hunks(file);
-                Some(SplitSelection {
-                    path: file.path.clone(),
-                    hunks: Some(
-                        map.iter()
-                            .filter_map(|(index, pick)| {
-                                let mut coords = hunk_coords(hunks.get(*index)?);
-                                if let HunkPick::Lines(lines) = pick {
-                                    coords.lines = Some(lines.iter().copied().collect());
-                                }
-                                Some(coords)
-                            })
-                            .collect(),
-                    ),
-                })
+/// Build the complete selection in diff order or refuse it. A page can
+/// contain just the beginning of a file, so every reviewed hunk uses the
+/// pinned review's coordinates, including partially loaded files.
+pub fn split_payload(
+    files: &[FileDiff],
+    selection: &Selection,
+    review: Option<&jiji_core::review::Status>,
+) -> Option<Vec<SplitSelection>> {
+    let mut result = Vec::with_capacity(selection.len());
+    for (file_index, file) in files.iter().enumerate() {
+        let Some(pick) = selection.get(&file.path) else {
+            continue;
+        };
+        let hunks = match pick {
+            SplitPick::All => None,
+            SplitPick::Hunks(picks) => {
+                let mark = if let Some(status) = review {
+                    Some(
+                        status
+                            .files
+                            .get(file_index)
+                            .filter(|f| f.path == file.path)?,
+                    )
+                } else {
+                    if let FileDiffContent::Text {
+                        truncated: true, ..
+                    } = &file.content
+                    {
+                        return None;
+                    }
+                    None
+                };
+                let mut ranges = Vec::with_capacity(picks.len());
+                for (&index, pick) in picks {
+                    let mut range = if let Some(mark) = mark {
+                        mark.hunks.get(index)?.range.clone()
+                    } else {
+                        hunk_coords(file_hunks(file).get(index)?)
+                    };
+                    if let HunkPick::Lines(lines) = pick {
+                        range.lines = Some(lines.iter().copied().collect());
+                    }
+                    ranges.push(range);
+                }
+                Some(ranges)
             }
-        })
-        .collect()
+        };
+        result.push(SplitSelection {
+            path: file.path.clone(),
+            hunks,
+        });
+    }
+    (result.len() == selection.len()).then_some(result)
 }
 
 /// Whether the panel may run: a new change needs something on each side;
@@ -382,7 +409,7 @@ mod tests {
         let mut selection = Selection::new();
         toggle_file(&mut selection, "b.rs");
         toggle_line(&mut selection, &files[0], 1, 1);
-        let payload = split_payload(&files, &selection);
+        let payload = split_payload(&files, &selection, None).unwrap();
         assert_eq!(payload.len(), 2);
         let hunks = payload[0].hunks.as_ref().unwrap();
         assert_eq!(hunks.len(), 1);
@@ -395,13 +422,56 @@ mod tests {
     }
 
     #[test]
+    fn a_page_with_only_the_first_hunk_cannot_drop_a_later_reviewed_pick() {
+        use jiji_core::review::{File, Hunk, Status};
+        let mut page = file("a.rs", 1);
+        if let FileDiffContent::Text { truncated, .. } = &mut page.content {
+            *truncated = true;
+        }
+        let files = [page];
+        let selected = Selection::from([(
+            "a.rs".into(),
+            hunks(&[(0, lines(&[2])), (2, HunkPick::All)]),
+        )]);
+        let mut review = Status {
+            change_id: "change".into(),
+            commit_id: "commit".into(),
+            version: 1,
+            notes: vec![],
+            missing_paths: vec![],
+            files: vec![File {
+                path: "a.rs".into(),
+                owners: vec![],
+                outdated: vec![],
+                hunks: (1..=3)
+                    .map(|number| Hunk {
+                        number,
+                        range: hunk_coords(&hunk(10 * number as u32)),
+                        owners: vec![],
+                    })
+                    .collect(),
+            }],
+        };
+        assert!(split_payload(&files, &selected, None).is_none());
+        let payload = split_payload(&files, &selected, Some(&review)).unwrap();
+        assert_eq!(
+            payload[0].hunks,
+            Some(vec![coords(10, 2, 3, Some(&[2])), coords(30, 2, 3, None)])
+        );
+        review.files[0].hunks.pop();
+        assert!(split_payload(&files, &selected, Some(&review)).is_none());
+        review.files.clear();
+        assert!(split_payload(&[], &selected, Some(&review)).is_none());
+    }
+
+    #[test]
     fn one_file_splits_by_hunk_or_by_line() {
         assert!(splittable(&[file("a.rs", 2)]));
         let single = file("a.rs", 1);
         assert!(splittable(std::slice::from_ref(&single)));
         let mut selection = Selection::new();
         toggle_line(&mut selection, &single, 0, 2);
-        let payload = split_payload(&[single], &selection);
+        let payload = split_payload(&[single], &selection, None).unwrap();
         assert_eq!(payload[0].hunks.as_ref().unwrap()[0].lines, Some(vec![2]));
         assert!(splittable(&[file("a.rs", 1), file("b.rs", 1)]));
         assert!(movable(&[file("a.rs", 1)]) && !movable(&[]));
@@ -673,7 +743,9 @@ mod tests {
                     hunks(&[(1, HunkPick::All), (0, HunkPick::All)]),
                 ),
             ]),
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(
             payload,
             [
@@ -698,7 +770,9 @@ mod tests {
                 ),
                 ("b.ts".to_owned(), SplitPick::All),
             ]),
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(
             payload[0].hunks,
             Some(vec![coords(1, 3, 3, Some(&[1, 2])), coords(10, 1, 2, None)])

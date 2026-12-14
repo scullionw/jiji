@@ -346,7 +346,7 @@ pub enum AuthCommand {
 pub enum Tool {
     /// Compare two directories or files read-only
     Diff { left: PathBuf, right: PathBuf },
-    /// Select the changes for the first revision of a jj split
+    /// Keep selected edits in jj's temporary right tree for split or diffedit
     Split { left: PathBuf, right: PathBuf },
     /// Resolve one three-way conflict into a separate output file
     Merge {

@@ -54,7 +54,7 @@ impl Session {
     fn title(&self) -> &'static str {
         match self {
             Self::Read => "Compare files",
-            Self::Split(_) => "Split change",
+            Self::Split(_) => "Select edits to keep",
             Self::Merge(_) => "Resolve conflict",
         }
     }
@@ -357,11 +357,18 @@ impl Editor {
             Session::Read => std::process::exit(0),
             Session::Split(_) => {
                 if !split::split_summary(self.prepared.diff(), &self.picks).valid {
-                    self.warning = Some("Keep at least one change on each side.".into());
+                    self.warning = Some("Select some edits and leave others unchecked.".into());
                     cx.notify();
                     return;
                 }
-                selection = split::split_payload(&self.prepared.diff().files, &self.picks);
+                let Some(payload) =
+                    split::split_payload(&self.prepared.diff().files, &self.picks, None)
+                else {
+                    self.warning = Some("The selected edits are no longer available.".into());
+                    cx.notify();
+                    return;
+                };
+                selection = payload;
             }
             Session::Merge(merge) => {
                 resolution = match self.mode {
@@ -481,8 +488,9 @@ impl Render for Editor {
             Session::Split(_) => {
                 let summary = split::split_summary(self.prepared.diff(), &self.picks);
                 disabled = !summary.valid;
+                label = "Keep selected";
                 info = format!(
-                    "First revision · {} whole, {} partial of {} files",
+                    "jj diffedit removes unchecked edits. jj split keeps them in the second revision. · {} whole, {} partial of {} files",
                     summary.whole,
                     summary.partial,
                     files.len()

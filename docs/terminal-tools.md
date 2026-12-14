@@ -38,14 +38,17 @@ merge-args = ["tool", "merge", "--path=$path", "--", "$base", "$left", "$right",
 ```sh
 jj diff --tool jiji
 jj split --tool jiji
+jj diffedit --tool jiji
 jj resolve --tool jiji
 ```
 
-Select files, hunks or individual lines for the **first** revision.
-Keep some changes for the second. On Accept, Jiji stages the selection,
-checks both input trees and updates only jj's temporary right tree.
-jj creates the revisions. Use this editor only with disposable input
-directories. A direct `jiji tool split LEFT RIGHT` can replace or remove
+Select files, hunks or individual lines to keep. Leave some edits unchecked.
+**Keep selected** checks both input trees and updates jj's temporary right
+tree. With `jj split`, checked edits go into the first revision and
+unchecked edits go into the second. **With `jj diffedit`, unchecked edits
+are removed from the target revision.** Escape cancels the selection.
+
+Use this editor only with disposable input directories. A direct `jiji tool split LEFT RIGHT` can replace or remove
 files under RIGHT.
 
 A merge can keep an entire side, use a result for each conflict region,
