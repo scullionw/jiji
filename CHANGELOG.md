@@ -50,10 +50,10 @@
   check-only to compare remote branch tips without importing them.
   Requests that share a branch stay visible. Publish and Land warn if
   the branch alone cannot identify the request.
-- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) and
-  [Linux and Windows beta builds](docs/platforms.md). The Linux workflow
-  now produces both portable archives and Ubuntu packages for x86-64
-  and ARM64.
+- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) for the
+  stable Mac release. [Linux and Windows](docs/platforms.md) are available
+  on the alpha channel only. Get the desktop and CLI in a Windows x64
+  ZIP, or a Linux archive or Ubuntu package for x86-64 or ARM64.
 
 ## 0.8.1 - 2026-12-12
 

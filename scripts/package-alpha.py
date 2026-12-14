@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Package a native Linux or Windows build without signing or publishing it."""
+"""Package a native Linux or Windows alpha without signing or publishing it."""
 import argparse
 import hashlib
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+ALPHA = re.compile(r"\d+\.\d+\.\d+-alpha\.\d+")
 
 
 def icon():
@@ -32,16 +34,17 @@ def checksum(archive):
         for part in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(part)
     line = f"{digest.hexdigest()}  {archive.name}"
-    (archive.parent / (archive.name + ".sha256")).write_text(line + "\n")
+    (archive.parent / (archive.name + ".sha256")).write_bytes((line + "\n").encode("ascii"))
     print(line)
 
 
-def debian(base, out, arch, version, revision):
+def debian(base, out, arch, version):
     """Package the verified portable pair without running an install script."""
     machine = {"x86_64": "amd64", "aarch64": "arm64"}.get(arch)
     if machine != subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip():
         raise ValueError(f"Expected native Debian tools for {arch}")
-    release = f"{version}+beta.{revision}"
+    # Debian sorts '~' before the corresponding final release.
+    release = version.replace("-alpha.", "~alpha.")
     subprocess.run(["dpkg", "--validate-version", release], check=True)
     directory = base.parent
     metadata = directory / "debian"
@@ -90,23 +93,29 @@ def debian(base, out, arch, version, revision):
     stage.chmod(0o755)
     for node in stage.rglob("*"):
         node.chmod(0o755 if node.is_dir() or node.parent == stage / "usr/bin" else 0o644)
-    archive = out / f"jiji_{release}_{machine}.deb"
+    # A fixed download URL on the rolling alpha. The control file carries
+    # the actual version for apt upgrades.
+    archive = out / f"jiji_alpha_{machine}.deb"
     subprocess.run(["dpkg-deb", "--build", "--root-owner-group", "-Zxz", "-z4", stage, archive],
                    check=True)
     checksum(archive)
 
 
-def package(source, out, build_deb, revision):
+def package(source, out, build_deb, version):
     system = platform.system().lower()
     if system not in ("windows", "linux"):
         raise SystemExit("Run on the destination OS to verify the binaries.")
     arch = {"AMD64": "x86_64", "arm64": "aarch64", "ARM64": "aarch64"}.get(
         platform.machine(), platform.machine())
     windows = system == "windows"
-    if build_deb and (windows or revision < 0):
-        raise SystemExit("--deb requires Linux and a nonnegative build number.")
+    if (system, arch) not in {("windows", "x86_64"), ("linux", "x86_64"), ("linux", "aarch64")}:
+        raise SystemExit(f"Unsupported platform: {system} {arch}")
+    if build_deb and windows:
+        raise SystemExit("--deb requires Linux.")
+    if not ALPHA.fullmatch(version):
+        raise ValueError(f"Expected an alpha version, got {version!r}")
     suffix = ".exe" if windows else ""
-    name = f"Jiji_beta_{system}_{arch}"
+    name = f"Jiji_alpha_{system}_{arch}"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory) / name
@@ -114,11 +123,11 @@ def package(source, out, build_deb, revision):
         commands.mkdir(parents=True)
         for binary in ("jiji", "jiji-desktop"):
             shutil.copy2(source / (binary + suffix), commands)
-        version = subprocess.check_output([commands / ("jiji" + suffix), "--version"], text=True)
-        gui = subprocess.check_output([commands / ("jiji-desktop" + suffix), "--version"], text=True)
-        if not version.startswith("jiji ") or gui != version or len(version.split()) != 2:
-            raise ValueError("Expected matching Jiji CLI and desktop versions")
-        (base / "VERSION").write_text(version)
+            reported = subprocess.check_output(
+                [commands / (binary + suffix), "--version"], text=True, timeout=30)
+            if reported.strip() != f"jiji {version}":
+                raise ValueError(f"{binary} reported {reported!r}, expected jiji {version}")
+        (base / "VERSION").write_text(f"jiji {version}\n")
         for doc in ("LICENSE", "README.md", "docs/platforms.md"):
             shutil.copy2(ROOT / doc, base)
         if not windows:
@@ -136,14 +145,15 @@ def package(source, out, build_deb, revision):
                                          root_dir=directory, base_dir=name))
         checksum(archive)
         if build_deb:
-            debian(base, out, arch, version.split()[1], revision)
+            debian(base, out, arch, version)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / "target/release")
-    parser.add_argument("--out", type=Path, default=ROOT / "target/beta")
+    parser.add_argument("--out", type=Path, default=ROOT / "target/alpha")
     parser.add_argument("--deb", action="store_true", help="Also build a Debian package on Linux")
-    parser.add_argument("--revision", type=int, default=0, help="Debian beta build number")
     options = parser.parse_args()
-    package(options.source.resolve(), options.out.resolve(), options.deb, options.revision)
+    cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    expected = re.search(r'^version = "(.+)"$', cargo, re.M).group(1)
+    package(options.source.resolve(), options.out.resolve(), options.deb, expected)

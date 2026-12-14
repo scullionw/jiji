@@ -9,7 +9,7 @@ one change at a time.
   <img alt="Jiji showing the jj repository: the change graph on the left, a change's diff on the right" src="docs/images/workbench-light.png">
 </picture>
 
-**[Download for macOS](https://github.com/scullionw/jiji/releases/latest/download/Jiji_darwin_aarch64.dmg)** (Apple Silicon, signed and notarized) · [jijiworkbench.com](https://jijiworkbench.com) · [Changelog](CHANGELOG.md)
+**[macOS](https://github.com/scullionw/jiji/releases/latest/download/Jiji_darwin_aarch64.dmg)** (Apple Silicon, signed and notarized) · **[Linux and Windows alphas](docs/platforms.md)** · [Website](https://jijiworkbench.com) · [Changelog](CHANGELOG.md)
 
 Jiji draws the change graph and the selected diff side by side with
 [GPUI](https://www.gpui.rs). It uses jj-lib to read your repository,
@@ -18,8 +18,9 @@ alongside it. The graph follows the changes you make there.
 
 **This page describes the development branch.** To try the
 [unreleased features](CHANGELOG.md#unreleased), including the disposable
-demo, [build from source](#building-from-source). The download and
-Homebrew cask track the stable release.
+demo, [get an alpha](https://github.com/scullionw/jiji/releases/tag/alpha)
+or [build from source](#building-from-source). The Mac download above
+and Homebrew cask track the stable release.
 
 Jiji is [in alpha](#status). All jj features are free. A one-time
 license unlocks color themes.
@@ -116,13 +117,14 @@ Open a plain Git repository and Jiji offers to set jj up in it, the way
 
 ## Install
 
-Download the DMG above. Jiji updates itself: a new version downloads in the
-background and waits for you to click "Restart to update".
+On macOS, download the DMG above. New versions download in the
+background and wait for you to click "Restart to update".
 
 - The signed stable download is for macOS on Apple Silicon.
-  [Linux and Windows beta builds](docs/platforms.md) include both the
-  desktop and the CLI. Linux has a portable archive and an
-  [Ubuntu package](docs/platforms.md#install-on-ubuntu) for x86-64 and ARM64.
+- [Linux and Windows builds](docs/platforms.md) are **alpha only**.
+  They include the desktop and CLI in unsigned packages. Choose a ZIP
+  for Windows x64 or a portable archive or Ubuntu package for Linux
+  x86-64 or ARM64. Install updates manually.
 - Intel Macs can run [0.5.0](https://github.com/scullionw/jiji/releases/tag/app-v0.5.0),
   the last build made for them.
 - Supported on the current macOS release and the one before it. Older
@@ -145,8 +147,9 @@ brew install --cask scullionw/jiji/jiji
 
 ### Command line
 
-Install the `jiji` command from the app (command palette: **Install jiji
-command-line tools**), or build it without the desktop app:
+On macOS, choose **Install jiji command-line tools** in the command
+palette. Linux and Windows packages already include `jiji`. To build
+just the CLI from source, run
 
 ```bash
 cargo install --path crates/jiji-cli --locked
@@ -217,7 +220,7 @@ trunk and rebase the remaining changes.
 
 On macOS, install a current stable Rust toolchain and Xcode's command
 line tools. The app bundle can also include an optional Swift helper for
-Apple Intelligence. See the [beta build instructions](docs/platforms.md)
+Apple Intelligence. See the [alpha build instructions](docs/platforms.md)
 for Linux and Windows.
 
 ```bash

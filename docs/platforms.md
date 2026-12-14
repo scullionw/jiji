@@ -1,89 +1,120 @@
-# Linux and Windows beta
+# Linux and Windows alphas
 
-The beta builds use the same Rust workbench, jj backend and CLI as the
-Mac app. The archives are unsigned development artifacts. Build locally or
-download the pair and checksum from a trusted revision of the **Desktop
-beta** workflow. The workflow uploads artifacts to the run. It never
-publishes a release or changes the Mac update feed.
+Linux and Windows are **alpha only**. The [rolling prerelease](https://github.com/scullionw/jiji/releases/tag/alpha)
+contains the native desktop and the `jiji` CLI. Both are unsigned and
+update manually. Start with **Try Demo** or a disposable checkout.
 
-Keep the two executables together. Open the desktop directly or run
-`jiji .` in a checkout. Ctrl+K opens the command palette. Type **demo**
-and press Enter for a disposable example. Ctrl+/ shows shortcuts.
-If another Jiji session has local desktop control enabled, `jiji .`
-can open the checkout in that session. Set `JIJI_DESKTOP` to the full path
-of a separate desktop executable if needed.
+Download one package and its matching SHA-256 file. A checksum detects
+an incomplete or damaged download. It does not authenticate the publisher.
+
+| System | Download | SHA-256 |
+| --- | --- | --- |
+| Ubuntu 24.04 x86-64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
+| Ubuntu 24.04 ARM64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
+| Linux x86-64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.sha256) |
+| Linux ARM64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.sha256) |
+| Windows x64 | [Portable ZIP](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.sha256) |
+
+Keep the executables together. Open the desktop directly or run `jiji .`
+in a checkout. Ctrl+K opens the command palette. Type **demo** for a
+disposable example. Ctrl+/ shows shortcuts. If another Jiji session
+has local desktop control enabled, `jiji .` can open the checkout in
+that session. Set `JIJI_DESKTOP` to the full path of a separate desktop
+executable if needed.
 
 ## Linux
 
-A recent glibc distribution with X11 or Wayland, Vulkan, fontconfig,
-DejaVu fonts and Git is recommended. A Wayland compositor must provide
-an input seat. For a minimal session with X11 available, launch with
-`env -u WAYLAND_DISPLAY jiji-desktop` to choose X11.
+Both builds target Ubuntu 24.04. Use a recent glibc distribution with
+X11 or Wayland, a Vulkan driver, fontconfig, DejaVu fonts and Git.
+A Wayland compositor must provide an input seat. To use X11 when both
+are available, launch with `env -u WAYLAND_DISPLAY jiji-desktop`.
 
 ### Install on Ubuntu
 
-The Linux runs of the [desktop beta workflow](../.github/workflows/beta.yml)
-build on [Ubuntu 24.04 for x86-64 and ARM64](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-Download the artifact for your architecture from a trusted run and
-unzip it to a new folder. In that folder, check the hashes, then choose
-the package for your machine. A checksum detects a damaged download.
-These builds have no publisher signature.
+Run these commands in the directory with the package and checksum.
 
 ```sh
-sha256sum -c ./*.sha256
-sudo apt install ./jiji_*_"$(dpkg --print-architecture)".deb
+package="jiji_alpha_$(dpkg --print-architecture).deb"
+sha256sum -c "$package.sha256" && sudo apt install "./$package"
 ```
 
 This installs `jiji` and `jiji-desktop` in `/usr/bin` and adds Jiji to
-the desktop application menu. The package has no maintainer scripts.
-Use `sudo apt remove jiji` to uninstall it. Local profiles and repositories
-remain in place. For a trial without administrator access, unpack the
-portable archive instead. Both formats contain the same two programs.
-
-### Build and package
-
-On Ubuntu 24.04, install the development packages if building from source.
-
-```sh
-sudo apt-get install build-essential pkg-config git libfontconfig1-dev libfreetype-dev \
-  libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
-  mesa-vulkan-drivers fonts-dejavu-core dpkg-dev
-cargo build --release --locked -p jiji-cli -p jiji-desktop
-python3 scripts/package-beta.py --deb
-```
-
-Packaging runs as a normal user. The `--deb` option reads linked library
-requirements with [dpkg-shlibdeps](https://manpages.debian.org/trixie/dpkg-dev/dpkg-shlibdeps.1.en.html)
-and builds the package with [dpkg-deb](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html).
-The build number defaults to zero. The workflow uses its run number.
-Leave out `--deb` to build just the portable archive under `target/beta`.
+the application menu. Install a newer package the same way. The package
+has no maintainer scripts. Use `sudo apt remove jiji` to uninstall it.
+Local profiles and repositories remain in place.
 
 ### Portable Linux archive
 
-Verify the archive in its download folder with
-`sha256sum -c Jiji_beta_linux_x86_64.tar.gz.sha256` (adjust the
-architecture if necessary), then extract it. Add the extracted `bin`
-directory to PATH. For desktop integration, copy the included `share`
-files under `~/.local/share` and make both commands available to the login
-session. To run the live CLI and desktop integration test from source,
-install Xvfb and xauth, then use
-`xvfb-run -a python3 scripts/test-control.py --windowed`.
+For a trial without administrator access, extract the archive. Both
+formats contain the same two programs.
+
+```sh
+folder="Jiji_alpha_linux_$(uname -m)"
+sha256sum -c "$folder.tar.gz.sha256" && tar -xzf "$folder.tar.gz"
+"./$folder/bin/jiji-desktop"
+```
+
+Add the extracted `bin` directory to PATH. For desktop integration, copy
+the included `share` files under `~/.local/share` and make both commands
+available to the login session.
 
 ## Windows
 
-Use 64-bit Windows with Direct3D 11 and Git for Windows on PATH. Check
-`Get-FileHash .\Jiji_beta_windows_x86_64.zip -Algorithm SHA256` against
-the accompanying checksum, extract the whole folder, and launch
-`jiji-desktop.exe`. Add its directory to PATH for `jiji.exe`.
-
-To build from source use a recent stable Rust MSVC toolchain with Visual
-Studio C++ Build Tools and the Windows SDK. Build on Windows for release
-shaders. A cross-check alone cannot validate the Direct3D renderer.
+Use x64 Windows with Direct3D 11 and Git for Windows on PATH. In
+PowerShell, verify the download before extracting the entire folder.
 
 ```powershell
-cargo build --release --locked -p jiji-cli -p jiji-desktop
-python scripts/package-beta.py
+$zip = "Jiji_alpha_windows_x86_64.zip"
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256").Split(" ")[0]) {
+    throw "Download checksum failed"
+}
+Expand-Archive $zip -DestinationPath .
+.\Jiji_alpha_windows_x86_64\jiji-desktop.exe
 ```
+
+Windows may warn about the unsigned executable. Add the extracted
+directory to PATH for `jiji.exe`. To upgrade a portable installation,
+quit Jiji and replace the whole folder with a freshly extracted copy.
+
+## Build from source
+
+Use stable Rust. For the unmodified workspace, `cargo build --release
+--locked -p jiji-cli -p jiji-desktop` puts the two binaries in
+`target/release`. To make a local alpha package, run the steps below
+**in a disposable checkout**. The first Python script edits `Cargo.toml`
+and `Cargo.lock` there to give the build an `alpha.0` version.
+
+### Linux
+
+On Ubuntu 24.04, install the development packages, then build and
+package as an ordinary user.
+
+```sh
+sudo apt-get install build-essential pkg-config git python3 libfontconfig1-dev libfreetype-dev \
+  libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
+  mesa-vulkan-drivers fonts-dejavu-core dpkg-dev
+python3 scripts/alpha-version.py --preview
+cargo build --release --locked -p jiji-cli -p jiji-desktop
+python3 scripts/package-alpha.py --deb
+```
+
+The `--deb` option uses [dpkg-shlibdeps](https://manpages.debian.org/trixie/dpkg-dev/dpkg-shlibdeps.1.en.html)
+and [dpkg-deb](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html).
+Leave it out to build just the portable archive in `target/alpha`.
+
+### Windows
+
+Use the Rust MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK
+and Python 3. Build on Windows to compile the Direct3D shaders.
+
+```powershell
+python scripts/alpha-version.py --preview
+cargo build --release --locked -p jiji-cli -p jiji-desktop
+python scripts/package-alpha.py
+```
+
+The [native workflow](../.github/workflows/desktop-alpha.yml) runs
+the packaged binaries with isolated profiles and temporary repositories.
 
 ## Storage and differences
 
@@ -92,10 +123,6 @@ python scripts/package-beta.py
   `JIJI_DATA_DIR` overrides the profile location.
 - [Jujutsu configuration](https://docs.jj-vcs.dev/latest/config/) stays
   separate. The native Windows location is `%APPDATA%\jj`.
-- Update by installing a newer package or replacing the extracted pair
-  together. Automatic updates,
-  the launcher installer, AppKit spelling, Apple Intelligence, and
-  ImageIO previews for AVIF and HEIC are Mac features. Editor and terminal
-  detection on other systems looks for executables on PATH.
-- Use a disposable checkout for first trials. A backup or a fresh clone
-  is especially useful before testing operations that change history.
+- Automatic updates, the launcher installer, AppKit spelling, Apple
+  Intelligence, and ImageIO previews for AVIF and HEIC are Mac features.
+  Editor and terminal detection on other systems looks for executables on PATH.

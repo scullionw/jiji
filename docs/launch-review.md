@@ -1367,7 +1367,7 @@ replayed with identical summaries. The individual CSV files include
 - The [review workflow](../.github/workflows/review.yml) exercises the
   trace verifier, media, terminal handoffs, live rewrites, local Gerrit
   and SSH fixtures, window restore and desktop control. Those scripts
-  passed locally. The [platform workflow](../.github/workflows/beta.yml)
+  passed locally. The [platform workflow](../.github/workflows/desktop-alpha.yml)
   covers two Ubuntu targets and native Windows. Local x86-64 checks for
   Linux and Windows were compile checks only.
 

@@ -1,4 +1,10 @@
-# Releasing Jiji for macOS
+# Releasing Jiji
+
+Stable desktop releases are for Apple Silicon Macs. The [alpha channel](#alpha-builds)
+also carries unsigned [Linux and Windows packages](docs/platforms.md).
+Only the Mac app has an automatic updater.
+
+## Stable macOS releases
 
 Jiji ships outside the Mac App Store through GitHub Releases. Pushing an `app-v*` tag starts `.github/workflows/release-macos.yml`, which builds `Jiji.app` for Apple Silicon, signs and notarizes it, and drafts a release with:
 
@@ -9,7 +15,7 @@ Jiji ships outside the Mac App Store through GitHub Releases. Pushing an `app-v*
 | `jiji-ssh-*` | [SSH helpers](docs/ssh.md) for stable releases. Verify all four assets in the draft. Their SHA-256 values are compiled into the signed client. |
 | `latest.json` | The updater's manifest: the version, the notes, and where the archive is. It has one entry, `darwin-aarch64`. |
 
-Jiji ships for Apple Silicon only, which keeps the download small. If another architecture is ever added, it is a separate build with its own DMG, archive and manifest entry (`JIJI_TARGET` in `scripts/bundle.sh`), never a second half of a universal binary. An Intel install finds no entry for itself in the manifest and stays on 0.5.0, the last universal release.
+The Mac build targets Apple Silicon. If another architecture is ever added, it is a separate build with its own DMG, archive and manifest entry (`JIJI_TARGET` in `scripts/bundle.sh`), never a second half of a universal binary. An Intel install finds no entry for itself in the manifest and stays on 0.5.0, the last universal release.
 
 The app binary `jiji-desktop` embeds the CLI from `crates/jiji-cli`.
 The launcher forwards to that binary. A separately signed Swift helper
@@ -97,7 +103,18 @@ One thing it cannot see is whether Apple will notarize: the key for that lives o
 
 ## Alpha builds
 
-An alpha is `main` as GitHub has it, built, signed and notarized as a release is, and out at once, with no draft. Copies get alphas when Settings → App updates is on Alpha, and take a release too when it is newer than their alpha. Nothing goes back a version: a copy switched back to Stable stays on its alpha until the next release.
+An alpha builds `main` as GitHub has it and publishes immediately after
+all three platforms pass. The Mac build is signed and notarized. Mac
+copies on Settings → App updates → Alpha also take stable releases
+newer than their alpha. A copy switched back to Stable stays on its
+alpha until the next newer release.
+
+Linux and Windows packages are unsigned and updated manually. To
+build and test those packages without publishing, run
+`gh workflow run desktop-alpha.yml --ref main`. The [native jobs](.github/workflows/desktop-alpha.yml)
+have read-only permissions. They test both Linux architectures under
+X11 with the package installed and exercise the extracted Windows ZIP.
+Pull requests build a local `alpha.0` that cannot pass the publish check.
 
 ```bash
 git push origin main
@@ -105,7 +122,11 @@ just alpha        # gh workflow run release-macos.yml --ref main
 gh run watch
 ```
 
-The run builds the next patch's pre-release, numbered by the commits since the release `main` names: with `main` at 0.7.0, twelve commits past `app-v0.7.0` build `0.7.1-alpha.12`. It writes that version into its own checkout only. It stops when `main` is that release itself, and when the version `main` names has no tag yet: cut alphas once a release is tagged and published, which is when `main` is pushed anyway.
+The [version script](scripts/alpha-version.py) numbers the next patch's
+prerelease by commits since the release named in the workspace manifest.
+Twelve commits past `app-v0.7.0` build `0.7.1-alpha.12`. Each runner
+updates the manifest and lockfile in its own checkout only. The script
+stops at the release itself or if the tag is missing.
 
 Every alpha replaces the files of one release, tagged `alpha` and always a pre-release. The first run makes it, and its tag never moves.
 
@@ -114,6 +135,15 @@ Every alpha replaces the files of one release, tagged `alpha` and always a pre-r
 | `alpha.json` | The alpha feed, in `latest.json`'s form, read by copies on Alpha. |
 | `Jiji_<version>_darwin_aarch64.app.tar.gz` | The update archive it names. The run deletes the older ones. |
 | `Jiji_alpha_darwin_aarch64.dmg` | The current alpha as a download: `https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_darwin_aarch64.dmg`. |
+| `Jiji_alpha_windows_x86_64.zip` | Windows x64 desktop and CLI. |
+| `Jiji_alpha_linux_{x86_64,aarch64}.tar.gz` | Portable Linux desktop and CLI. |
+| `jiji_alpha_{amd64,arm64}.deb` | Ubuntu 24.04 packages with the same binaries. A version such as `0.7.1~alpha.12` sorts before `0.7.1`. |
+| `*.sha256` | A separate checksum for each Linux and Windows download. |
+
+The publisher [checks the full set](scripts/verify-alpha.sh) against the
+Mac manifest before uploading. The manifest only contains the signed Mac
+update. Stable tag builds skip the Linux and Windows desktop jobs.
+The stable SSH helper builds are independent of the desktop packages.
 
 GitHub never makes a pre-release the latest release, and no alpha file has a release file's name, so copies on Stable and the download link never see an alpha. Keep the Alpha release a pre-release, and keep the repository's immutable releases off: each alpha replaces the release's files.
 
