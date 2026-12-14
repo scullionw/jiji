@@ -515,6 +515,33 @@ press. The requested 60 ms hold measured 66.63 / 70.09 ms. First syntax
 paint on the 300-edit file took 65.80 / 71.33 ms from release with no
 artificial hold.
 
+### Time to first colors
+
+We alternated fresh processes of `41892c15` and each candidate on the
+same checkouts. The first candidate allowed a short wait for rename
+matching. This increased median time to the first paired hunk from
+38.36 to 41.47 ms over ten clicks per build. We dropped the wait.
+
+On the 300-edit file, splitting the syntax jobs between whole hunks
+let the first group finish in time for an earlier frame. In the same
+experiment the first colors appeared after 49.37 / 50.89 ms, down
+from 67.65 / 74.72 ms. We checked that the marks on every line were
+identical, including a multiline comment longer than a batch.
+
+Starting grammar compilation while the file was being read brought
+the first colors down to 42.63 / 47.95 ms versus 66.60 / 73.66 ms in
+12 alternating pairs. On edited renames this competed with the matcher,
+raising median time to the first paired hunk from 37.06 to 44.87 ms.
+The third candidate limited early compilation to settled comparisons.
+Rename clicks took 39.07 / 48.49 ms versus 37.47 / 47.07 ms over 12
+pairs. We excluded that experiment's single-file case from comparisons
+because a disk usage scan overlapped it. The raw samples are retained.
+
+At `6df0fb17`, releasing the mouse can install a finished match directly.
+If a deletion became a rename further down the list, Jiji follows its
+new path. A page missing its first file is never promoted to a cached
+opening at the top.
+
 ### Two controlled comparisons
 
 **Opening a project.** Five launches per build on each of the small,
@@ -620,7 +647,7 @@ case only. Keep release claims tied to the build and environment tested.
 | --- | --- | --- |
 | Getting started | Try Metro from the welcome screen, clone a project or pin one for later. | Opened the disposable project without a remote or account. Used local Git remotes to exercise clone and both PR and MR workspaces. |
 | [Stack review](local-review.md) | ⌘⇧O then ⌘⇧R, `jiji overview --reviews` or MCP `overview` with `reviews: true`. | Checked human and agent counts, cancellation, notes and missing marks. Opened the first pending file beyond the initial page in a 142-file stack. Rewrote a change to remove every file and checked that the lost marks remained visible. |
-| Offline stack walkthrough | [`jiji demo`](cli.md#try-a-stack-offline) or **Walk through landing a stack**. | Marked and split two hunks, pushed two branches to a temporary Git remote and resumed from disk after a failing check and the first landing. Verified both squash commits. Pull requests and CI are simulated. |
+| Offline stack walkthrough | [`jiji demo`](cli.md#try-a-stack-offline) or **Walk through landing a stack**. | Marked and split two hunks, pushed two branches to a temporary Git remote and resumed from disk after a failing check and the first landing. [Inspected the mixed change and individual diffs](cli.md#try-a-stack-offline) in the desktop. Verified the two final patches against the squash commits and the position of main at both landings. Pull requests and CI are simulated. |
 | Reading and editing | [Inspect a file](local-review.md#inspect-a-file) for history, pinning, rich previews, working-copy text and conflict editing. | Checked real file history and edits with undo. Inspected rendered Markdown, tables and SVG in release windows. |
 | Navigation | [History and revsets](navigation.md), load more, editable shortcuts, arbitrary jj commands, overview and file jumps. | Tested a user-defined log and revset aliases. Checked navigation across tabs into a file outside the initial page. |
 | [Windows](navigation.md#windows-and-tabs) | Open a second view of a checkout from the palette or use ⌘N. | Exercised three native windows and session restore with two repositories on macOS and X11 on Linux ARM64. The macOS Dock menu has a fixture test. |

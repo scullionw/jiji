@@ -31,6 +31,13 @@ full trunk hashes, saved checkpoints and recorded jj operations. The
 diff IDs identify the exact commits. Once a request has landed, its
 diff comes from the squash commit on main.
 
+For the desktop version, choose **Walk through landing a stack** on a
+new tab. Press O on the first step to compare the mixed change with
+the two patches. Use ← and → to move through the run. Choose a change
+with ↑ or ↓ to read its diff, even after the demo deletes its checkout.
+
+![Metro has extended the last tram to midnight. The old test still expects no tram at midnight, so the first request cannot land and main stays put.](images/metro-landing.png)
+
 ## Remote workspaces
 
 [Set up an SSH host](ssh.md) with `jiji remote browse`, `jiji remote install`
