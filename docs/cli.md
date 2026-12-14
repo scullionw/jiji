@@ -1320,7 +1320,8 @@ jiji web apply ../jiji-feedback.json --dry-run
 jiji web apply ../jiji-feedback.json
 ```
 
-Use a fresh path outside the checkout. The HTML works offline. A `.json`
+Keep the export and the feedback outside the checkout so jj won't include
+either file in `@`. The HTML works offline. A `.json`
 destination exports data for a trusted browser viewer. Existing notes
 and marks are excluded unless you add `--include-review`. A returned
 review is applied as `agent:browser` by default, subject to a revision

@@ -1312,11 +1312,11 @@
         field.readOnly = true;
         field.setAttribute("aria-label", "Feedback JSON");
         const description = native
-          ? "Review these decisions before importing them in the original checkout."
+          ? "Save the file outside the checkout. From the repository root, preview the decisions before importing."
           : "Share this JSON with a teammate or coding agent. It includes your marks and open notes.";
         const header = div("", description + " Resolved, stale and inherited notes stay out of the export.");
         body.append(header);
-        if (native) body.append(element("code", "sample-command", "jiji web apply jiji-feedback.json --dry-run"));
+        if (native) body.append(element("code", "sample-command", "jiji web apply ../jiji-feedback.json --dry-run"));
         if (!feedback.actions.length) {
           body.append(div("muted", "No decisions to export yet."));
           return;

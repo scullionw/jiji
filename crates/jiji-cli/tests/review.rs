@@ -516,6 +516,10 @@ fn a_portable_review_is_private_and_feedback_is_atomic_and_guarded() {
     assert!(run(root, &["note", "two", "-m", "Private recheck"])
         .status
         .success());
+    assert!(!web(&["export", "with spaces/preview.html"])
+        .status
+        .success());
+    assert!(!repo.join("preview.html").exists());
     let export = web(&["export", "preview.html"]);
     assert!(
         export.status.success(),
@@ -559,6 +563,13 @@ fn a_portable_review_is_private_and_feedback_is_atomic_and_guarded() {
     assert_eq!(status()["version"], 1);
     feedback["actions"][1]["anchor"]["line"][1] = 1.into();
     write(&feedback);
+    // A misplaced download must be rejected before jj snapshots it into @.
+    let inside = repo.join("jiji-feedback.json");
+    std::fs::rename(root.join("reply.json"), &inside).unwrap();
+    let misplaced = web(&["apply", "with spaces/jiji-feedback.json", "--dry-run"]);
+    assert!(!misplaced.status.success());
+    assert!(String::from_utf8_lossy(&misplaced.stderr).contains("outside"));
+    std::fs::rename(inside, root.join("reply.json")).unwrap();
     assert!(web(&["apply", "reply.json", "--dry-run"]).status.success());
     assert_eq!(status()["version"], 1);
     let applied = apply();

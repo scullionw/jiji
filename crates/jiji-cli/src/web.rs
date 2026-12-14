@@ -33,6 +33,7 @@ pub enum Command {
     },
     /// Apply all the decisions in an exported feedback file, or none
     Apply {
+        /// Downloaded JSON. Keep it outside the checkout when reviewing @
         input: PathBuf,
         #[arg(short = 'r', long, default_value = "@")]
         revision: String,
@@ -82,6 +83,12 @@ pub(super) fn execute(vcs: &LocalVcs, command: Command, out: &mut Output) -> Res
     }
 }
 
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn export(
     vcs: &LocalVcs,
     revision: &str,
@@ -94,10 +101,12 @@ fn export(
         Some("json") => false,
         _ => return Err(Error::usage("Use a new .html or .json file.")),
     };
-    let dest = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dest = parent(output);
+    if revision.trim() == "@" && dest.canonicalize()?.starts_with(&vcs.path) {
+        return Err(Error::usage(
+            "Save the review outside this checkout so the next snapshot of @ stays unchanged.",
+        ));
+    }
     if output.symlink_metadata().is_ok() {
         return Err(Error::usage("That file already exists. Choose a new path."));
     }
@@ -224,6 +233,16 @@ fn apply(
     dry_run: bool,
     out: &mut Output,
 ) -> Result<i32> {
+    // Even a dry run snapshots @. Check both the directory entry and
+    // the resolved file before a misplaced download can invalidate itself.
+    if revision.trim() == "@"
+        && (parent(input).canonicalize()?.starts_with(&vcs.path)
+            || input.canonicalize()?.starts_with(&vcs.path))
+    {
+        return Err(Error::usage(
+            "Move the feedback file outside this checkout and retry. If jj already snapshotted it, export a fresh review.",
+        ));
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(input)?
         .take(MAX_FEEDBACK + 1)

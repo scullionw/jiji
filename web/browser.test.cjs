@@ -185,9 +185,13 @@ test("standalone export opens offline, escapes source and round trips into the a
   await note(tab, 2, "This must render as code.");
   await tab.locator(".export").click();
   const data = await tab.getByLabel("Feedback JSON", { exact: true }).inputValue();
-  const reply = path.join(tmp, "feedback.json");
+  const example = await tab.locator(".sample-command").innerText();
+  assert.equal(example, "jiji web apply ../jiji-feedback.json --dry-run");
+  const reply = path.join(tmp, "jiji-feedback.json");
   fs.writeFileSync(reply, data);
-  const preview = jiji("web", "apply", reply, "--dry-run");
+  const preview = JSON.parse(
+    execFileSync(cli, ["--json", ...example.split(" ").slice(1)], { cwd: repo, env, encoding: "utf8" }),
+  );
   assert.equal(preview.actions.length, 2);
   assert.equal(jiji("review", "status").version, 0);
   jiji("web", "apply", reply);

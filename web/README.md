@@ -24,8 +24,13 @@ jiji web apply -r @ ../jiji-feedback.json --agent teammate
 jiji review notes
 ```
 
-Use a new path outside the workspace so exporting won't change the next
-snapshot. The HTML contains the app, patch, context, filenames, revision
+Run these commands at the repository root. Keep both the export and the
+downloaded feedback outside that workspace. When reviewing `@`, the CLI
+checks both paths so the files cannot change the revision being reviewed.
+Even `--dry-run` snapshots the working copy before checking the review.
+If jj already recorded a download, move it out and export a fresh review.
+
+The HTML contains the app, patch, context, filenames, revision
 IDs and any inline images. It runs offline with network connections
 disabled. Treat it like source code and open HTML only from a trusted
 sender. Use `.json` as the export extension to read the data in your
