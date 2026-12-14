@@ -148,7 +148,12 @@ two small descendant changes are added after the repack.
   revision and its first text respectively. Startup can paint outside
   the synthetic frame pump. `first_draw` and `first_content` include
   completion of those frames only when the pump timed them. Check the
-  sample counts. Cached returns require a prepared cache hit,
+  sample counts. `grammar_build` times the first successful compilation of
+  each syntax grammar per process. Several languages can compile at once.
+  `first_syntax_paint` ends at the first paint of the requested revision
+  containing a text fragment with syntax styling before navigation. A
+  plain-text file or an oversized unparsed hunk may have no sample.
+  Cached returns require a prepared cache hit,
   installation of the selected revision and a matching GPUI window draw.
   `cached_draw` times just that draw. `cached_input` includes dispatch,
   installation and waiting for the synthetic frame pump. Each of the
@@ -161,7 +166,9 @@ two small descendant changes are added after the repack.
   draw with text for the requested revision. A prefetch, cache hit or a
   provisional path list alone cannot satisfy this check. `jump_input`
   spans that entire interval. `jump_install` ends at installation, which
-  can still be provisional.
+  can still be provisional. `jump_syntax` ends at the first matching
+  paint with syntax styling when available. It excludes the rest of the
+  draw and can fall before or after `jump_input`.
 - **Other fixtures.** `minified` changes one token on a 256 KiB JavaScript
   line. `history` adds 1,500 Git commits and uses `revsets.log = "all()"`
   to check the first 1,000 rows and loading the rest. Add `real` to the

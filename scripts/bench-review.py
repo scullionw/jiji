@@ -58,6 +58,7 @@ class Frame(NamedTuple):
 
 def read_trace(stderr, timings):
     events, draws = [], []
+    grammars = {}
     start = content = paint = y = find = None
     for line in stderr.splitlines():
         if line.endswith("maximum resident set size"):
@@ -68,7 +69,14 @@ def read_trace(stderr, timings):
         _, at, name, revision, n = line.split(",")
         event = Event(int(at), name, revision, int(n))
         events.append(event)
-        if name == "draw-start":
+        if name == "grammar-start":
+            grammars[event.value] = event.at
+        elif name == "grammar-ready":
+            began = grammars.pop(event.value, None)
+            if began is None or event.at < began:
+                raise RuntimeError("A grammar finished without a matching start")
+            append(timings, "grammar_build", event.at - began)
+        elif name == "draw-start":
             start, content, paint, y = event.at, None, None, None
         elif name == "paint-start" and start is not None:
             content = event
@@ -91,6 +99,24 @@ def read_trace(stderr, timings):
             append(timings, "find_visible", event.at - find)
             find = None
     return events, draws
+
+
+def syntax_paint(events, rev, start=0, end=math.inf):
+    """End of a paint with a syntax-colored fragment on the requested revision."""
+    drawing = marked = False
+    for event in events:
+        if not start <= event.at < end:
+            continue
+        if event.name == "paint-start":
+            drawing = event.rev == rev and event.value > 0
+            marked = False
+        elif event.name == "syntax" and drawing and event.rev == rev and event.value:
+            marked = True
+        elif event.name == "paint":
+            if drawing and marked and event.rev == rev and event.value:
+                return event.at
+            drawing = marked = False
+    return None
 
 
 def check_jump(stderr, case, targets, timings):
@@ -120,6 +146,8 @@ def check_jump(stderr, case, targets, timings):
     append(timings, "jump_install", shown - click)
     append(timings, "jump_draw", draw.duration)
     append(timings, "jump_input", draw.at - click)
+    if (styled := syntax_paint(events, target, start=shown)) is not None:
+        append(timings, "jump_syntax", styled - click)
 
 
 def check_trace(stderr, case, targets, timings):
@@ -147,6 +175,8 @@ def check_trace(stderr, case, targets, timings):
         raise RuntimeError(f"{case} never painted {rev} between {after} and {before} µs")
 
     working = targets[0]
+    if (styled := syntax_paint(events, working, end=inputs[0].at)) is not None:
+        append(timings, "first_syntax_paint", styled)
     # macOS sometimes draws the first content on its own before the next
     # pump tick. Record that paint without inventing a draw duration.
     for text, paint_key, draw_key in [(False, "first_paint", "first_draw"),

@@ -82,6 +82,27 @@ class Trace(unittest.TestCase):
             BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
         return result
 
+    def test_first_color_requires_a_matching_completed_paint(self):
+        self.event("grammar-start", value=4)
+        self.event("grammar-start", value=2)
+        self.event("grammar-ready", value=2)
+        self.event("grammar-ready", value=4)
+        self.event("paint-start", "c0", 3)
+        self.event("syntax", "c1", 3)
+        self.event("paint", "c0", 3)
+        self.event("syntax", "c0", 3)
+        self.event("paint-start", "c0", 3)
+        self.event("paint", "c0", 3)
+        self.event("paint-start", "c0", 3)
+        self.event("syntax", "c0", 3)
+        self.event("paint", "c0", 3)
+        values = {}
+        events, _ = BENCH["read_trace"]("\n".join(self.rows), values)
+        self.assertEqual(values["grammar_build"], [100, 300])
+        self.assertIsNone(BENCH["syntax_paint"](events, "c0", end=1200))
+        self.assertIsNone(BENCH["syntax_paint"](events, "c1"))
+        self.assertEqual(BENCH["syntax_paint"](events, "c0"), 1200)
+
     def test_native_startup_accounts_for_a_paint_without_claiming_a_pumped_draw(self):
         timings = self.tiny(initial="c0")
         self.assertEqual(timings["first_text_paint"], [0])

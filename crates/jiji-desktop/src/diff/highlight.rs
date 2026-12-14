@@ -222,7 +222,16 @@ static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; LANG_COUNT] =
     [const { OnceLock::new() }; LANG_COUNT];
 
 fn config(lang: Lang) -> Option<&'static HighlightConfiguration> {
-    CONFIGS[lang as usize].get_or_init(|| build(lang)).as_ref()
+    CONFIGS[lang as usize]
+        .get_or_init(|| {
+            crate::headless::timing("grammar-start", "-", lang as usize);
+            let grammar = build(lang);
+            if grammar.is_some() {
+                crate::headless::timing("grammar-ready", "-", lang as usize);
+            }
+            grammar
+        })
+        .as_ref()
 }
 
 fn build(lang: Lang) -> Option<HighlightConfiguration> {

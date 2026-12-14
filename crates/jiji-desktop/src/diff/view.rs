@@ -2284,6 +2284,8 @@ impl DiffSurface {
         } else {
             &[(Column::Full, geo.full_code, geo.right)]
         };
+        #[cfg(feature = "headless")]
+        let mut painted_syntax = false;
         for &(column, code_x, end) in columns {
             let mask = ContentMask {
                 bounds: rect(code_x, geo.top, end, geo.bottom).intersect(&bounds),
@@ -2317,6 +2319,18 @@ impl DiffSurface {
                         let span = layout.fragment(id, part, line.text.len());
                         let (span, origin) =
                             shaping::visible_span(line, span, pan, end - code_x, metrics.ch);
+                        // Check before shaping. A marker arriving later on
+                        // another thread must not turn a plain paint into a hit.
+                        #[cfg(feature = "headless")]
+                        let styled = !painted_syntax && {
+                            let marks = doc.marks(id);
+                            let first =
+                                marks.partition_point(|m| m.range.end as usize <= span.start);
+                            marks[first..]
+                                .iter()
+                                .take_while(|m| (m.range.start as usize) < span.end)
+                                .any(|m| theme.syn(m.class).is_some())
+                        };
                         let text = (!span.is_empty())
                             .then(|| shaped.code(doc, id, span.clone(), metrics, theme, window));
                         let origin_x = code_x + CODE_PAD_L + text.map_or(0., |t| origin.x(t));
@@ -2409,15 +2423,19 @@ impl DiffSurface {
                         }
 
                         if let Some(text) = &text {
-                            text.paint(
+                            let painted = text.paint(
                                 point(px(origin_x), px(y)),
                                 px(layout.line_h),
                                 TextAlign::Left,
                                 None,
                                 window,
                                 cx,
-                            )
-                            .ok();
+                            );
+                            #[cfg(feature = "headless")]
+                            if styled && painted.is_ok() {
+                                painted_syntax = true;
+                            }
+                            let _ = painted;
                         }
                     }
                 }
@@ -2515,6 +2533,9 @@ impl DiffSurface {
         }
         #[cfg(feature = "headless")]
         if let Some(source) = &self.source {
+            if painted_syntax {
+                crate::headless::timing("syntax", &source.id, self.doc.lines.len());
+            }
             crate::headless::timing("paint", &source.id, self.doc.lines.len());
             crate::headless::timing("scroll-y", &source.id, self.scroll_y.round() as usize);
         }
