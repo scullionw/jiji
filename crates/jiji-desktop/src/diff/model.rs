@@ -594,7 +594,7 @@ pub struct DiffDoc {
     pub digits: u32,
     pub added: u32,
     pub removed: u32,
-    /// One per file with a known language, run once (`Prepared`).
+    /// Whole-hunk groups per known language, run once per prepared document.
     jobs: Vec<HighlightJob>,
     /// Each line's syntax marks, sorted and non-overlapping, once its
     /// file's job has run. Set from the highlighter's threads while the
@@ -815,7 +815,7 @@ impl DiffDoc {
                     .count() as u32;
             }
             if let Some(job) = job.filter(|job| !job.hunks.is_empty()) {
-                doc.jobs.push(job);
+                job.enqueue(&mut doc.jobs);
             }
         }
         doc.digits = (max_no.max(1).ilog10() + 1).max(2);
@@ -1117,7 +1117,7 @@ impl Prepared {
         &self.0.doc
     }
 
-    /// Start with the first file, then at most eight batches covering
+    /// Start with the first hunks, then at most eight batches covering
     /// the remainder. A cache hit can share any outstanding jobs.
     pub fn highlighting(&self, executor: &BackgroundExecutor) -> &[Shared<Task<()>>] {
         self.0.highlighting.get_or_init(|| {
@@ -1128,10 +1128,15 @@ impl Prepared {
                 .map(|job| {
                     let end = if job == 0 { 1 } else { (job + batch).min(n) };
                     let doc = self.0.doc.clone();
+                    let priority = if job == 0 {
+                        gpui::Priority::High
+                    } else {
+                        gpui::Priority::Medium
+                    };
                     executor
-                        .spawn(async move {
-                            for file in &doc.jobs[job..end] {
-                                for (line, marks) in file.run() {
+                        .spawn_with_priority(priority, async move {
+                            for group in &doc.jobs[job..end] {
+                                for (line, marks) in group.run() {
                                     let _ = doc.marks[line as usize].set(marks);
                                 }
                             }

@@ -221,6 +221,21 @@ const ATTRIBUTE: usize = 0;
 static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; LANG_COUNT] =
     [const { OnceLock::new() }; LANG_COUNT];
 
+/// Start the selected file's grammar while the first hunk is still
+/// being read. Only the path is needed here. Parsing still requires
+/// an actual text hunk within the per-side limit.
+pub(crate) fn warm(path: &str, executor: &gpui::BackgroundExecutor) {
+    if let Some(lang) = lang_for_path(path) {
+        if CONFIGS[lang as usize].get().is_none() {
+            executor
+                .spawn_with_priority(gpui::Priority::High, async move {
+                    config(lang);
+                })
+                .detach();
+        }
+    }
+}
+
 fn config(lang: Lang) -> Option<&'static HighlightConfiguration> {
     CONFIGS[lang as usize]
         .get_or_init(|| {
@@ -900,14 +915,47 @@ fn side_marks(lang: Lang, texts: &[&str]) -> Option<Vec<Vec<Mark>>> {
     Some(marks)
 }
 
-/// One file's worth of highlighting work: each hunk's lines with the ids
-/// the results are keyed by.
+/// One or more whole hunks from one file and the lines their marks refer to.
 pub struct HighlightJob {
     pub lang: Lang,
     pub hunks: Vec<Vec<(LineId, Kind, SharedString)>>,
 }
 
 impl HighlightJob {
+    /// A hunk already has its own parser input for each side. Cut only
+    /// between hunks so multiline tokens and injected languages retain
+    /// exactly the same context, even when one hunk fills many screens.
+    /// The first batch can publish the visible marks while the other
+    /// batches are still working through a heavily edited file.
+    pub(super) fn enqueue(self, jobs: &mut Vec<Self>) {
+        const FIRST: usize = 64;
+        const REST: usize = 256;
+        let mut budget = if jobs.is_empty() { FIRST } else { REST };
+        if self.hunks.len() < 2 || self.hunks.iter().map(Vec::len).sum::<usize>() <= budget {
+            jobs.push(self);
+            return;
+        }
+        let mut pending = Vec::new();
+        let mut lines = 0;
+        let lang = self.lang;
+        for hunk in self.hunks {
+            if !pending.is_empty() && lines + hunk.len() > budget {
+                jobs.push(Self {
+                    lang,
+                    hunks: std::mem::take(&mut pending),
+                });
+                lines = 0;
+                budget = REST;
+            }
+            lines += hunk.len();
+            pending.push(hunk);
+        }
+        jobs.push(Self {
+            lang,
+            hunks: pending,
+        });
+    }
+
     pub fn run(&self) -> Vec<(LineId, Vec<Mark>)> {
         let mut out = Vec::new();
         for hunk in &self.hunks {
@@ -941,6 +989,36 @@ impl HighlightJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_review_publishes_the_first_hunks_without_changing_any_marks() {
+        let mut job = HighlightJob {
+            lang: Lang::Rust,
+            hunks: (0..300)
+                .map(|i| {
+                    vec![
+                        (i * 3, Kind::Removed, "let old = 1;".into()),
+                        (i * 3 + 1, Kind::Added, "let new = 2;".into()),
+                        (i * 3 + 2, Kind::Context, "let next = true;".into()),
+                    ]
+                })
+                .collect(),
+        };
+        // A block comment spanning more than one batch is indivisible.
+        let mut long = vec![(900, Kind::Context, "/* start".into())];
+        long.extend((901..1300).map(|i| (i, Kind::Context, "fn name() {}".into())));
+        long.push((1300, Kind::Added, "end */".into()));
+        job.hunks.push(long);
+        let expected = job.run();
+        let mut jobs = Vec::new();
+        job.enqueue(&mut jobs);
+        assert!(jobs.len() > 2);
+        assert_eq!(jobs[0].hunks.len(), 21);
+        assert_eq!(jobs.last().unwrap().hunks[0].len(), 401);
+        let actual: Vec<_> = jobs.iter().flat_map(HighlightJob::run).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.last().unwrap().1[0].class, Syn::Comment);
+    }
 
     fn classes(lang: Lang, line: &str) -> Vec<(&str, Syn)> {
         let marks = side_marks(lang, &[line]).expect("grammar loads");

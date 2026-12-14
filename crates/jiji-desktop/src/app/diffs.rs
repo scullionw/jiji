@@ -65,6 +65,13 @@ impl DiffKey {
                     read.ignore_whitespace,
                 )? {
                     crate::headless::timing("index", &read.id, reader.file_count());
+                    // A provisional path can disappear during pairing.
+                    // Let the matcher run before compiling its grammar.
+                    if !reader.renames_pending() {
+                        if let (Some(executor), Some(path)) = (&highlight, reader.path(0)) {
+                            crate::diff::highlight::warm(path, executor);
+                        }
+                    }
                     let first = crate::diff::page::Page::first(reader)?;
                     // The window may still be handling input. Start styling
                     // the requested preview in parallel. Speculative neighbor

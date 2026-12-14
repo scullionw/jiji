@@ -52,6 +52,7 @@ impl Loading {
     pub(super) fn begin_pairing(&mut self, read: DiffRead, cx: &gpui::App) {
         let cancel = Cancel::default();
         let stop = cancel.0.clone();
+        let executor = cx.background_executor().clone();
         let work = cx
             .background_executor()
             .spawn_with_priority(gpui::Priority::High, async move {
@@ -67,7 +68,7 @@ impl Loading {
                 let Some(page) = prepared.page().filter(|p| p.reader.renames_pending()) else {
                     return Ok(None);
                 };
-                read_page(
+                let result = read_page(
                     page,
                     prepared.diff(),
                     0,
@@ -75,9 +76,33 @@ impl Loading {
                     &[],
                     Expansion::new(),
                     &stop,
-                )
+                );
+                if let Ok(Some((paired, _))) = &result {
+                    if !stop.load(Ordering::Relaxed) {
+                        paired.highlighting(&executor);
+                    }
+                }
+                result
             });
         self.early = Some((cancel, work));
+    }
+
+    /// A press can finish matching before release. Install the paired
+    /// view immediately in that case. Pending reads, errors and retries
+    /// follow the usual page path, without starting another matcher.
+    pub(super) fn take_paired(&mut self) -> Option<Prepared> {
+        use futures::FutureExt as _;
+        let (_, work) = self.early.as_mut()?;
+        match (&mut *work).now_or_never()? {
+            Ok(Some((paired, _))) if starts_at_first_file(&paired) => {
+                self.early = None;
+                Some(paired)
+            }
+            result => {
+                *work = gpui::Task::ready(result);
+                None
+            }
+        }
     }
 
     pub(super) fn install(&mut self, page: Option<Page>) {
@@ -104,6 +129,17 @@ impl Loading {
             .as_ref()
             .is_some_and(|p| p.reader.renames_pending())
     }
+}
+
+// A draft's first deletion can become a rename further down the list.
+// Only promote a page to a fresh opening at the top if it has content
+// there. Otherwise the ordinary page handoff preserves the path by name.
+fn starts_at_first_file(prepared: &Prepared) -> bool {
+    prepared
+        .diff()
+        .files
+        .first()
+        .is_none_or(|file| !matches!(file.content, FileDiffContent::Omitted))
 }
 
 fn expandable(content: &FileDiffContent) -> bool {
@@ -296,7 +332,8 @@ impl WorkbenchView {
                 });
                 this.diff.loaded = Some((key.clone(), diff));
                 crate::headless::timing("page-shown", &key.id, index);
-                if index == 0 && !expand && expansion.is_empty() {
+                if index == 0 && !expand && expansion.is_empty() && starts_at_first_file(&prepared)
+                {
                     this.app
                         .update(cx, |model, _| model.diffs.insert(key, prepared));
                 }
@@ -438,6 +475,35 @@ mod tests {
     use futures::FutureExt as _;
     use super::*;
 
+    #[test]
+    fn an_early_match_below_the_top_keeps_the_page_handoff() {
+        let (_temp, draft) = crate::diff::page::tests::rename_preview();
+        let pair = read_page(
+            draft.page().unwrap(),
+            draft.diff(),
+            93,
+            false,
+            &[],
+            Expansion::new(),
+            &AtomicBool::new(false),
+        );
+        let mut loading = Loading {
+            early: Some((Cancel::default(), gpui::Task::ready(pair))),
+            ..Loading::default()
+        };
+        assert!(loading.take_paired().is_none());
+        let (_cancel, work) = loading.early.take().unwrap();
+        let (paired, _) = work.now_or_never().unwrap().unwrap().unwrap();
+        assert!(matches!(
+            paired.diff().files[0].content,
+            FileDiffContent::Omitted
+        ));
+        assert!(matches!(
+            paired.diff().files[93].content,
+            FileDiffContent::Text { .. }
+        ));
+    }
+
     #[gpui::test]
     fn a_selection_can_stop_early_pairing_without_cancelling_the_shared_preview(
         cx: &mut gpui::TestAppContext,
@@ -473,8 +539,16 @@ mod tests {
         let mut cached = Loading::default();
         cx.update(|cx| cached.begin_pairing(DiffRead::Ready(draft.clone()), cx));
         cx.run_until_parked();
-        let (_cancel, task) = cached.early.take().unwrap();
-        let (paired, _) = task.now_or_never().unwrap().unwrap().unwrap();
+        let paired = cached.take_paired().unwrap();
         assert_eq!(paired.diff().files.len(), 110);
+        assert!(cached.early.is_none());
+
+        let mut waiting = Loading::default();
+        cx.update(|cx| waiting.begin_pairing(DiffRead::Ready(draft.clone()), cx));
+        assert!(waiting.take_paired().is_none());
+        assert!(waiting.early.is_some());
+        cx.run_until_parked();
+        assert_eq!(waiting.take_paired().unwrap().diff().files.len(), 110);
+        assert!(waiting.take_paired().is_none());
     }
 }

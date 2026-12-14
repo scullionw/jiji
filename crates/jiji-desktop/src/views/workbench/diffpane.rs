@@ -576,7 +576,6 @@ impl WorkbenchView {
 
     /// Put a diff the selection asked for on the surface.
     fn show_diff(&mut self, key: DiffKey, prepared: Prepared, cx: &mut Context<Self>) {
-        crate::headless::timing("show", &key.id, prepared.doc().lines.len());
         // A refetch of the same comparison (a new operation landed) keeps
         // the reader's place.
         let keep = self
@@ -584,6 +583,18 @@ impl WorkbenchView {
             .loaded
             .as_ref()
             .is_some_and(|(loaded, _)| loaded.same_comparison(&key));
+        let prepared = if !keep && prepared.page().is_some_and(|p| p.reader.renames_pending()) {
+            if let Some(paired) = self.diff.loading.take_paired() {
+                self.app
+                    .update(cx, |m, _| m.diffs.insert(key.clone(), paired.clone()));
+                paired
+            } else {
+                prepared
+            }
+        } else {
+            prepared
+        };
+        crate::headless::timing("show", &key.id, prepared.doc().lines.len());
         self.surface.update(cx, |surface, cx| {
             surface.set_doc(&prepared, keep, cx);
             surface.set_stale(false, cx);
