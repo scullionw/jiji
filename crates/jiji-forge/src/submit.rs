@@ -1053,6 +1053,15 @@ pub fn execute_submit(
             let (status, detail) =
                 match vcs.push_confirmed(&names, &guard.destination, operation.as_deref()) {
                     Ok(summary) => (SubmitStepStatus::Done, summary),
+                    Err(BackendError::StalePreview) if index > 0 => {
+                        failed = true;
+                        (
+                            SubmitStepStatus::Failed,
+                            "The repository changed during Publish. Completed steps still apply. \
+                             Refresh and review the remaining steps before publishing again."
+                                .into(),
+                        )
+                    }
                     Err(err) => {
                         failed = true;
                         // The lease held: when the branch that had moved is one

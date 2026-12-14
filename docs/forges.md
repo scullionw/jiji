@@ -54,9 +54,14 @@ jiji land topic --dry-run
 For a multi-layer stack, publish makes a chain of requests. Each layer
 targets the preceding layer. Republishing matches requests by branch,
 updates their bases and leaves manually edited text alone when both sides
-changed. A fetch or a push that partially succeeds can change the next
-plan. Review it again before retrying. A pull request from a fork with
-the same branch name does not become your local branch’s request.
+changed. A pull request from a fork with the same branch name does
+not become your local branch’s request.
+
+Publish checks the exact jj operation and destination again before the
+push. Even an editor save can change the operation. If Publish stops,
+completed steps such as bookmark creation and changes to request bases
+still apply. Refresh, review the new plan and publish the remaining work.
+Check that the requests point to their intended bases before merging.
 
 **Land** checks the current head, checks the service’s merge policy and
 requests a direct merge of a reviewed commit. It then checks the result

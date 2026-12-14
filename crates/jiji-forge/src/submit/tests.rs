@@ -1382,6 +1382,7 @@ struct StubVcs {
     calls: RefCell<Vec<(Vec<String>, String)>>,
     created: RefCell<Vec<(String, String)>>,
     fail: bool,
+    stale_push: bool,
     fail_create_bookmark: bool,
 }
 
@@ -1394,7 +1395,9 @@ impl SubmitVcs for StubVcs {
         self.calls
             .borrow_mut()
             .push((bookmarks.to_vec(), remote.to_owned()));
-        if self.fail {
+        if self.stale_push {
+            Err(BackendError::StalePreview)
+        } else if self.fail {
             Err(BackendError::MutationFailed("remote moved".into()))
         } else {
             Ok(format!("Pushed {} bookmarks to {remote}", bookmarks.len()))
@@ -1757,6 +1760,37 @@ fn execute_creates_the_derived_bookmark_before_the_push() {
         "{:?}",
         outcome.steps
     );
+}
+
+#[test]
+fn a_stale_push_reports_the_completed_bookmark_and_leaves_requests_alone() {
+    let plan = plan_submit(
+        &unbookmarked_snapshot(),
+        &pr_state(vec![], false),
+        &forge_repo(),
+        &by_change("c2"),
+        &NoComments,
+        None,
+        &SubmitOptions::default(),
+    )
+    .unwrap();
+    let vcs = StubVcs {
+        stale_push: true,
+        ..Default::default()
+    };
+    let forge = StubForge::default();
+    let outcome = execute_submit(&plan, &vcs, &forge).unwrap();
+    assert!(outcome.failed);
+    assert_eq!(vcs.created.borrow().len(), 1);
+    assert_eq!(outcome.steps[0].status, SubmitStepStatus::Done);
+    let push = &outcome.steps[1];
+    assert_eq!(push.status, SubmitStepStatus::Failed);
+    let error = push.detail.as_deref().unwrap();
+    assert!(error.contains("Completed steps still apply. Refresh and review"));
+    assert!(outcome.steps[2..]
+        .iter()
+        .all(|step| step.status == SubmitStepStatus::Skipped));
+    assert!(forge.log.borrow().is_empty());
 }
 
 #[test]

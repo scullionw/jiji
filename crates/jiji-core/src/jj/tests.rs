@@ -6973,6 +6973,42 @@ fn a_push_only_remote_accepts_an_explicit_push() {
 }
 
 #[test]
+fn publish_checks_for_new_edits_after_creating_the_bookmark_and_before_pushing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bare = tempfile::tempdir().unwrap();
+    let backend = test_backend();
+    let first = build_colocated_repo(root, &backend);
+    add_bare_origin(root, bare.path());
+    let before = backend.refresh(root).unwrap();
+    let created = backend
+        .create_publish_bookmarks(
+            root,
+            &[("review".into(), first)],
+            Some(&before.operations[0].id),
+        )
+        .unwrap();
+    std::fs::write(root.join("file.txt"), "new edit\n").unwrap();
+    let push = |operation: &str| {
+        backend.push_checked(
+            root,
+            &["review".into()],
+            Some("origin"),
+            Some((&before.git_remotes[0], Some(operation))),
+        )
+    };
+    assert!(matches!(
+        push(created.operation_id.as_deref().unwrap()),
+        Err(BackendError::StalePreview)
+    ));
+    assert!(bare_branch(bare.path(), "review").is_none());
+    let refreshed = backend.open(root).unwrap();
+    assert!(refreshed.bookmarks.iter().any(|b| b.name == "review"));
+    push(&refreshed.operations[0].id).unwrap();
+    assert!(bare_branch(bare.path(), "review").is_some());
+}
+
+#[test]
 fn push_creates_moves_and_deletes_remote_bookmarks() {
     let dir = tempfile::tempdir().unwrap();
     let bare = tempfile::tempdir().unwrap();
