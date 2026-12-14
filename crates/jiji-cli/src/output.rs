@@ -132,6 +132,7 @@ pub fn pr_row(pr: &PrSummary) -> String {
     match pr.checks {
         ChecksRollup::Passing => signals.push("checks passed"),
         ChecksRollup::Failing => signals.push("checks failed"),
+        ChecksRollup::Warning => signals.push("check warning"),
         ChecksRollup::Pending => signals.push("checks running"),
         ChecksRollup::None => {}
     }

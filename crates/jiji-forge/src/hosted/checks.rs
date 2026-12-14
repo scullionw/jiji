@@ -4,10 +4,19 @@ fn label(state: ChecksRollup) -> String {
     match state {
         ChecksRollup::Passing => "SUCCESS",
         ChecksRollup::Failing => "FAILURE",
+        ChecksRollup::Warning => "WARNING",
         ChecksRollup::Pending => "PENDING",
         ChecksRollup::None => "NEUTRAL",
     }
     .to_owned()
+}
+
+fn forgejo_status(raw: &Value) -> ChecksRollup {
+    if raw == "warning" {
+        ChecksRollup::Warning
+    } else {
+        rollup(raw)
+    }
 }
 
 fn rollup(raw: &Value) -> ChecksRollup {
@@ -82,7 +91,7 @@ impl Project<'_> {
                 let mut checks = Vec::new();
                 if let Some(rows) = rows {
                     for status in rows {
-                        let state = rollup(&status["status"]);
+                        let state = forgejo_status(&status["status"]);
                         checks.push(Check {
                             name: text(&status["context"]).unwrap_or_else(|| "Status".into()),
                             description: text(&status["description"]),
@@ -92,7 +101,7 @@ impl Project<'_> {
                         });
                     }
                 }
-                let summary = rollup(&result["state"]);
+                let summary = forgejo_status(&result["state"]);
                 if checks.is_empty() && summary != ChecksRollup::None {
                     checks.push(Check {
                         name: "Commit status".into(),

@@ -977,6 +977,11 @@ pub(crate) fn classify_candidate(
             "changes were requested on #{number}"
         )));
     }
+    if land.checks == ChecksRollup::Warning {
+        blockers.push(LandBlocker::needs_user(format!(
+            "A check on #{number} reported a warning. Inspect it on the service before landing."
+        )));
+    }
     if land.checks == ChecksRollup::Failing && !merges_now && !options.bypass {
         blockers.push(LandBlocker::needs_user(format!(
             "#{number}'s checks are failing"

@@ -88,16 +88,24 @@ impl LandForge for Project<'_> {
         let open = pr.state == PrState::Open;
         let (mergeable, mut merge_state) = if open {
             pr.checks = self.checks(&pr, &data)?.0;
-            self.policy(number, &data)?
+            // Forgejo sets mergeable=false on drafts even when the
+            // trees merge. The merge step reads policy again after promotion.
+            if self.service() == Codeberg && pr.is_draft {
+                (Mergeable::Mergeable, MergeStateStatus::Draft)
+            } else {
+                self.policy(number, &data)?
+            }
         } else {
             (Mergeable::Unknown, MergeStateStatus::Unknown)
         };
         if merge_state == MergeStateStatus::Clean
-            && (matches!(pr.checks, ChecksRollup::Pending | ChecksRollup::Failing)
-                || matches!(
-                    pr.review,
-                    ReviewDecision::ReviewRequired | ReviewDecision::ChangesRequested
-                ))
+            && (matches!(
+                pr.checks,
+                ChecksRollup::Pending | ChecksRollup::Failing | ChecksRollup::Warning
+            ) || matches!(
+                pr.review,
+                ReviewDecision::ReviewRequired | ReviewDecision::ChangesRequested
+            ))
         {
             merge_state = MergeStateStatus::Blocked;
         }

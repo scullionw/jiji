@@ -75,6 +75,8 @@ requests on the service afterward.
   To find a merged request, Jiji uses the [branch filter added in Forgejo 16](https://forgejo.org/2026-07-release-v16-0/).
   Forgejo lists a single issue's comments in one response, as shown in
   its [OpenAPI schema](https://try.next.forgejo.org/swagger.v1.json).
+  A `warning` check requires attention and stops auto-land. A draft gets a
+  fresh mergeability check after promotion, before any merge attempt.
 - Cursor Origin uses dependent requests. Jiji declines a direct merge of
   a native Origin stack or a write to an inbound mirror. Verification
   reports the service name when it has no account username to show.

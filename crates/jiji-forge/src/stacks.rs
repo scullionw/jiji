@@ -204,7 +204,8 @@ impl PublishStack {
         } else if prs.is_empty() {
             StackStatus::Local
         } else if prs.iter().any(|p| {
-            p.checks == ChecksRollup::Failing || p.review == ReviewDecision::ChangesRequested
+            matches!(p.checks, ChecksRollup::Failing | ChecksRollup::Warning)
+                || p.review == ReviewDecision::ChangesRequested
         }) {
             StackStatus::NeedsAttention
         } else if prs.iter().any(|p| p.is_draft) {

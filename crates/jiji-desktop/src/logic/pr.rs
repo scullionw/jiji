@@ -117,6 +117,11 @@ pub fn checks_glyph(checks: ChecksRollup) -> Option<PrGlyph> {
             tone: Tone::Danger,
             label: "checks failing",
         }),
+        ChecksRollup::Warning => Some(PrGlyph {
+            glyph: "!",
+            tone: Tone::Warn,
+            label: "check warning",
+        }),
         ChecksRollup::Pending => Some(PrGlyph {
             glyph: "…",
             tone: Tone::Warn,

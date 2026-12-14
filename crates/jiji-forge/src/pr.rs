@@ -132,6 +132,8 @@ pub enum ReviewDecision {
 pub enum ChecksRollup {
     Passing,
     Failing,
+    /// A completed check that requires attention before landing.
+    Warning,
     Pending,
     None,
 }

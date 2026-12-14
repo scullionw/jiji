@@ -195,6 +195,52 @@ fn cursor_cursors_all_runs_and_mirror_guard() {
 }
 
 #[test]
+fn forgejo_drafts_are_not_conflicts_and_warnings_need_attention() {
+    use crate::land::{classify_candidate, Mergeable, Readiness};
+    let mut draft = true;
+    with_server(
+        Codeberg,
+        |_, path, _| {
+            if path.ends_with("/pulls/1") {
+                let mut data = request(Codeberg, 1);
+                data["mergeable"] = false.into();
+                if draft {
+                    data["title"] = "[WIP] auth".into();
+                    draft = false;
+                }
+                return ok(data);
+            }
+            if path.ends_with("/status") {
+                return ok(json!({"sha":HEAD,"state":"warning","total_count":1,
+                    "statuses":[{"context":"lint","status":"warning"}]}));
+            }
+            ok(json!({}))
+        },
+        |client, repo| {
+            let project = client.bind(repo);
+            let pr = project.pr_land_state(1, "main").unwrap();
+            assert!(pr.is_draft);
+            assert_eq!(pr.merge_state, crate::MergeStateStatus::Draft);
+            assert_ne!(pr.mergeable, Mergeable::Conflicting);
+            assert_eq!(pr.checks, ChecksRollup::Warning);
+            let mut ready = pr;
+            ready.is_draft = false;
+            let Readiness::Blocked(reasons) =
+                classify_candidate(1, &ready, "main", "main", &Default::default())
+            else {
+                panic!("a warning must stop auto-land");
+            };
+            assert!(reasons
+                .iter()
+                .any(|b| !b.wait && b.message.contains("warning")));
+            let after = project.pr_land_state(1, "main").unwrap();
+            assert_eq!(after.mergeable, Mergeable::Conflicting);
+            assert_eq!(client.feedback(repo, 1).unwrap().checks[0].state, "WARNING");
+        },
+    );
+}
+
+#[test]
 fn codeberg_only_accepts_a_blank_status_sha_for_an_explicitly_empty_result() {
     for (response, empty) in [
         (

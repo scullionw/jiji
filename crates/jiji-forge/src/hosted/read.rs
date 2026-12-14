@@ -102,9 +102,7 @@ impl Project<'_> {
         let title = text(&v["title"]).ok_or_else(bad)?;
         let draft = v["draft"] == true
             || v["work_in_progress"] == true
-            || (self.service() == Codeberg
-                && (title.to_ascii_lowercase().starts_with("wip:")
-                    || title.to_ascii_lowercase().starts_with("draft:")));
+            || (self.service() == Codeberg && publish::clean_title(Codeberg, &title) != title);
         let title = if draft {
             publish::clean_title(self.service(), &title).to_owned()
         } else {

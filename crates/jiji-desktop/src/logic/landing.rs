@@ -118,6 +118,7 @@ pub fn checks_gate(pr: Option<&PrSummary>) -> Gate {
     };
     match pr.checks {
         ChecksRollup::Passing => gate(Light::Pass, "Passing", "Every check passed"),
+        ChecksRollup::Warning => gate(Light::Fail, "Warning", "A check reported a warning"),
         ChecksRollup::Pending => gate(Light::Wait, "Running", "Checks are still running"),
         ChecksRollup::Failing => gate(Light::Fail, "Failing", "A check failed"),
         ChecksRollup::None => gate(Light::Off, "None", "No checks run on this pull request"),
