@@ -2057,7 +2057,9 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(60));
         cx.run_until_parked();
-        view.read_with(cx, |v, _| assert_eq!(v.diff.totals, Some((6750, 0))));
+        view.read_with(cx, |v, _| {
+            assert!(v.diff.totals.complete && v.diff.totals.known == (6750, 0))
+        });
         // Two clicks before either worker returns. The later one wins.
         view.update(cx, |v, cx| {
             v.jump_to_file(150, cx);
@@ -2068,7 +2070,7 @@ mod tests {
         assert!(!loaded(0, cx));
         view.read_with(cx, |v, _| {
             assert_eq!(v.diff.active_file, 269);
-            assert_eq!(v.diff.totals, Some((6750, 0)));
+            assert!(v.diff.totals.complete && v.diff.totals.known == (6750, 0));
         });
         view.update(cx, |v, cx| v.jump_to_file(0, cx));
         cx.run_until_parked();

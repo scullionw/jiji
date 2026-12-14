@@ -109,6 +109,25 @@ test("inline comments, split layout, conflict between tabs and saved progress", 
   assert.ok(await tab.locator(".side").isHidden());
 });
 
+test("large file sizes survive an offline review without implying a complete patch", async (t) => {
+  const tab = await setup(t);
+  await tab.goto(url);
+  const content = { kind: "tooLarge", oldSize: 2000, newSize: 24000000 };
+  const bundle = {
+    format: "jiji.review/1",
+    commit_id: "a".repeat(40),
+    change_id: "abc",
+    version: 1,
+    files: [{ reviewHunks: 0, diff: { path: "photo.png", status: "modified", content } }],
+  };
+  await tab.locator("input[type=file]").setInputFiles({
+    name: "large.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(bundle)),
+  });
+  await tab.getByText(/Old 2,000 bytes → New 24,000,000 bytes · This patch is incomplete/).waitFor();
+});
+
 test("search reaches file 1201, line 21000 without rendering the whole patch", async (t) => {
   const tab = await setup(t);
   await tab.goto(url);

@@ -27,7 +27,7 @@ fn incomplete(content: &FileDiffContent) -> bool {
     matches!(
         content,
         FileDiffContent::Omitted
-            | FileDiffContent::TooLarge
+            | FileDiffContent::TooLarge { .. }
             | FileDiffContent::Text {
                 truncated: true,
                 ..

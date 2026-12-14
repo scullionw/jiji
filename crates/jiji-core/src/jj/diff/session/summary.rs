@@ -128,7 +128,7 @@ impl DiffSession {
     ) -> Result<Arc<Summary>, BackendError> {
         let (left, right, _permit) = match blobs.pair(&self.inputs, entry, ReadFor::Summary)? {
             Pair::Files(left, right, permit) => (left, right, permit),
-            Pair::TooLarge => return Ok(Arc::new(Summary::plain(DiffStat::Unavailable))),
+            Pair::TooLarge(_) => return Ok(Arc::new(Summary::plain(DiffStat::Unavailable))),
             Pair::General => {
                 let sides = self.materialize(entry)?;
                 let options = self.options();

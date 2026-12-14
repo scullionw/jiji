@@ -178,7 +178,11 @@ function fromNative(entry) {
     }
   }
   if (content.kind === "image") file.image = { old: content.old, new: content.new };
-  if (content.kind === "binary") file.sizes = [content.oldSize, content.newSize];
+  if (["binary", "tooLarge", "image"].includes(content.kind)) {
+    file.sizes = [content.oldSize ?? file.image?.old?.size, content.newSize ?? file.image?.new?.size].map(
+      (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null),
+    );
+  }
   for (const h of file.hunks) {
     check(Array.isArray(h.lines), "Invalid hunk data.");
     for (const line of h.lines) {
@@ -673,11 +677,12 @@ function manifest(doc) {
   const { title, id, project, link, pull, source, author, head, base, ref, baseRef, commit, commits, warnings } =
     doc;
   const files = doc.files.map(
-    ({ path, status, from, kind, partial, mode, additions, deletions, hunks, fileOnly }, i) => ({
+    ({ path, status, from, kind, sizes, partial, mode, additions, deletions, hunks, fileOnly }, i) => ({
       path,
       status,
       from,
       kind,
+      sizes,
       partial,
       mode,
       additions,

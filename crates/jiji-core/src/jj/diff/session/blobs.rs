@@ -73,7 +73,7 @@ pub(super) enum ReadFor {
 
 pub(super) enum Pair {
     General,
-    TooLarge,
+    TooLarge([Option<u64>; 2]),
     Files(GitDiffPart, GitDiffPart, Option<MutexGuard<'static, ()>>),
 }
 
@@ -151,24 +151,33 @@ impl Blobs {
             ReadFor::Review => MAX_DIFF_FILE_BYTES,
         };
         let mut largest = 0;
+        let mut sizes = [None, None];
         let mut bodies = [None, None];
         for (index, file) in [old, new].into_iter().enumerate() {
             let Some(blob) = file else { continue };
             let side = &inputs.loose[index];
+            // Once the first side is over budget only the other size
+            // matters. Never load the other body just to show metadata.
             if let Some(data) = side
                 .get()
+                .filter(|_| largest <= limit as u64)
                 .and_then(Option::as_ref)
                 .and_then(|db| db.read(blob.id))
             {
+                sizes[index] = Some(data.len() as u64);
                 bodies[index] = Some(data);
                 continue;
             }
             let header = git.find_header(blob.id).map_err(snapshot_err)?;
             side.get_or_init(|| Loose::for_header(git, &header));
+            sizes[index] = Some(header.size());
             largest = largest.max(header.size());
-            if largest > limit as u64 {
-                return Ok(Pair::TooLarge);
+            if largest > limit as u64 && purpose != ReadFor::Page {
+                break;
             }
+        }
+        if largest > limit as u64 {
+            return Ok(Pair::TooLarge(sizes));
         }
         // Only one background worker at a time can allocate and diff
         // expanded blobs. Never block a foreground page on this lock.

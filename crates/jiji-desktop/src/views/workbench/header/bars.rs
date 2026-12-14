@@ -1317,15 +1317,19 @@ impl WorkbenchView {
             return None;
         }
         let state = self.diff.totals_status();
-        let (added, removed) = self.diff.totals.unwrap_or_default();
+        let (added, removed) = self.diff.totals.known;
+        let subtotal = state == Some("Partial") && (added > 0 || removed > 0);
         let label = counted(count, "file");
         let description = match state {
+            Some("Partial") if subtotal => format!(
+                "{label}, at least {added} added and {removed} removed. Some files could not be counted."
+            ),
             Some("Partial") => format!("{label}, line totals unavailable for some files"),
             Some(status) => format!("{label}, {status}"),
             None => format!("{label}, {added} added, {removed} removed"),
         };
         let open = self.header.files.is_open();
-        let stat = |sign: &str, n: u32, color: Hsla| {
+        let stat = |sign: &str, n: u64, color: Hsla| {
             (n > 0).then(|| {
                 div()
                     .font_family(t.mono.clone())
@@ -1375,13 +1379,20 @@ impl WorkbenchView {
             .when_some(state.filter(|_| room >= 145.), |el, status| {
                 el.child(div().text_color(t.text3).child(status))
             })
-            .when(state.is_none() && room >= stats_width, |el| {
-                el.children(stat("+", added, t.add_fg))
-                    .children(stat("−", removed, t.del_fg))
-            })
             .when(
-                state.is_none() && (added > 0 || removed > 0) && room >= stats_width + 50.,
-                |el| el.child(diffstat(added, removed, cx)),
+                (state.is_none() && room >= stats_width)
+                    || (subtotal && room >= (stats_width + 48.).max(145.)),
+                |el| {
+                    el.children(stat("+", added, t.add_fg))
+                        .children(stat("−", removed, t.del_fg))
+                },
+            )
+            .when(
+                state.is_none()
+                    && (added > 0 || removed > 0)
+                    && added + removed <= u64::from(u32::MAX)
+                    && room >= stats_width + 50.,
+                |el| el.child(diffstat(added as u32, removed as u32, cx)),
             );
         button = button
             .when(open, |el| el.bg(t.bg_hover))

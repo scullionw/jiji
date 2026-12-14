@@ -85,7 +85,7 @@ pub(super) fn build_compare_diff(
 
 /// MIME type for paths whose extension marks an image the diff shows
 /// inline; None for everything else.
-fn image_mime(path: &str) -> Option<&'static str> {
+pub fn image_mime(path: &str) -> Option<&'static str> {
     let ext = std::path::Path::new(path).extension()?.to_str()?;
     match ext.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -220,7 +220,10 @@ fn diff_parts(
     if left.content.contents.len() > budget.file_limit
         || right.content.contents.len() > budget.file_limit
     {
-        return Ok(FileDiffContent::TooLarge);
+        return Ok(FileDiffContent::TooLarge {
+            old_size: left.mode.map(|_| left.content.contents.len() as u64),
+            new_size: right.mode.map(|_| right.content.contents.len() as u64),
+        });
     }
 
     let (old, new) = (&left.content.contents, &right.content.contents);
@@ -455,7 +458,10 @@ fn file_only_conflict(value: &MergedTreeValue) -> bool {
 /// contentless change.
 fn unrenderable_conflict_content(file: &MaterializedFileConflictValue) -> FileDiffContent {
     if file.contents.iter().any(|side| side.len() > MAX_DIFF_FILE_BYTES) {
-        return FileDiffContent::TooLarge;
+        return FileDiffContent::TooLarge {
+            old_size: None,
+            new_size: None,
+        };
     }
     if file.contents.iter().any(|side| side.contains(&0u8)) {
         return FileDiffContent::Binary {

@@ -181,9 +181,14 @@ stops waiting for it, and **Close preview** restores the smaller view.
 Esc also cancels or closes it. A backend read in progress can still
 finish in the background. Its result is discarded after cancellation.
 
-The counts in the header cover the whole change when available. Loading,
-incomplete counts and Find results with unsearched files are labelled.
-A truncated file can still have an exact count.
+The header shows whole-change line counts when available. **Partial**
+shows the subtotal for files with complete counts. A truncated preview
+can still have exact counts. Find labels files it could not search.
+
+For Git files above 16 MiB, Jiji reads the object sizes without loading
+the full contents. The desktop infers image formats from each filename.
+These files stay out of the subtotal because size and extension alone
+cannot tell whether their contents are text or binary.
 
 ## Image diffs
 

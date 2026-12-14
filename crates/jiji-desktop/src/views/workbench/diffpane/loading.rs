@@ -155,7 +155,7 @@ fn starts_at_first_file(prepared: &Prepared) -> bool {
 fn expandable(content: &FileDiffContent) -> bool {
     matches!(
         content,
-        FileDiffContent::TooLarge
+        FileDiffContent::TooLarge { .. }
             | FileDiffContent::Text {
                 truncated: true,
                 ..
@@ -455,7 +455,7 @@ impl WorkbenchView {
         // A Git object header can tell us it cannot fit even an expanded
         // read. Don't offer a retry that is guaranteed to fail.
         let beyond_limit = page.expanded == Some(at)
-            || (matches!(file.content, FileDiffContent::TooLarge)
+            || (matches!(file.content, FileDiffContent::TooLarge { .. })
                 && matches!(
                     page.reader.known_stat(at),
                     Some(jiji_core::jj::DiffStat::Unavailable)

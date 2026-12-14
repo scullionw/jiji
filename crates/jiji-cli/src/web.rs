@@ -194,7 +194,7 @@ fn export(
                 }
                 *truncated
             }
-            FileDiffContent::TooLarge | FileDiffContent::Omitted => true,
+            FileDiffContent::TooLarge { .. } | FileDiffContent::Omitted => true,
             _ => false,
         };
         if lines > 600_000 {

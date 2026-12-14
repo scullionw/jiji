@@ -556,9 +556,9 @@ impl DiffSession {
                 self.inputs.mode,
                 budget,
             )?,
-            Pair::TooLarge => {
+            Pair::TooLarge([old_size, new_size]) => {
                 let _ = entry.stat.set(DiffStat::Unavailable);
-                FileDiffContent::TooLarge
+                FileDiffContent::TooLarge { old_size, new_size }
             }
             Pair::Files(left, right, _) => {
                 let summary = (budget.file_limit > MAX_DIFF_FILE_BYTES)

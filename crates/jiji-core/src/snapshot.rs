@@ -687,8 +687,16 @@ pub enum FileDiffContent {
         old_size: Option<u64>,
         new_size: Option<u64>,
     },
-    /// Either side exceeds the per-file size limit for diffing.
-    TooLarge,
+    /// Either side exceeds the per-file preview limit. Git can report
+    /// the sizes without reading the contents. Older helpers and inherited
+    /// conflicts may supply neither size.
+    #[serde(rename_all = "camelCase")]
+    TooLarge {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_size: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_size: Option<u64>,
+    },
     /// Content skipped because the change as a whole exceeded the diff
     /// budget; the file still appears in the list for navigation.
     Omitted,

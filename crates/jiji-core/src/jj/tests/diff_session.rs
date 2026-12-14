@@ -222,7 +222,7 @@ fn a_large_text_file_is_available_by_explicit_request() {
     let stop = AtomicBool::new(false);
     assert!(matches!(
         view.page(0..1, false, &stop).unwrap().unwrap().files[0].content,
-        FileDiffContent::TooLarge
+        FileDiffContent::TooLarge {old_size: Some(old), new_size: Some(new)} if old == original.len() as u64 && new == old
     ));
     assert_eq!(
         view.stats(&stop).unwrap().unwrap(),
@@ -537,7 +537,46 @@ fn git_file_pairs_keep_image_metadata_and_skip_oversize_blobs_before_diffing() {
             new_size: Some(3)
         }
     ));
-    assert!(matches!(diff.files[3].content, FileDiffContent::TooLarge));
+    assert_eq!(
+        diff.files[3].content,
+        FileDiffContent::TooLarge {
+            old_size: None,
+            new_size: Some((16 << 20) + 1)
+        }
+    );
+    // Keep the second size even when the first header alone rules out a
+    // preview. A large image extension alone is no proof of binary data.
+    let wc = backend.open(root).unwrap().working_copy;
+    backend.new_change(root, &wc).unwrap();
+    std::fs::write(root.join("oversize"), b"tiny").unwrap();
+    std::fs::File::create(root.join("image.png"))
+        .unwrap()
+        .set_len((17 << 20) + 2)
+        .unwrap();
+    let reader = pinned(&backend, root);
+    let diff = reader.page(0..2, false, &stop).unwrap().unwrap();
+    assert_eq!(
+        diff.files[0].content,
+        FileDiffContent::TooLarge {
+            old_size: Some(9),
+            new_size: Some((17 << 20) + 2)
+        }
+    );
+    assert_eq!(
+        diff.files[1].content,
+        FileDiffContent::TooLarge {
+            old_size: Some((16 << 20) + 1),
+            new_size: Some(4)
+        }
+    );
+    let old_helper: FileDiffContent = serde_json::from_str(r#"{"kind":"tooLarge"}"#).unwrap();
+    assert!(matches!(
+        old_helper,
+        FileDiffContent::TooLarge {
+            old_size: None,
+            new_size: None
+        }
+    ));
 }
 
 #[test]

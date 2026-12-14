@@ -144,7 +144,7 @@ impl DiffSession {
         // the subsequent copy alone would still inflate a multi-GiB blob.
         let (old, new): (Vec<u8>, Vec<u8>) =
             match blobs.pair(&self.inputs, entry, ReadFor::Review)? {
-                Pair::TooLarge => return Ok(file),
+                Pair::TooLarge(_) => return Ok(file),
                 Pair::Files(left, right, _) => {
                     (left.content.contents.into(), right.content.contents.into())
                 }

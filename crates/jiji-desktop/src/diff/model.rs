@@ -610,10 +610,18 @@ struct Numbered {
     pair: Option<u32>,
 }
 
+/// Include only complete files. Keep the subtotal separate from the
+/// signal that it is safe to cache the tree and report exact counts.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct LineTotals {
+    pub known: (u64, u64),
+    pub complete: bool,
+}
+
 #[derive(Clone)]
 pub struct TreeIndex {
     pub rows: Arc<Vec<TreeRow>>,
-    pub totals: Option<(u32, u32)>,
+    pub totals: LineTotals,
 }
 
 impl DiffDoc {
@@ -626,13 +634,18 @@ impl DiffDoc {
                 return ready.clone();
             }
         }
-        let mut totals = Some((0u32, 0u32));
+        let mut totals = LineTotals {
+            known: (0, 0),
+            complete: true,
+        };
         let files = self.files.iter().enumerate().filter_map(|(index, file)| {
             let counts = file.counts();
-            totals = totals.and_then(|(a, r)| {
-                let (added, removed) = counts?;
-                Some((a.checked_add(added)?, r.checked_add(removed)?))
-            });
+            if let Some((added, removed)) = counts {
+                totals.known.0 += u64::from(added);
+                totals.known.1 += u64::from(removed);
+            } else {
+                totals.complete = false;
+            }
             if include.is_some_and(|show| !show(index)) {
                 return None;
             }
@@ -651,7 +664,7 @@ impl DiffDoc {
         });
         let rows = Arc::new(indexed_tree(files));
         let index = TreeIndex { rows, totals };
-        if index.totals.is_some() && include.is_none() {
+        if index.totals.complete && include.is_none() {
             let _ = self.tree.set(index.clone());
         }
         index
@@ -781,8 +794,8 @@ impl DiffDoc {
                 FileDiffContent::Binary { old_size, new_size } => {
                     doc.note(&binary_note(*old_size, *new_size), false)
                 }
-                FileDiffContent::TooLarge => {
-                    doc.note("This file exceeds the automatic preview limit.", false)
+                FileDiffContent::TooLarge { old_size, new_size } => {
+                    doc.note(&size_limit_note(file, *old_size, *new_size), false)
                 }
                 FileDiffContent::Omitted => doc.note(
                     if paged {
@@ -1158,7 +1171,7 @@ fn file_model(file: &FileDiff) -> FileModel {
         incomplete: matches!(
             file.content,
             FileDiffContent::Omitted
-                | FileDiffContent::TooLarge
+                | FileDiffContent::TooLarge { .. }
                 | FileDiffContent::Conflict { .. }
                 | FileDiffContent::Text {
                     truncated: true,
@@ -1271,6 +1284,26 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
         }
     }
     unreachable!()
+}
+
+/// An object header gives us the byte count even when the preview
+/// skips both bodies. The image format is a hint from each path.
+fn size_limit_note(file: &FileDiff, old: Option<u64>, new: Option<u64>) -> String {
+    let side = |path: &str, size| {
+        let bytes = format_bytes(size);
+        match jiji_core::jj::image_mime(path) {
+            Some(mime) => format!("{mime} · {bytes}"),
+            None => bytes,
+        }
+    };
+    let old = old.map(|n| side(file.renamed_from.as_deref().unwrap_or(&file.path), n));
+    let new = new.map(|n| side(&file.path, n));
+    match (old, new) {
+        (Some(a), Some(b)) if a != b => format!("Preview limit exceeded — {a} → {b}"),
+        (_, Some(b)) => format!("Preview limit exceeded — {b}"),
+        (Some(a), None) => format!("Preview limit exceeded — was {a}"),
+        _ => "This file exceeds the automatic preview limit.".into(),
+    }
 }
 
 /// The one line a binary file's diff gets: what the sizes say about the
@@ -1556,10 +1589,12 @@ mod tests {
         doc.files[1].removed = 3;
         doc.files[1].incomplete = true;
         let pending = doc.tree_index(None);
-        assert!(pending.totals.is_none());
+        assert!(!pending.totals.complete);
+        assert_eq!(pending.totals.known, (7, 0));
         doc.files[1].incomplete = false;
         let complete = doc.tree_index(None);
-        assert_eq!(complete.totals, Some((7, 3)));
+        assert!(complete.totals.complete);
+        assert_eq!(complete.totals.known, (7, 3));
         assert!(!Arc::ptr_eq(&pending.rows, &complete.rows));
         let filtered = doc.tree_index(Some(&|i| i == 1));
         assert_eq!(filtered.totals, complete.totals);
@@ -1998,6 +2033,26 @@ mod tests {
         assert_eq!(format_bytes(153_600), "154 KB");
         assert_eq!(format_bytes(3_212_000), "3.2 MB");
         assert_eq!(format_bytes(7_400_000_000), "7.4 GB");
+    }
+
+    #[test]
+    fn skipped_files_keep_each_sides_size_and_path_without_claiming_exact_totals() {
+        let mut image = text_file("new.png", vec![]);
+        image.renamed_from = Some("old.jpeg".into());
+        let big = Some(24_000_000);
+        image.content = FileDiffContent::TooLarge {
+            old_size: Some(2000),
+            new_size: big,
+        };
+        assert_eq!(
+            size_limit_note(&image, Some(2000), big),
+            "Preview limit exceeded — image/jpeg · 2 KB → image/png · 24 MB"
+        );
+        let mut doc = file_doc(vec![image, text_file("known.txt", vec![])]);
+        doc.files[1].added = 9;
+        let counts = doc.tree_index(None).totals;
+        assert!(!counts.complete);
+        assert_eq!(counts.known, (9, 0));
     }
 
     #[test]

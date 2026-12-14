@@ -19,7 +19,7 @@ mod loading;
 
 use super::{ShownDiff, WorkbenchView};
 use crate::app::{DiffKey, DiffLayout, DiffRead, UiIntent};
-use crate::diff::model::{Prepared, HEADER_H};
+use crate::diff::model::{LineTotals, Prepared, HEADER_H};
 use crate::diff::view::{DiffEvent, DiffTarget, ResolveOffer};
 use crate::logic::conflicts::{can_take_side, merge_tool_label};
 use crate::logic::graph::node_row_height;
@@ -168,7 +168,7 @@ pub(super) struct DiffState {
     /// The row last brought into view for the file being read.
     tree_revealed: Option<String>,
     pub(super) active_file: usize,
-    pub(super) totals: Option<(u32, u32)>,
+    pub(super) totals: LineTotals,
     find_open: bool,
     find_input: Entity<TextInput>,
     resolve_error: Option<String>,
@@ -219,7 +219,7 @@ impl DiffState {
             tree_collapsed: HashSet::new(),
             tree_scroll: UniformListScrollHandle::new(),
             active_file: 0,
-            totals: None,
+            totals: LineTotals::default(),
             find_open: false,
             find_input,
             resolve_error: None,
@@ -273,7 +273,7 @@ impl DiffState {
     pub(super) fn totals_status(&self) -> Option<&'static str> {
         if self.loading.pairing() {
             Some("Matching…")
-        } else if self.totals.is_none() || self.current().is_some_and(|d| d.truncated) {
+        } else if !self.totals.complete || self.current().is_some_and(|d| d.truncated) {
             Some(if self.loading.pending() {
                 "Counting…"
             } else {
@@ -1614,7 +1614,7 @@ impl WorkbenchView {
                     selected,
                     counts: width >= 310.,
                     open: false,
-                    totals: self.diff.totals.is_some(),
+                    totals: self.diff.totals.complete,
                     badge: None,
                 };
                 let el = match row {

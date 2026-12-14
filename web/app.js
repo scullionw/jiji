@@ -832,7 +832,11 @@
                 : f.kind === "image"
                   ? "Image data unavailable"
                   : "No textual patch for this file");
-          paper.append(div("blank", reason));
+          const sizes = f.sizes
+            ?.map((n, i) => (n == null ? "" : (i ? "New " : "Old ") + n.toLocaleString("en") + " bytes"))
+            .filter(Boolean)
+            .join(" → ");
+          paper.append(div("blank", sizes ? sizes + " · " + reason : reason));
           return;
         }
         const page = await this.client.call("page", {

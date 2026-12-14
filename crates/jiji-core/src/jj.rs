@@ -82,7 +82,7 @@ mod diff;
 mod gerrit;
 mod remotes;
 mod requests;
-pub use diff::{tool, DiffSession, DiffStat};
+pub use diff::{image_mime, tool, DiffSession, DiffStat};
 mod graph;
 pub mod hidden;
 mod history;
