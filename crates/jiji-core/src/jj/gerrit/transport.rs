@@ -159,7 +159,7 @@ pub(super) fn upload(
         "upload".into(),
         format!("--remote={}", plan.target.remote),
         format!("--remote-branch={}", plan.target.branch),
-        format!("--revision={}", head.commit),
+        format!("--revision={}", crate::inspect::id_revset(&head.commit)),
     ];
     if dry {
         args.push("--dry-run".into());

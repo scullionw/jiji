@@ -108,7 +108,7 @@ impl WorkbenchView {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !disabled {
                                                 this.load_file_version(
-                                                    key.commit_id.clone(),
+                                                    super::id_revset(&key.commit_id),
                                                     key.path.clone(),
                                                     cx,
                                                 );

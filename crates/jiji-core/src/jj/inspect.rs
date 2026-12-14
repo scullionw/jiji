@@ -13,10 +13,8 @@ pub(super) fn revision(
     repo: &Arc<ReadonlyRepo>,
     rev: &str,
 ) -> Result<Commit, BackendError> {
-    // Displayed IDs and pinned commits can be outside the visible revset.
-    if let Ok(commit) = resolve_change_commit(repo, rev) {
-        return Ok(commit);
-    }
+    // Let jj resolve names, including tags and bookmarks that look like ID
+    // prefixes. An ambiguous revision must not select an arbitrary copy.
     let expr =
         resolve_revset_text(workspace, repo.as_ref(), rev).map_err(BackendError::RevsetInvalid)?;
     let ids = collect_revset(expr, repo.as_ref(), 2)?;

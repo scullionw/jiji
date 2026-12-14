@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn file_reads_prefer_names_to_id_prefixes_and_keep_explicit_ids_pinned() {
+    use crate::inspect::id_revset;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let backend = test_backend();
+    let first = build_colocated_repo(path, &backend);
+    std::fs::write(path.join("file.txt"), "two\n").unwrap();
+    let snapshot = backend.refresh(path).unwrap();
+    let change = &snapshot.working_copy;
+    let commit = &snapshot
+        .nodes
+        .iter()
+        .find(|n| &n.id == change)
+        .unwrap()
+        .commit_id;
+    backend.create_bookmark(path, change, &first).unwrap();
+    let tag = crate::tags::Action::Create { revision: first };
+    backend
+        .update_tag(
+            path,
+            commit,
+            &tag,
+            &backend.tags(path).unwrap().operation_id,
+        )
+        .unwrap();
+    for name in [change, commit] {
+        let read = |rev: &str| backend.file_version(path, rev, "file.txt").unwrap().bytes;
+        assert_eq!(read(name), b"one\n");
+        assert_eq!(read(&id_revset(name)), b"two\n");
+        let list = backend.file_history(path, name, "file.txt", 10).unwrap();
+        assert_eq!(list.revisions.len(), 1);
+        assert_eq!(list.revisions[0].title, "first change");
+    }
+}
+
+#[test]
 fn file_comparisons_follow_a_rename_and_keep_their_pins() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

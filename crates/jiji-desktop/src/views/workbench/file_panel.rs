@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{prelude::*, Context, Entity, UniformListScrollHandle, Window};
-use jiji_core::inspect::{compare_files, History, Version};
+use jiji_core::inspect::{compare_files, id_revset, History, Version};
 
 use super::WorkbenchView;
 use crate::app::DiffLayout;
@@ -200,7 +200,7 @@ impl WorkbenchView {
         panel.show_source = false;
         panel.revision.update(cx, |i, cx| i.set_text("", cx));
         let Some((rev, path)) = target else { return };
-        self.load_file_version(rev, path, cx);
+        self.load_file_version(id_revset(&rev), path, cx);
         self.load_file_history(cx);
     }
 
@@ -213,7 +213,7 @@ impl WorkbenchView {
         let repo = self.snapshot.repo_path.clone();
         let task = self.app.read(cx).bg(cx, move |host| {
             host.backend_for(&repo)
-                .file_history(Path::new(&repo), &rev, &path, limit)
+                .file_history(Path::new(&repo), &id_revset(&rev), &path, limit)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -240,7 +240,7 @@ impl WorkbenchView {
         let origin = panel
             .key
             .as_ref()
-            .is_some_and(|(s, p)| s == &rev && p == &path);
+            .is_some_and(|(s, p)| id_revset(s) == rev && p == &path);
         panel.request += 1;
         let request = panel.request;
         panel.selected = None;
@@ -260,7 +260,7 @@ impl WorkbenchView {
             let compare = pin
                 .filter(|p| p != &version.key)
                 .map(|p| {
-                    let a = read(&p.commit_id, &p.path)?;
+                    let a = read(&id_revset(&p.commit_id), &p.path)?;
                     compare_files(&a, &version).map(|diff| Prepared::new(Arc::new(diff)))
                 })
                 .transpose();
@@ -330,7 +330,7 @@ impl WorkbenchView {
                 Some(key.clone())
             };
         });
-        self.load_file_version(key.commit_id, key.path, cx);
+        self.load_file_version(id_revset(&key.commit_id), key.path, cx);
     }
 
     pub(super) fn edit_version(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -357,7 +357,7 @@ impl WorkbenchView {
         });
         self.file_panel.editing = false;
         self.file_panel.error = None;
-        self.load_file_version(id.0, id.1, cx);
+        self.load_file_version(id_revset(&id.0), id.1, cx);
     }
 
     pub(super) fn save_file(&mut self, cx: &mut Context<Self>) {

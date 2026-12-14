@@ -150,7 +150,7 @@ impl Gerrit {
             Action::Upload
         };
         Ok(Request {
-            revision: self.revision.clone(),
+            revision: jiji_core::inspect::id_revset(&self.revision),
             remote: value(&self.remote),
             branch: value(&self.branch),
             action,

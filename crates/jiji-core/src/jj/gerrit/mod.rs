@@ -444,13 +444,9 @@ pub(super) fn run(
     if repo.op_id().hex() != plan.operation {
         return Err(BackendError::StalePreview);
     }
+    let tip = plan.changes.last().ok_or(BackendError::StalePreview)?;
     let request = Request {
-        revision: plan
-            .changes
-            .last()
-            .ok_or(BackendError::StalePreview)?
-            .commit
-            .clone(),
+        revision: crate::inspect::id_revset(&tip.commit),
         remote: Some(plan.target.remote.clone()),
         branch: Some(plan.target.branch.clone()),
         action: plan.action.clone(),

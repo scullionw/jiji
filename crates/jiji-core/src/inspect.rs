@@ -45,4 +45,14 @@ impl Version {
     }
 }
 
+/// Turn a graph node or pinned version into an explicit jj ID expression.
+/// Plain user-entered revisions go through normal symbol resolution.
+pub fn id_revset(id: &str) -> String {
+    if id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        format!("commit_id({id:?})")
+    } else {
+        format!("change_id({id:?})")
+    }
+}
+
 pub use crate::jj::compare_files;
