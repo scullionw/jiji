@@ -1230,7 +1230,7 @@ Jiji checks the system keychain first. For github.com it then tries
 `GITHUB_TOKEN` and `GH_TOKEN`, even if `GH_HOST` names another host.
 Finally it asks `gh` for credentials for the repository's host. Login reads
 the token from stdin and never prints it. Logout removes only Jiji's
-keychain entry.
+keychain entry and works with `JIJI_OFFLINE=1`.
 
 ## JSON and exit codes
 

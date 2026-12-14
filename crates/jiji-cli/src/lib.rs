@@ -76,6 +76,18 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+fn same_program(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    }
+}
+
 /// The desktop binary and standalone executable enter the same parser and host.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     run_with_tool(args, |_, argv| {
@@ -84,11 +96,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
             eprintln!("jiji: install jiji-desktop beside jiji or set JIJI_DESKTOP");
             return 2;
         };
-        if desktop
-            .canonicalize()
-            .ok()
-            .is_some_and(|p| Some(p) == std::env::current_exe().ok())
-        {
+        if std::env::current_exe().is_ok_and(|exe| same_program(&desktop, &exe)) {
             eprintln!("jiji: JIJI_DESKTOP must point at the desktop executable");
             return 2;
         }
@@ -210,7 +218,11 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
         return Ok(0);
     }
     if let Command::Auth { command, host } = command {
-        return auth(&host, command, out);
+        return auth(
+            &KeychainTokenStore::new(host.to_ascii_lowercase()),
+            command,
+            out,
+        );
     }
     let path = repo_root(&cli.repo)?;
     let vcs = LocalVcs {
@@ -1208,13 +1220,14 @@ fn require_online() -> Result<()> {
     Ok(())
 }
 
-fn auth(host: &str, command: AuthCommand, out: &mut Output) -> Result<i32> {
-    let host = host.to_ascii_lowercase();
+fn auth(store: &dyn TokenStore, command: AuthCommand, out: &mut Output) -> Result<i32> {
+    let host = store.host().to_owned();
     let provider = ForgeProvider::for_host(&host).ok_or_else(|| {
         Error::usage("Use github.com, gitlab.com, codeberg.org or origin.cursor.com.")
     })?;
-    require_online()?;
-    let store = KeychainTokenStore::new(&host);
+    if !matches!(command, AuthCommand::Logout) {
+        require_online()?;
+    }
     let repo = ForgeRepo {
         host: host.clone(),
         provider,
@@ -1224,7 +1237,7 @@ fn auth(host: &str, command: AuthCommand, out: &mut Output) -> Result<i32> {
     };
     match command {
         AuthCommand::Status => {
-            let Some(token) = resolve_token(&store)? else {
+            let Some(token) = resolve_token(store)? else {
                 out.emit(
                     &ForgeAuth {
                         source: None,

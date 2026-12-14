@@ -2,6 +2,30 @@ use super::*;
 use args::{LandArgs, Method, Rules, WatchArgs};
 use serde::Deserialize;
 
+#[cfg(unix)]
+#[test]
+fn the_desktop_override_cannot_relaunch_a_symlinked_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = dir.path().join("jiji");
+    let launcher = dir.path().join("launcher");
+    let desktop = dir.path().join("desktop");
+    std::fs::write(&cli, "").unwrap();
+    std::os::unix::fs::symlink(&cli, &launcher).unwrap();
+    std::fs::hard_link(&cli, &desktop).unwrap();
+    assert!(same_program(&cli, &launcher));
+    assert!(same_program(&launcher, &desktop));
+    assert!(!same_program(&launcher, &dir.path().join("missing")));
+}
+
+#[test]
+fn logout_only_needs_the_local_store() {
+    let store = MemoryTokenStore::default();
+    store.set("test").unwrap();
+    let mut out = Output { json: true };
+    assert_eq!(auth(&store, AuthCommand::Logout, &mut out).unwrap(), 0);
+    assert!(store.get().unwrap().is_none());
+}
+
 #[derive(Deserialize)]
 struct Fixture {
     snapshot: RepoSnapshot,
