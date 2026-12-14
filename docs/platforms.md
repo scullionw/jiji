@@ -60,8 +60,9 @@ available to the login session.
 
 ## Windows
 
-Use x64 Windows with Direct3D 11 and Git for Windows on PATH. Keep
-checkouts close to the drive root if Windows long paths are disabled.
+Use x64 Windows 11 or a recent Windows 10 build with Direct3D 11 and
+Git for Windows on PATH. The ZIP includes the C runtime. Keep checkouts
+close to the drive root if Windows long paths are disabled.
 In PowerShell, verify the download before extracting the entire folder.
 
 ```powershell
@@ -106,12 +107,14 @@ Leave it out to build just the portable archive in `target/alpha`.
 ### Windows
 
 Use the Rust MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK
-and Python 3. Build on Windows to compile the Direct3D shaders.
+and Python 3. Build on Windows to compile the Direct3D shaders. In a
+fresh PowerShell session, link the C runtime into both programs.
 
 ```powershell
 python scripts/alpha-version.py --preview
-cargo build --release --locked -p jiji-cli -p jiji-desktop
-python scripts/package-alpha.py
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build --release --locked --target x86_64-pc-windows-msvc -p jiji-cli -p jiji-desktop
+python scripts/package-alpha.py --source target/x86_64-pc-windows-msvc/release
 ```
 
 The [native workflow](../.github/workflows/desktop-alpha.yml) runs

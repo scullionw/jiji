@@ -67,12 +67,18 @@ jobs:
         run: cargo check --locked --workspace --all-targets --features headless
       - name: Workspace tests
         run: cargo test --locked --workspace --no-fail-fast
-      - name: Build the native pair
+      - name: Build the Linux desktop and CLI
+        if: runner.os == 'Linux'
         run: cargo build --release --locked -p jiji-cli -p jiji-desktop
+      - name: Build the Windows desktop and CLI with the C runtime included
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p jiji-cli -p jiji-desktop
       - name: Verify the extracted Windows ZIP and exercise the native desktop
         if: runner.os == 'Windows'
         run: |
-          python scripts/package-alpha.py
+          python scripts/package-alpha.py --source target/x86_64-pc-windows-msvc/release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $name = "Jiji_alpha_windows_x86_64"
           $zip = "target/alpha/$name.zip"
@@ -86,6 +92,11 @@ jobs:
             $info = (Get-Item "$folder/$exe").VersionInfo
             if ($info.ProductVersion -ne $version -or $info.OriginalFilename -ne $exe) {
               throw "Incorrect Windows version information for $exe"
+            }
+            $imports = llvm-readobj --coff-imports "$folder/$exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($imports -match 'Name: (vcruntime|msvcp|concrt)\d+.*\.dll') {
+              throw "$exe requires a separate Visual C++ runtime"
             }
           }
           $desktop = "$folder/jiji-desktop.exe"
