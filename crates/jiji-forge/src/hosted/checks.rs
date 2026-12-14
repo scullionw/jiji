@@ -65,11 +65,22 @@ impl Project<'_> {
             GitLab => Ok(pipeline(detail)),
             Codeberg => {
                 let result = self.get(&format!("/commits/{head}/status"))?;
-                if result["sha"].as_str().is_some_and(|sha| sha != head) {
+                let rows = result["statuses"].as_array();
+                let empty = result["total_count"] == 0
+                    && (result["statuses"].is_null() || rows.is_some_and(Vec::is_empty));
+                // Some Forgejo responses take their SHA from the first status.
+                // Only an explicitly empty result can lack that first row.
+                if result["sha"]
+                    .as_str()
+                    .is_some_and(|sha| sha != head && !(sha.is_empty() && empty))
+                {
                     return Err(self.error("Received checks for a different revision."));
                 }
+                if empty {
+                    return Ok((ChecksRollup::None, Vec::new()));
+                }
                 let mut checks = Vec::new();
-                if let Some(rows) = result["statuses"].as_array() {
+                if let Some(rows) = rows {
                     for status in rows {
                         let state = rollup(&status["status"]);
                         checks.push(Check {
@@ -81,10 +92,7 @@ impl Project<'_> {
                         });
                     }
                 }
-                let mut summary = rollup(&result["state"]);
-                if checks.is_empty() && result["total_count"] == 0 {
-                    summary = ChecksRollup::None;
-                }
+                let summary = rollup(&result["state"]);
                 if checks.is_empty() && summary != ChecksRollup::None {
                     checks.push(Check {
                         name: "Commit status".into(),

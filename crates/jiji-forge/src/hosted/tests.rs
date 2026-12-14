@@ -195,6 +195,50 @@ fn cursor_cursors_all_runs_and_mirror_guard() {
 }
 
 #[test]
+fn codeberg_only_accepts_a_blank_status_sha_for_an_explicitly_empty_result() {
+    for (response, empty) in [
+        (
+            json!({"sha":"","state":"pending","total_count":0,"statuses":[]}),
+            true,
+        ),
+        (json!({"sha":"","total_count":0,"statuses":null}), true),
+        (json!({"sha":TOP,"total_count":0,"statuses":[]}), false),
+        (json!({"sha":"","state":"success","statuses":[]}), false),
+        (json!({"sha":"","total_count":1,"statuses":[]}), false),
+        (
+            json!({"sha":"","total_count":0,"statuses":[{"status":"success"}]}),
+            false,
+        ),
+    ] {
+        with_server(
+            Codeberg,
+            |_, path, _| {
+                if path.ends_with("/pulls/1") {
+                    return ok(request(Codeberg, 1));
+                }
+                if path.ends_with("/status") {
+                    return ok(response.clone());
+                }
+                ok(json!({}))
+            },
+            |client, repo| {
+                let state = client.bind(repo).pr_land_state(1, "main");
+                if empty {
+                    let pr = state.unwrap();
+                    assert_eq!(pr.checks, ChecksRollup::None);
+                    assert_eq!(pr.merge_state, crate::MergeStateStatus::Clean);
+                } else {
+                    assert!(state
+                        .unwrap_err()
+                        .to_string()
+                        .contains("different revision"));
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn codeberg_reads_real_status_shapes_and_rejects_cross_project_credentials_and_redirects() {
     with_server(
         Codeberg,
