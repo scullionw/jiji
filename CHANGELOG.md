@@ -8,13 +8,16 @@
   recovery in the app or with [`jiji demo`](docs/cli.md#try-a-stack-offline).
 - Open independent [windows](docs/navigation.md#windows-and-tabs) with
   ⌘N, reopen local tabs on launch, and use the macOS Dock menu for
-  pinned and recent repositories.
+  pinned and recent repositories. Windows share saved views and warn
+  before overwriting a view edited elsewhere.
 - The workbench lists changes beyond 1,000 paths and loads file contents
   on demand. Whole-change counts are independent of the rendered context.
   The first diff reuses the graph's repository. Unchanged refreshes keep
   its warm index. A single unambiguous line edit can skip indexing both
   files even when it sits in the middle of a large change.
   Open large text previews explicitly and follow moved code with ⌥M.
+  Switching to a shorter diff with Find open no longer crashes Jiji.
+  **Partial** marks line counts that exclude oversized files.
   [Benchmarks and limits](docs/launch-review.md) cover both small changes
   and large repositories.
 - When Jiji detects a `jj commit` in progress, it defers importing the
@@ -26,19 +29,27 @@
   files, split by review state or share a
   review with the CLI and coding agents. Inspect file history, pin
   comparisons, preview more formats and edit working-copy text. Jiji
-  asks before closing with unsaved file edits.
+  asks before closing with unsaved file edits, including when you quit
+  from the Dock.
+- Keep typing a review note or description while an editor or agent
+  changes files. If the file under a note changes, choose where to put
+  the draft. A concurrent description edit still blocks a save.
 - The graph honors `revsets.log`, offers completions and can load more
   history. Drag bookmarks and the working copy, split into siblings,
   parallelize a stack or combine divergent versions. [Navigation and
   tools](docs/navigation.md) covers shortcut editing, jj commands, tags,
-  formatters, bisect and optional description suggestions.
+  formatters, bisect and optional description suggestions. Jiji disables
+  shell access when asking Codex for a suggestion.
 - Open Jiji as a [diff, split or merge tool](docs/terminal-tools.md).
+  Escape leaves **Edit result** and keeps your merge draft.
   Review a [remote workspace over SSH](docs/ssh.md) or [export a
   browser review](web/README.md).
 - Preview one request per change with editable branch names. Try
   [GitLab, Codeberg, Cursor Origin and Gerrit](docs/forges.md).
   New profiles leave automatic fetching and PR refresh off. Choose
   check-only to compare remote branch tips without importing them.
+  Requests that share a branch stay visible. Publish and Land warn if
+  the branch alone cannot identify the request.
 - Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) and
   [Linux and Windows beta builds](docs/platforms.md). The Linux workflow
   now produces both portable archives and Ubuntu packages for x86-64

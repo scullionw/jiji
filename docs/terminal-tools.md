@@ -48,15 +48,18 @@ tree. With `jj split`, checked edits go into the first revision and
 unchecked edits go into the second. **With `jj diffedit`, unchecked edits
 are removed from the target revision.** Escape cancels the selection.
 
-Use this editor only with disposable input directories. A direct `jiji tool split LEFT RIGHT` can replace or remove
-files under RIGHT.
+Use this editor only with disposable input directories. A direct
+`jiji tool split LEFT RIGHT` can replace or remove files under RIGHT.
 
 A merge can keep an entire side, use a result for each conflict region,
 or use a manual text draft. The draft starts at the three-way merge with
-markers. It is independent of region picks. Use N and P to move between
-regions, 1 and 2 to choose a side, B for both or 0 for base. A clean merge
-shows the diff against base. Some callers, including jj, treat an empty
-or unchanged output as a cancellation.
+markers. Press Esc in **Edit result** to return to region picks. Reopen
+**Edit result** to continue the draft or accept it as the resolution.
+Pressing Esc again from region picks cancels the merge.
+
+Use N and P to move between regions, 1 and 2 to choose a side, B for
+both or 0 for base. A clean merge shows the diff against base. Some
+callers, including jj, treat an empty or unchanged output as a cancellation.
 
 ## Git
 

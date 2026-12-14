@@ -34,6 +34,10 @@ context uses its new line number. Or click or select text and press
 edit. Check the side and number above the diff, then press Enter to save.
 Extra lines revealed outside the original hunk have no review anchor.
 
+When the same change refreshes, Jiji keeps the note you're typing.
+If its file changed, choose **Note** on a file, hunk or line to move
+the draft before saving it.
+
 An edit icon in the gutter opens the note. **Notes** also lists resolved
 and stale notes. **Show** jumps to the source line, loading the file if
 needed. A moved note follows its unchanged hunk after a rewrite. A stale

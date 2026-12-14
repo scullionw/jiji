@@ -5,6 +5,7 @@
 · [Repeat the comparison](#repeat-the-comparison)
 · [Desktop benchmark](#running-the-review-benchmark)
 · [Implementation and verification](#implementation-and-verification-log)
+· [Alpha follow-up](#checks-after-082-alpha154)
 · [Original comparison](#baseline-on-13-december-2026)
 
 Jiji now counts all 1,200 paths and reaches the last file. The dense
@@ -1327,7 +1328,7 @@ case only. Keep release claims tied to the build and environment tested.
 | SSH | [Open remote workspaces](ssh.md), review locally, reconnect and refresh. | Real OpenSSH and SFTP in a networkless ARM64 Linux guest. Exercised a lost write reply and automatic refresh with a local desktop relay. Windows host and signed release downloads still need live verification. |
 | Distribution | [Linux and Windows builds](platforms.md), [macOS cask](../Casks/jiji.rb) and release scripts. | Matched both binaries in the portable archive and Debian package on Linux ARM64. Verified desktop identity and CLI navigation under X11 and nested Wayland. Windows cross-check only. Verified an ad hoc Mac bundle. The cask tracks the published build and needs an update after release. |
 
-### Final local checks
+### Local checks on `7992341f`
 
 The application and release measurements used `7992341f`. The later
 [replay tool](../scripts/replay-review.py) and documentation changes
@@ -1369,6 +1370,66 @@ replayed with identical summaries. The individual CSV files include
   passed locally. The [platform workflow](../.github/workflows/beta.yml)
   covers two Ubuntu targets and native Windows. Local x86-64 checks for
   Linux and Windows were compile checks only.
+
+### Checks after 0.8.2-alpha.154
+
+On 14 December 2026 we reproduced the landing test failure on
+`f865e2c9` with Git 2.56.1. Pushing a temporary branch by path also
+created a tracking ref. After the fixture deleted the branch, the next
+fetch pruned the ref and jj abandoned the commit. The fixture now sends
+the commit outside `refs/heads/`. The test passed on `2624f0f2`. We also
+reproduced the Find panic by switching from a match at index 60 to a
+one-line diff. The [regression test](../crates/jiji-desktop/src/diff/view.rs)
+covers both switching changes and replacing a page.
+
+On Apple Silicon at `8c27a172`, all 1,444 workspace tests passed with
+Git 2.56.1. The landing test also passed with Apple Git 2.54.0. After
+the test driver update in `8cb16633`, both desktop suites passed again
+(697 default and 698 headless). Clippy passed with warnings denied for
+both builds. Comparing rustfmt's output for all 87 touched Rust files
+with the alpha found only pre-existing formatting differences.
+
+We ran the [review workflow](../.github/workflows/review.yml) locally.
+The worker passed ten tests, its declarations passed strict TypeScript
+checking, and seven browser scenarios passed in Chromium and WebKit.
+The other scripts exercised a local Gerrit remote, interrupted writes,
+live rewrites, terminal tools, SSH, window restore, CLI and MCP control.
+The hosted workflow and live forge accounts still need verification.
+
+The [live rewrite test](../scripts/test-live-review.py) now types a note
+across an external edit. It checks that the text survives, the warning
+reaches assistive technology and Enter cannot save to a stale location.
+The [window test](../scripts/test-windows.py) waits for the first
+walkthrough step. With three local Git commands delayed by 3.4 seconds
+each, the old test took its snapshot while the walkthrough was still
+loading. The new test passed at both speeds.
+
+All 46 desktop traces from `2624f0f2` [replayed](#running-the-review-benchmark).
+This run preceded the last palette and accessibility fixes. The slowest
+warm backend p95 was 5.35 ms against a 50 ms budget for the first hunk.
+This was `large`, whose ordinary view shows a size notice. Opening its
+expanded preview took 8.95 and 15.16 ms in the desktop.
+
+| Offscreen input through matching draw | Samples | Median | p95 |
+| --- | ---: | ---: | ---: |
+| First visit by click | 18 | 24.24 ms | 32.76 ms |
+| Cached return | 156 | 6.29 ms | 11.09 ms |
+| Find | 26 | 7.51 ms | 16.01 ms |
+
+These checks pool two desktop runs per fixture on an M4 Pro. The p95 for
+18 clicks is the maximum. The runs omit the historical source fixture
+and physical display latency. Use the [matched comparison](#desktop-before-and-after)
+for speedups. A separate run through 48 image and source pairs used
+161.6 MiB peak RSS. Both images painted in 23.22 ms median and 31.27 ms
+p95 over 47 transitions.
+
+The static [Linux SSH helpers](ssh.md) answered a handshake, initialized
+a workspace and read its graph without a system libc in an isolated
+Debian 13 ARM64 guest. ARM64 ran natively in the guest and x86-64 ran
+through QEMU. We also verified checksum lookup and startup under
+`sh`, fish and tcsh. A separate local test of the
+[description provider](navigation.md#suggesting-a-description) inspected
+a synthetic Codex CLI request and found no shell or file tools.
 
 ### Before a public release
 

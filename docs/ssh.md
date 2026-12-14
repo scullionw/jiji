@@ -30,7 +30,9 @@ agent on the client can authenticate the connection.
 
 The simplest setup is a compatible `jiji` on the remote **noninteractive**
 PATH. Jiji starts `jiji remote serve` with a private pipe for this connection.
-It never opens a listening port. You can check the setup from a terminal.
+It never opens a listening port. Keep the helper and desktop on the same
+release. Older alpha helpers can reject new operations such as saving a
+description across file edits. You can check the setup from a terminal.
 
 ```sh
 jiji remote browse build-box
@@ -88,8 +90,8 @@ before deciding what to do next.
 Use a local checkout or a terminal on the host for publishing and Git
 network commands, adding workspaces, hiding or restoring changes, command
 execution, external merge tools, generated descriptions, formatter runs
-and bisect. Local file
-manager, editor and terminal actions are disabled on a remote tab. The
-protocol caps each message at 96 MiB and limits one exchange to 90 seconds.
+and bisect. Remote tabs disable local file manager, editor and terminal
+actions. The protocol caps each message at 96 MiB and limits one exchange
+to 90 seconds.
 A login script printing to standard output can break the protocol. Make
 its greetings conditional on an interactive shell.
