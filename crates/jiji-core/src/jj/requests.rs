@@ -207,12 +207,21 @@ fn validate(
         .unwrap()
         .canonicalize()
         .map_err(mutation_err)?;
-    if parent
-        .ancestors()
-        .any(|dir| dir.join(".jj").exists() || dir.join(".git").exists())
+    // A dotfiles repository can enclose both the current workspace and
+    // its new sibling. Still reject paths inside this checkout, another
+    // project, or repository metadata (including through a symlink).
+    let source = workspace.workspace_root();
+    let target = parent.join(destination.file_name().unwrap());
+    if parent.starts_with(source)
+        || target
+            .iter()
+            .any(|part| part.eq_ignore_ascii_case(".jj") || part.eq_ignore_ascii_case(".git"))
+        || parent.ancestors().any(|dir| {
+            !source.starts_with(dir) && (dir.join(".jj").exists() || dir.join(".git").exists())
+        })
     {
         return Err(mutation_err(
-            "Place the workspace outside existing repositories.",
+            "Choose a new folder outside this checkout and other projects.",
         ));
     }
     Ok(())

@@ -104,6 +104,21 @@ fn pr_and_mr_checkouts_pin_the_advertisement_without_touching_the_original_check
     );
     let pr = preview("7");
     assert_eq!(pr.head, second);
+    // A shared outer dotfiles repo does not preclude sibling workspaces.
+    git(&base, &["init", "-q", "-b", "main"]);
+    let other = base.join("another");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    for parent in [&repo, &other, &base.join(".git")] {
+        let mut nested = pr.clone();
+        nested.destination = parent.join("review");
+        let error = run(&nested).unwrap_err();
+        assert!(
+            error.to_string().contains("outside this checkout"),
+            "{error}"
+        );
+        assert!(!nested.destination.exists());
+    }
     run(&pr).unwrap();
     assert!(run(&pr).is_err());
     let review = backend.refresh(&pr.destination).unwrap();

@@ -1188,6 +1188,7 @@ Use **Workspaces → From PR or MR** or the command palette. Paste a link,
 `#17` for a pull request, or `!19` for a merge request. Review the project,
 Git remote, ref, full head ID and destination. Open an existing workspace
 on that commit or choose a name and a new folder outside the repository.
+A sibling folder works even if a dotfiles repository contains both paths.
 The new tab selects the requested commit. Its working copy is a fresh child.
 
 ```sh
