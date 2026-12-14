@@ -36,11 +36,17 @@ fn read_page(
     result.map(|result| result.map(|doc| (doc, expansion)))
 }
 
+struct Request {
+    index: usize,
+    expand: bool,
+    cancel: Cancel,
+}
+
 #[derive(Default)]
 pub(super) struct Loading {
     early: Option<(Cancel, PageRead)>,
     page: Option<Page>,
-    request: Option<(usize, Cancel)>,
+    request: Option<Request>,
     counting: Option<Cancel>,
     counted: bool,
 }
@@ -120,6 +126,10 @@ impl Loading {
         self.page.as_ref().and_then(|p| p.expanded)
     }
 
+    fn expanding(&self) -> bool {
+        self.request.as_ref().is_some_and(|r| r.expand)
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.counting.is_some() || self.request.is_some()
     }
@@ -173,7 +183,7 @@ impl WorkbenchView {
                 .loading
                 .request
                 .as_ref()
-                .is_some_and(|(i, _)| *i == index)
+                .is_some_and(|request| request.index == index)
         {
             return;
         }
@@ -254,8 +264,13 @@ impl WorkbenchView {
                     });
                 (request, work)
             });
-        let token = request.0.clone();
-        self.diff.loading.request = Some((index, request));
+        let request = Request {
+            index,
+            expand,
+            cancel: request,
+        };
+        let token = request.cancel.0.clone();
+        self.diff.loading.request = Some(request);
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -410,6 +425,25 @@ impl WorkbenchView {
         .detach();
     }
 
+    /// Escape dismisses the larger preview before leaving the change.
+    /// Dropping the request also invalidates a reply already on the UI queue.
+    pub(in crate::views::workbench) fn dismiss_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+        let loading = &mut self.diff.loading;
+        if loading.expanding() {
+            loading.request = None;
+            cx.notify();
+            return true;
+        }
+        if loading.request.is_none()
+            && loading.expanded() == Some(self.diff.active_file)
+            && self.diff.fresh()
+        {
+            self.load_page(self.diff.active_file, false, cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn page_status(
         &self,
         diff: &ChangeDiff,
@@ -428,16 +462,28 @@ impl WorkbenchView {
                 ));
         let expand = expandable(&file.content) && !beyond_limit && !file.has_conflict;
         let offer = expand && self.diff.fresh() && self.diff.loading.request.is_none();
+        let expanding = self.diff.loading.expanding();
+        let expanded =
+            page.expanded == Some(at) && self.diff.loading.request.is_none() && self.diff.fresh();
+        let search = self
+            .diff
+            .find_open
+            .then(|| self.surface.read(cx).search_status())
+            .flatten();
         let text = if page.reader.renames_pending() {
             "Matching renamed files…"
+        } else if expanding {
+            "Loading a larger preview…"
         } else if self.diff.loading.request.is_some() {
             "Loading file changes…"
         } else if offer {
             "Open a larger, read-only preview."
         } else if beyond_limit && expandable(&file.content) {
             "This file exceeds the expanded preview limit (16 MiB or 100,000 lines)."
-        } else if self.diff.find_open {
-            self.surface.read(cx).search_status()?
+        } else if let Some(search) = search {
+            search
+        } else if expanded {
+            "Large file preview · Read only"
         } else {
             return None;
         };
@@ -455,6 +501,23 @@ impl WorkbenchView {
                 .text_size(px(TEXT_S))
                 .text_color(t.text2)
                 .child(text)
+                .when(expanding || expanded, |row| {
+                    row.child(
+                        btn(
+                            "dismiss-preview",
+                            if expanding { "Cancel" } else { "Close preview" },
+                        )
+                        .small()
+                        .tooltip(if expanding {
+                            "Stop loading this preview (Esc)"
+                        } else {
+                            "Return to the standard preview (Esc)"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_expanded(cx);
+                        })),
+                    )
+                })
                 .when(offer, |row| {
                     row.child(
                         btn("expand-file", "Load this file")
@@ -502,6 +565,59 @@ mod tests {
             paired.diff().files[93].content,
             FileDiffContent::Text { .. }
         ));
+    }
+
+    #[gpui::test]
+    fn cancelling_and_closing_a_large_preview_leave_the_selected_change_in_place(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::Shell;
+        use crate::testing::{install, jj_repo, press, scratch};
+        use jiji_core::RepoBackend as _;
+        use std::path::Path;
+
+        let dir = scratch("cancel-preview");
+        let path = jj_repo(&dir, "large");
+        let root = Path::new(&path);
+        std::fs::write(root.join("long.txt"), "a line\n".repeat(20_001)).unwrap();
+        let snapshot = jiji_core::JjBackend::default().refresh(root).unwrap();
+        let wc = snapshot.working_copy.clone();
+        let model = install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(snapshot, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let check = |cx: &mut gpui::TestAppContext, expanded: bool| {
+            view.read_with(cx, |v, cx| {
+                assert_eq!(v.visible_path(&path, &wc, cx).as_deref(), Some("long.txt"));
+                assert_eq!(v.diff.expanded_file(), expanded.then_some(0));
+                let file = &v.diff.current().unwrap().files[0];
+                let FileDiffContent::Text { truncated, .. } = &file.content else {
+                    panic!("expected text");
+                };
+                assert_ne!(*truncated, expanded);
+            });
+        };
+        check(cx, false);
+        view.update(cx, |v, cx| {
+            assert!(!v.dismiss_expanded(cx));
+            v.load_page(0, true, cx);
+            let token = v.diff.loading.request.as_ref().unwrap().cancel.0.clone();
+            assert!(!token.load(Ordering::Relaxed));
+            assert!(v.dismiss_expanded(cx));
+            assert!(token.load(Ordering::Relaxed));
+            assert!(!v.diff.loading.expanding());
+        });
+        cx.run_until_parked();
+        check(cx, false);
+        view.update(cx, |v, cx| v.load_page(0, true, cx));
+        cx.run_until_parked();
+        check(cx, true);
+        press(window.into(), "escape", cx);
+        check(cx, false);
     }
 
     #[gpui::test]

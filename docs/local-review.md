@@ -171,6 +171,20 @@ workspace without exposing another tab’s selection. `desktop_overview`
 opens the local overview for the user. Only `desktop_selection` is exposed
 when combining `--read-only` and `--desktop`.
 
+## Large files
+
+Select a file in the tree or scroll to it to load the surrounding diff.
+Normal text previews allow 1 MiB per side and 20,000 lines per page.
+Choose **Load this file** when offered to read up to 16 MiB per side
+and 100,000 lines for that file. This preview is read-only. **Cancel**
+stops waiting for it, and **Close preview** restores the smaller view.
+Esc also cancels or closes it. A backend read in progress can still
+finish in the background. Its result is discarded after cancellation.
+
+The counts in the header cover the whole change when available. Loading,
+incomplete counts and Find results with unsearched files are labelled.
+A truncated file can still have an exact count.
+
 ## Image diffs
 
 The diff decodes visible pictures in the background, two sides at a time.

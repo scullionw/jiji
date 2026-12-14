@@ -1,7 +1,7 @@
 //! Content windows for a continuous diff. Every path always has a header.
 //! Budgeted reads materialize hunks near the reader on the background pool.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use jiji_core::reader::Reader;
@@ -121,6 +121,11 @@ impl Page {
                 return Ok(None);
             };
             diff = next;
+        }
+        // A backend can finish a blob read after the user stopped it.
+        // Skip layout of up to 100,000 lines when the result is obsolete.
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
         }
         if !provisional {
             // Hunk and line picks must keep their source coordinates until

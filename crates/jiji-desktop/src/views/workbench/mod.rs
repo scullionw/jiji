@@ -836,6 +836,7 @@ impl WorkbenchView {
             || self.dismiss_header(window, cx)
             || self.dismiss_file_panel(cx)
             || self.dismiss_find(window, cx)
+            || self.dismiss_expanded(cx)
             || self.dismiss_review(window, cx)
         {
             return;
