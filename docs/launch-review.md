@@ -1,25 +1,28 @@
 # Large repositories and local review
 
-[Latest measurements](#reference-results) · [Jiji and JayJay](#jiji-and-jayjay-on-the-same-checkout)
+[Latest measurements](#reference-results) · [Jiji before and after](#jiji-before-and-after)
+· [Jiji and JayJay](#jiji-and-jayjay-on-the-same-checkout)
 · [Repeat the comparison](#repeat-the-comparison)
 · [Desktop benchmark](#running-the-review-benchmark)
 · [Implementation and verification](#implementation-and-verification-log)
 · [Original comparison](#baseline-on-13-december-2026)
 
-The 1,200-path change now reaches its last file. The dense change
-reports all 3,500 additions and 3,500 deletions across 500 files. On the
-14-core M4 Pro, a fresh reader counted all 1,200 paths in a median
-18.39 ms with Jiji and 51.75 ms with JayJay using loose Git objects.
-Jiji was faster on the seven larger changes. JayJay led on the smallest
-packed change. The [comparison](#jiji-and-jayjay-on-the-same-checkout)
-times the libraries on the same checkout.
+Jiji now counts all 1,200 paths and reaches the last file. The dense
+500-file change reports all 3,500 additions and 3,500 deletions.
+With loose Git objects on a 14-core M4 Pro, getting the counts for 200
+renames took **92.96 ms in the original Jiji, 11.77 ms now and 91.10 ms
+in JayJay**. On the 37-file change from Jiji's history, Jiji went from
+24.83 to 11.35 ms. See [the matched comparison](#jiji-before-and-after)
+for both storage modes and the limits of the original reader.
 
-Across ten fixtures [Jiji's desktop](#reference-results) took 22.84 ms
-median and 42.58 ms p95 from first press to a completed offscreen draw
-with the requested text. A cached switch took 9.00 ms median and
-16.51 ms p95. Four case-level checks missed their targets. All four
-passed in a separate repeat on the same binary. These measurements
-exclude physical display latency. Syntax colors can arrive later.
+Across ten fixtures, [first visits](#desktop-before-and-after) went
+from 71.28 to 21.56 ms median and 152.56 to 39.09 ms p95. A cached
+return went from 14.72 to 9.32 ms median across fourteen fixtures.
+The click measurement ends at the first completed offscreen draw with
+the requested text. More files, counts and syntax colors can arrive later.
+The test excludes physical display latency. The [earlier desktop
+run](#desktop-reference-run) also records four per-case misses and their
+repeats.
 
 ## What to try first
 
@@ -164,14 +167,14 @@ checkouts for published comparisons.
 For a quick check or a shallow clone, append `--runs 2 tiny dense rename`
 to **both** commands. Use an even number to balance which reader goes
 first. The [reported results](#jiji-and-jayjay-on-the-same-checkout) use
-the default 32 pairs and all eight cases in loose and packed storage.
+32 pairs and all eight cases with and without an explicit repack.
 The historical case, `real`, needs Jiji's Git history.
 
 We used the same probe for two earlier runs at `8552d83a`. The
 [original table](#before-the-concurrent-refresh-fix) uses the first.
 Fresh-reader medians favored Jiji on the seven larger changes and JayJay
 on the smallest in both storage modes each time. For 1,200 paths the
-repeat gave 17.63 vs 52.92 ms loose and 8.82 vs 33.34 ms packed. The
+repeat gave 17.63 vs 52.92 ms by default and 8.82 vs 33.34 ms packed. The
 [latest results](#reference-results) use a separate run on `7992341f`.
 
 ## Running the review benchmark
@@ -225,10 +228,11 @@ When recording a run, use a new trace directory. Pass case names like `wide beyo
 for a subset. The script builds the locked release binaries and runs
 offline on disposable repositories with isolated configuration and
 application data. Use `--no-build` only when both binaries are current.
-Add `--packed` for a second run with packed Git objects. It repacks
-the temporary repository and checks that no loose objects remain before
-starting the measurements. Pass `--jump` to measure a first visit. Its
-two small descendant changes are added after the repack. For the full
+The generator disables automatic Git maintenance in its temporary
+repository. It checks that all objects are loose by default or packed
+with `--packed`. Pass `--jump` to measure a first visit. After adding
+the two small descendants, the generator prepares and checks the
+requested storage again before the desktop opens it. For the full
 reference run, append the first list to the navigation command
 and use the same list without `clean` for the packed run. Use the shorter
 list for the jump command. Leave out `real` on a shallow checkout.
@@ -336,10 +340,158 @@ python3 scripts/test-media.py --replay /tmp/jiji-media.json --traces /tmp/jiji-m
 
 ## Reference results
 
+**Storage correction.** In runs before `46b5d171`, “loose” meant the
+generator did not explicitly repack. Git could still pack the base
+during setup. Recreating the 1,200-path case produced 1,230 objects in
+packs and 1,227 loose. The history importer also packed its ancestors.
+Those comparisons used the same checkout for both readers. See
+[Jiji before and after](#jiji-before-and-after) for a new comparison
+that verifies both storage modes.
+
+### Jiji before and after
+
+**How long until a reviewer has the totals?** Jiji `69a27d340` built
+the entire diff first. We timed that call and counted added and removed
+hunk lines the way its toolbar did. Jiji `7992341f` resolves renames
+and counts every file independently of the visible hunks. JayJay
+`b87a76da` uses its `diff_stats` call. These times include opening the
+repository and exclude GUI work. Both Jiji builds report version 0.8.1.
+
+**Median / p95 in milliseconds** with a fresh reader and warm OS cache.
+Speedup is the ratio of Jiji's old median to its new median using
+unrounded times. A dash marks a workload the original reader could not finish.
+Both Jiji versions agree on all five complete cases. On the 37-file
+change both give +3,334/−1,377. JayJay gives +3,322/−1,365 using a
+different line alignment.
+
+| Loose objects | Jiji before | Jiji now | Speedup | JayJay |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 1.045 / 1.299 | 0.901 / 1.162 | 1.16× | 0.913 / 1.138 |
+| 500 × 500 | 90.552 / 92.486 | 15.452 / 16.077 | 5.86× | 48.658 / 51.364 |
+| 500 × 150 | 47.505 / 49.043 partial | 15.230 / 16.018 | — | 40.539 / 42.504 |
+| 1,200 paths | 64.638 / 66.153 partial | 28.676 / 30.340 | — | 78.700 / 82.474 |
+| 6,000 lines | 3.369 / 3.768 | 1.970 / 2.298 | 1.71× | 7.379 / 7.717 |
+| 1.76 MB | 2.388 / 2.670 skipped | 2.419 / 2.679 | — | 3.501 / 3.742 |
+| 200 renames | 92.964 / 95.341 | 11.769 / 12.273 | 7.90× | 91.104 / 93.303 |
+| 37 real files | 24.833 / 26.049 | 11.349 / 12.012 | 2.19× | 15.840 / 16.542 |
+
+<details>
+<summary>Same comparison with packed objects</summary>
+
+| Packed objects | Jiji before | Jiji now | Speedup | JayJay |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 0.766 / 0.958 | 0.733 / 0.867 | 1.05× | 0.642 / 0.726 |
+| 500 × 500 | 78.595 / 82.789 | 8.102 / 8.466 | 9.70× | 36.641 / 38.342 |
+| 500 × 150 | 29.213 / 29.746 partial | 7.588 / 7.936 | — | 22.213 / 22.753 |
+| 1,200 paths | 22.878 / 23.904 partial | 7.648 / 8.065 | — | 29.352 / 30.002 |
+| 6,000 lines | 3.079 / 3.335 | 1.743 / 1.975 | 1.77× | 7.018 / 7.263 |
+| 1.76 MB | 2.075 / 2.293 skipped | 2.217 / 2.583 | — | 3.153 / 3.381 |
+| 200 renames | 71.034 / 72.382 | 5.319 / 5.694 | 13.36× | 69.183 / 70.589 |
+| 37 real files | 20.841 / 22.421 | 7.876 / 8.439 | 2.65× | 11.891 / 12.412 |
+
+</details>
+
+The old build counted 2,500 of 3,500 replacements on the dense change,
+stopped at 1,000 of 1,200 paths and returned a size warning for the
+1.76 MB file. We also ran a **separate control** with only three old
+limits raised to 50,000 rendered lines, 2,000 paths and 2 MiB per side.
+Both readers then returned complete counts.
+
+| Change | Old Jiji with higher limits, loose | Jiji now, loose | Speedup |
+| --- | ---: | ---: | ---: |
+| 500 × 150 | 55.94 ms | 14.96 ms | 3.74× |
+| 1,200 paths | 75.68 ms | 28.63 ms | 2.64× |
+| 1.76 MB | 10.94 ms | 2.49 ms | 4.39× |
+
+Each cell pools two runs of 36 measurements after warm-up. One optimized
+executable linked all three readers against jj-lib 0.48. All three read
+the same temporary checkout with the revision already known. Both Jiji
+builds also received the operation ID. We used each of the six reader
+orders six times per run. For the second run we generated new repositories
+and reversed the fixture order. We checked every result against expected
+file and line totals, including the old omissions. The control alternated
+the two Jiji builds. In both storage modes current Jiji was faster in
+all 72 trials on the 500 × 500 change, 200 renames, 6,000-line file and
+37-file change. The [generator](../crates/jiji-core/examples/review_bench.rs)
+at `46b5d171` verified the storage before each series.
+
+The [original audit](#where-the-time-went) used Git fast-import for
+the synthetic base revisions and stopped at the whole diff, before
+summing lines. Recreating the 500-file base that way put all 513
+base objects in a pack. The verified loose test kept all 1,029 objects
+loose, including the edits. Compare timings within each run.
+
+### Desktop before and after
+
+The same Jiji revisions ran in alternating order on shared disposable
+checkouts, with a new offline profile for each process. We added the
+same timing markers, scripted input and synthetic 120 Hz frame clock
+to the old build. Both used the original desktop benchmark's default
+storage. The desktop can show a file before the full change counts
+are ready.
+
+We timed 12 first visits per fixture. Each required a fresh read
+initiated by the click and a completed draw with the requested text.
+A provisional file list could not satisfy the check. On the original
+build 77 of 120 visits took over 50 ms. On the new build all 120
+finished within 50 ms in this run. The [separate reference run](#desktop-reference-run)
+had one such miss. Per-case p95 for 12 visits is the maximum.
+
+A **cached return** starts on the up arrow and ends after the draw of
+the selected change. Both builds had to hit the prepared cache. Each
+fixture ran in eight processes with six returns per process. The test
+ended after navigation, before newer features such as expanding a
+large file. The two oversized fixtures show a warning on a cached return.
+
+On the 37-file change, the median from keypress to installing the cached
+change fell from **26.63 to 3.78 ms**. The draw itself took 5.40 ms
+before and 5.49 ms after. On the 500 × 500 change the draw also became
+faster, from 24.57 to 4.36 ms.
+
+The tiny edit was a tie on cached returns. The two size warnings
+took about 1 ms longer to return to in the new build. Media took
+0.32 ms longer, with each build winning four of eight session pairs.
+The new build had a lower median in every paired session on the
+500-file changes, 1,200 paths, renames and the 37-file change.
+
+**Median / p95 milliseconds.** The last row pools all 120 first visits
+across ten cases and all 672 cached returns across fourteen cases. A
+dash means that the fixture had no click measurement.
+
+| Change | First, before | First, now | Cached, before | Cached, now |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 24.65 / 32.37 | 17.93 / 23.64 | 9.19 / 14.99 | 9.18 / 13.89 |
+| 500 × 500 | 138.91 / 169.36 | 13.03 / 26.63 | 48.96 / 58.82 | 10.72 / 16.47 |
+| 500 × 150 | 130.36 / 138.55 | 27.55 / 34.46 | 29.91 / 50.10 | 7.94 / 11.93 |
+| 1,200 paths | 138.90 / 144.47 | 21.25 / 33.39 | 60.42 / 63.24 | 9.31 / 13.03 |
+| 6,000 lines | 31.00 / 34.14 | 27.18 / 32.41 | 11.83 / 17.28 | 9.98 / 18.11 |
+| 1.76 MB | — | — | 7.48 / 11.92 | 8.53 / 13.20 |
+| 200 renames | 150.45 / 159.36 | 37.44 / 44.32 | 38.51 / 46.82 | 10.20 / 15.66 |
+| 37 real files | 54.20 / 85.38 | 16.48 / 42.11 | 33.16 / 40.06 | 11.17 / 17.30 |
+| Media | — | — | 10.14 / 13.01 | 10.46 / 14.44 |
+| Conflict | — | — | 9.26 / 13.01 | 8.72 / 15.18 |
+| Minified | 51.37 / 59.72 | 17.02 / 26.14 | 18.90 / 25.76 | 7.52 / 12.65 |
+| 4 MiB repeat | — | — | 5.88 / 12.57 | 6.84 / 13.86 |
+| Unicode | 95.53 / 116.71 | 26.05 / 39.11 | 81.37 / 97.00 | 8.31 / 13.62 |
+| 1,500 commits | 23.91 / 34.58 | 19.78 / 22.14 | 12.01 / 15.78 | 11.04 / 15.26 |
+| All sampled cases | 71.28 / 152.56 | 21.56 / 39.09 | 14.72 / 74.12 | 9.32 / 15.26 |
+
+Of the 672 cached returns, 120 took more than 50 ms in the old build
+and none in the new build. Excluding the two partial counts and both
+size warnings, cached returns went from 14.66 / 81.16 ms to
+9.72 / 15.66 ms. Excluding the two partial counts from first visits,
+the remaining 96 went from 53.02 / 155.86 ms to 20.05 / 39.22 ms.
+
+Across 96 process starts per build, time from program entry to first
+text paint went from 174.35 / 257.91 ms to 126.33 / 146.41 ms. These
+were the navigation sessions above, excluding the two size warnings.
+
+### Desktop reference run
+
 Build `7992341f` on the M4 Pro described [above](#where-the-time-went).
 The release build had headless test support. The 1,280-point window used
 2× scale and a synthetic 120 Hz clock. The three desktop runs used
-fresh profiles and loose Git objects. There were 120 navigation processes,
+fresh profiles and default Git storage. There were 120 navigation processes,
 120 first visits with no added pause and 120 with a requested 60 ms hold.
 All 360 traces passed replay.
 
@@ -457,7 +609,7 @@ process entry to first text paint, excluding cases awaiting explicit
 expansion. The final column is the highest resident memory recorded across eight navigation
 processes per fixture, in MiB.
 
-| Change | New, loose | New, packed | Repeat, loose | Startup to text | Peak MiB |
+| Change | New, default | New, packed | Repeat, default | Startup to text | Peak MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Small | 0.36 / 0.71 | 0.07 / 0.15 | 0.02 / 0.05 | 178.21 / 426.82 | 122.2 |
 | 500 × 500 | 1.19 / 1.28 | 0.52 / 0.57 | 0.24 / 0.27 | 189.99 / 392.31 | 188.2 |
@@ -475,10 +627,10 @@ processes per fixture, in MiB.
 | 1,500 commits | 0.35 / 0.41 | 0.09 / 0.12 | 0.03 / 0.04 | 136.73 / 145.67 | 124.9 |
 
 Reading recorded state on a clean 30,000-file checkout took
-1.74 / 2.08 ms with loose objects. Refresh took 34.98 / 36.95 ms.
+1.74 / 2.08 ms with default storage. Refresh took 34.98 / 36.95 ms.
 Loading more history on the 1,500-commit fixture took 8.05 / 8.44 ms
-loose and 7.49 / 7.65 ms packed. With 200 renames a fresh reader
-produced the provisional list in 0.56 / 0.68 ms loose. The first
+by default and 7.49 / 7.65 ms packed. With 200 renames a fresh reader
+produced the provisional list in 0.56 / 0.68 ms by default. The first
 resolved file took 7.15 / 9.22 ms from the same start.
 
 </details>
@@ -486,10 +638,14 @@ resolved file took 7.15 / 9.22 ms from the same start.
 
 ### Jiji and JayJay on the same checkout
 
+This earlier two-reader comparison used the original generator.
+“Default” can include packed objects. See the [storage correction](#reference-results)
+and the [new three-reader run](#jiji-before-and-after).
+
 Jiji had lower median and p95 times for **complete change counts** on
 the seven larger fixtures in both storage modes. On the smallest edit,
-JayJay was 0.10 ms faster with packed objects. The difference with loose
-objects was only 0.004 ms in Jiji's favor and the order reversed in the
+JayJay was 0.10 ms faster with packed objects. The difference with
+default storage was only 0.004 ms in Jiji's favor and the order reversed in the
 [two earlier runs](#before-the-concurrent-refresh-fix). Treat that
 result as a tie.
 
@@ -499,7 +655,7 @@ and deletions are available. Both sides receive the working-copy change
 ID. Jiji also receives the graph's operation ID. Setup and lookup of
 those IDs happen before timing. The OS cache is warm.
 
-| Change | Jiji loose | JayJay loose | Jiji packed | JayJay packed |
+| Change | Jiji default | JayJay default | Jiji packed | JayJay packed |
 | --- | ---: | ---: | ---: | ---: |
 | Small | 0.965 / 1.521 | 0.969 / 1.513 | 0.730 / 0.892 | 0.629 / 0.688 |
 | 500 × 500 | 15.481 / 16.057 | 47.569 / 50.255 | 7.569 / 7.889 | 36.092 / 36.601 |
@@ -523,7 +679,7 @@ both line totals. On the historical edit Jiji and `jj diff --stat` gave
 Different line matching can produce different totals for the same edit.
 
 Reusing a reader for the same change strongly favors caching. On 1,200
-paths with loose objects, a repeat took 0.750 / 0.804 ms in Jiji and
+paths with default storage, a repeat took 0.750 / 0.804 ms in Jiji and
 48.580 / 50.014 ms in JayJay. The apps can also keep state above these
 library calls. Neither result measures switching revisions in a GUI.
 
@@ -590,7 +746,7 @@ the old workspace can no longer be read through that alias.
 Build `8552d83a` on the M4 Pro described [above](#where-the-time-went).
 The release build had headless test support. The 1,280-point window used
 2× scale and a synthetic 120 Hz clock. The three desktop runs used
-fresh profiles and loose Git objects. There were 120 navigation processes,
+fresh profiles and default Git storage. There were 120 navigation processes,
 120 first visits with no added pause and 120 with a requested 60 ms hold.
 All 360 traces passed replay.
 
@@ -675,7 +831,7 @@ process entry to first text paint, excluding cases awaiting explicit
 expansion. The final column is the highest resident memory recorded across eight navigation
 processes per fixture, in MiB.
 
-| Change | New, loose | New, packed | Repeat, loose | Startup to text | Peak MiB |
+| Change | New, default | New, packed | Repeat, default | Startup to text | Peak MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Small | 0.35 / 0.55 | 0.07 / 0.13 | 0.01 / 0.03 | 117.52 / 143.21 | 122.4 |
 | 500 × 500 | 1.07 / 1.12 | 0.56 / 0.63 | 0.21 / 0.23 | 124.30 / 132.00 | 187.1 |
@@ -693,9 +849,9 @@ processes per fixture, in MiB.
 | 1,500 commits | 0.35 / 0.64 | 0.08 / 0.13 | 0.03 / 0.04 | 133.36 / 175.26 | 127.2 |
 
 Reading the recorded state of the clean 30,000-file checkout took
-1.17 / 1.41 ms with loose objects. Refresh took 30.75 / 31.68 ms.
+1.17 / 1.41 ms with default storage. Refresh took 30.75 / 31.68 ms.
 The packed equivalents were 1.52 / 1.70 and 32.44 / 33.19 ms. Loading
-the longer graph with 1,500 commits took 7.96 / 8.27 ms on the loose
+the longer graph with 1,500 commits took 7.96 / 8.27 ms on the default
 fixture. For 200 renames a fresh reader produced the provisional list
 in 0.52 / 0.63 ms. The first resolved file took 6.78 / 8.43 ms from
 the same start.
@@ -716,7 +872,7 @@ and deletions are available. Both sides receive the working-copy change
 ID. Jiji also receives the graph's operation ID. Setup and lookup of
 those IDs happen before timing. The OS cache is warm.
 
-| Change | Jiji loose | JayJay loose | Jiji packed | JayJay packed |
+| Change | Jiji default | JayJay default | Jiji packed | JayJay packed |
 | --- | ---: | ---: | ---: | ---: |
 | Small | 0.976 / 1.191 | 0.960 / 1.147 | 0.757 / 0.787 | 0.649 / 0.685 |
 | 500 × 500 | 15.454 / 20.974 | 49.961 / 52.014 | 7.780 / 8.134 | 36.942 / 37.481 |
@@ -740,7 +896,7 @@ both line totals. On the historical edit Jiji and `jj diff --stat` gave
 Different line matching can produce different totals for the same edit.
 
 Reusing a reader for the same change strongly favors caching. On 1,200
-paths with loose objects, a repeat took 0.73 / 0.77 ms in Jiji and
+paths with default storage, a repeat took 0.73 / 0.77 ms in Jiji and
 46.41 / 47.81 ms in JayJay. The apps can also keep state above these
 library calls. Neither result measures switching revisions in a GUI.
 
@@ -836,7 +992,7 @@ matched. The panes rebuild on each frame with accessibility active.
 
 Build `ffc009dc` on the same M4 Pro. Each backend report used eight new
 readers and 32 warm reads per fixture, including a second pass over packed
-objects. The desktop used loose objects and fresh profiles. There were
+objects. The desktop used default storage and fresh profiles. There were
 eight processes per navigation case, six cached returns per process,
 two wheel events per scrollable case, and 12 separate processes per
 first-click case. The window was 1,280 pt wide at 2× scale. All 240
