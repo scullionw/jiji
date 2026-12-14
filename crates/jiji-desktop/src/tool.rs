@@ -219,7 +219,7 @@ impl Editor {
                 .label("Find in comparison")
                 .placeholder("Find in diff…")
         });
-        cx.subscribe_in(&search, window, |this, search, event, window, cx| {
+        cx.subscribe(&search, |this, search, event, cx| {
             match event {
                 InputEvent::Change => {
                     let query = search.read(cx).text().to_owned();
@@ -236,7 +236,6 @@ impl Editor {
                     };
                     this.view.update(cx, |s, cx| s.find_step(direction, cx));
                 }
-                InputEvent::Cancel => this.find(false, window, cx),
                 _ => {}
             }
             cx.notify();
@@ -321,9 +320,8 @@ impl Editor {
                         .multiline(5, 100)
                         .with_text(merge.initial_text().unwrap_or_default())
                 });
-                cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                cx.subscribe(&input, |this, _, event, cx| match event {
                     InputEvent::Submit => this.accept(cx),
-                    InputEvent::Cancel => this.change_mode(Mode::Regions, window, cx),
                     InputEvent::Change => {
                         this.warning = None;
                         cx.notify();
@@ -417,7 +415,12 @@ impl Editor {
             return;
         }
         match (key.key.as_str(), mods.platform) {
+            // TextInput propagates Escape. Handle it once here so leaving a
+            // field cannot also discard the tool session.
             ("escape", false) if self.finding => self.find(false, window, cx),
+            ("escape", false) if self.mode == Mode::Edit => {
+                self.change_mode(Mode::Regions, window, cx)
+            }
             ("escape", false) | ("w" | "q", true) => self.cancel(),
             ("enter", true) => self.accept(cx),
             ("f", true) if self.mode != Mode::Edit => self.find(true, window, cx),
@@ -654,7 +657,11 @@ impl Render for Editor {
                 .when(!read, |bar| {
                     bar.child(
                         btn("tool-cancel", "Cancel")
-                            .tooltip("Cancel and discard picks (Esc)")
+                            .tooltip(if editing || self.finding {
+                                "Cancel and discard edits"
+                            } else {
+                                "Cancel and discard edits (Esc)"
+                            })
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, _| this.cancel())),
                     )

@@ -64,10 +64,12 @@ def check(root, exe):
     script = "wait=250;key=1;key=escape"
     run(*merge, expected=1)
     assert out.read_bytes() == b"preserve\n"
-    script = "wait=250;key=2;key=cmd-enter"
+    script = "wait=250;key=cmd-f;key=escape;key=2;key=cmd-enter"
     run(*merge)
     assert out.read_bytes() == b"new\n"
-    script = "wait=250;click=365,24;key=cmd-a;type=manual result;key=cmd-enter"
+    # Escape leaves the editor and keeps the draft until the user accepts or cancels.
+    script = ("wait=250;click=365,24;key=cmd-a;type=manual result;"
+              "key=escape;wait=100;click=365,24;key=cmd-enter")
     run(*merge)
     assert out.read_bytes() == b"manual result"
 
