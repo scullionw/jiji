@@ -121,6 +121,9 @@ python3 scripts/bench-review.py --fresh 8 --runs 32 --desktop 8 --hz 120 \
 python3 scripts/bench-review.py --no-build --jump --desktop 12 --hz 120 \
   --input-budget 50 --fresh 8 --runs 32 \
   --output /tmp/jiji-jumps.json --traces /tmp/jiji-jump-events
+python3 scripts/bench-review.py --no-build --jump --hold-ms 60 --desktop 12 --hz 120 \
+  --input-budget 50 --fresh 8 --runs 32 \
+  --output /tmp/jiji-held.json --traces /tmp/jiji-held-events
 python3 scripts/bench-review.py --no-build --packed --fresh 8 --runs 32 \
   --first-budget 50 --output /tmp/jiji-packed.json
 ```
@@ -182,13 +185,20 @@ tiny wide dense beyond single rename minified unicode history real
   two `burst_last` samples starts at the final arrow of a sequence paced
   at 25 ms. The explicit large preview has a separate `expand_input`
   measurement. Its ordinary cached view contains a size warning.
-- **First visits.** The second command puts two newer changes on top of
-  the measured diff, then clicks its graph row. The trace must show the
-  starting revision, a new read after mouse release, installation and a
-  draw with text for the requested revision. A prefetch, cache hit or a
-  provisional path list alone cannot satisfy this check. `jump_input`
-  spans that entire interval. `jump_install` ends at installation, which
-  can still be provisional. `jump_syntax` ends at the first matching
+- **First visits.** The jump commands put two newer changes on top of
+  the measured diff, then click its graph row. The trace must show the
+  starting revision, a single fresh read starting on or after press,
+  selection on release, installation and a draw with text for the
+  requested revision. A provisional path list alone cannot satisfy this
+  check. A local read during the press can finish before the release.
+  Pre-existing hits fail the check. `jump_total` measures press through
+  draw and `jump_input` measures release through draw. `jump_hold` is
+  their difference. By default there is no artificial pause and the
+  input budget covers the entire click. With `--hold-ms 60` the budget
+  starts at release and both intervals are reported. Older reports
+  have just the release event and require the read to follow it.
+  `jump_install` ends at installation, which can still be provisional.
+  `jump_syntax` starts at release and ends at the first matching
   paint with syntax styling when available. It excludes the rest of the
   draw and can fall before or after `jump_input`.
 - **Other fixtures.** `minified` changes one token on a 256 KiB JavaScript
@@ -323,6 +333,8 @@ eight processes per navigation case, six cached returns per process,
 two wheel events per scrollable case, and 12 separate processes per
 first-click case. The window was 1,280 pt wide at 2× scale. All 240
 window traces passed the content, timing and selection replay checks.
+This build held the button for 60 ms and began reading at release.
+The first-click column below measures release through the matching draw.
 
 **Median / p95 in milliseconds.** A dash means inapplicable or no
 matching paint before navigation. Startup ends at the first text paint.

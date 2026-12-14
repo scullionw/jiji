@@ -52,6 +52,7 @@ impl DiffKey {
     ) -> PendingDiff {
         crate::headless::timing("read", &self.id, 0);
         let read = self.clone();
+        let highlight = (priority == Priority::High).then(|| executor.clone());
         executor
             .spawn_with_priority(priority, async move {
                 crate::headless::timing("worker", &read.id, 0);
@@ -65,6 +66,12 @@ impl DiffKey {
                 )? {
                     crate::headless::timing("index", &read.id, reader.file_count());
                     let first = crate::diff::page::Page::first(reader)?;
+                    // The window may still be handling input. Start styling
+                    // the requested preview in parallel. Speculative neighbor
+                    // reads at normal priority still stop at layout.
+                    if let Some(executor) = &highlight {
+                        first.highlighting(executor);
+                    }
                     crate::headless::timing("prepared", &read.id, first.doc().lines.len());
                     return Ok(first);
                 }
@@ -487,6 +494,40 @@ mod tests {
     fn mock_key(repo: &str, from: Option<&str>, id: &str) -> DiffKey {
         let snapshot = jiji_core::mock::mock_snapshot(Path::new(repo));
         key(repo, &snapshot.operations[0].id, from, id)
+    }
+
+    #[gpui::test]
+    fn a_press_can_warm_a_local_row_but_only_release_changes_selection(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+
+        let dir = crate::testing::scratch("diff-press");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let key = mock_key(&repo, None, "mvkortsq");
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let cx = &mut visual;
+        let row = cx
+            .debug_bounds("graph-row-mvkortsq")
+            .expect("grandparent")
+            .center();
+        let selected = |cx: &VisualTestContext| {
+            model.read_with(cx, |m, _| m.ui().selected_node.clone().unwrap())
+        };
+        assert_eq!(selected(cx), "ktpqsmxw");
+        let cached = |cx: &mut VisualTestContext| model.update(cx, |m, _| m.diffs.get(&key));
+        assert!(cached(cx).is_none(), "outside the usual neighbor prefetch");
+        let none = Modifiers::none();
+        cx.simulate_mouse_move(row, None, none);
+        cx.simulate_mouse_down(row, Left, none);
+        cx.run_until_parked();
+        let preview = cached(cx).expect("the press prepared a preview");
+        assert_eq!(selected(cx), "ktpqsmxw");
+        cx.simulate_mouse_up(row, Left, none);
+        cx.run_until_parked();
+        assert_eq!(selected(cx), "mvkortsq");
+        assert!(same(&preview, &cached(cx).unwrap()));
     }
 
     #[gpui::test]

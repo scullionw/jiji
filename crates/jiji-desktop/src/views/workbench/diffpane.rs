@@ -623,6 +623,41 @@ impl WorkbenchView {
         }
     }
 
+    /// Plain clicks and one-step keyboard moves leave a pinned pair.
+    fn next_diff(&self, id: &str) -> DiffKey {
+        let mode = match &self.compare {
+            CompareMode::Change(_) => &CompareMode::Parent,
+            mode => mode,
+        };
+        DiffKey {
+            ignore_whitespace: self.diff.ignore_whitespace,
+            repo: self.snapshot.repo_path.clone(),
+            op: self.op_id(),
+            from: resolve_compare_from(&self.snapshot, id, mode),
+            id: id.to_owned(),
+        }
+    }
+
+    /// A click starts with a press but commits on release. Use that time
+    /// for a read-only preview on local repositories. A drag, a cancelled
+    /// click or a new operation can leave only a keyed entry in the LRU.
+    pub(super) fn prepare_click(&self, id: &str, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        if app.on_remote()
+            || app.ui().selected_node.as_deref() == Some(id)
+            || self.drag.active
+            || self.header.acting
+        {
+            return;
+        }
+        let key = self.next_diff(id);
+        self.app.update(cx, |model, cx| {
+            if let DiffRead::Ready(prepared) = model.fetch_diff(key, cx) {
+                prepared.highlighting(cx.background_executor());
+            }
+        });
+    }
+
     /// Warm the cache for the selections one arrow-key step away, so
     /// walking the graph swaps diffs without a fetch wait. Neighbors of a
     /// pinned comparison get their parent diff — moving the selection
@@ -638,23 +673,11 @@ impl WorkbenchView {
         else {
             return;
         };
-        let mode = match &self.compare {
-            CompareMode::Change(_) => CompareMode::Parent,
-            other => other.clone(),
-        };
-        let op = self.op_id();
         let neighbors: Vec<DiffKey> = [at.checked_sub(1), Some(at + 1)]
             .into_iter()
             .flatten()
             .filter_map(|ix| order.get(ix))
-            .map(|&i| &self.snapshot.nodes[i].id)
-            .map(|id| DiffKey {
-                ignore_whitespace: self.diff.ignore_whitespace,
-                repo: self.snapshot.repo_path.clone(),
-                op: op.clone(),
-                from: resolve_compare_from(&self.snapshot, id, &mode),
-                id: id.clone(),
-            })
+            .map(|&i| self.next_diff(&self.snapshot.nodes[i].id))
             .collect();
         self.app.update(cx, |model, cx| {
             for key in neighbors {

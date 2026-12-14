@@ -1800,7 +1800,10 @@ impl WorkbenchView {
                 cx.listener({
                     let id = node.id.clone();
                     move |this, event: &gpui::MouseDownEvent, _, cx| {
-                        this.press_row(&id, event.position, cx)
+                        this.press_row(&id, event.position, cx);
+                        if event.click_count == 1 && event.modifiers == gpui::Modifiers::none() {
+                            this.prepare_click(&id, cx);
+                        }
                     }
                 }),
             )

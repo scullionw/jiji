@@ -280,6 +280,39 @@ class Trace(unittest.TestCase):
                 self.assertEqual(result["jump_input"], [700])
                 self.assertEqual(result["jump_draw"], [490])
 
+    def test_click_prepares_only_after_press_and_selects_only_on_release(self):
+        def run(*, early=False, stale=False, cached=True, hold=60):
+            self.rows.clear()
+            self.draw("c2")
+            if early:
+                self.event("read", "c0")
+            self.event("press", value=60)
+            if not early:
+                self.event("read", "c0")
+            if stale:
+                self.event("shown", "c0")
+            self.event("release")
+            self.event("request", "c0")
+            if cached:
+                self.event("cached", "c0")
+            self.event("shown", "c0")
+            self.draw("c0", 0)
+            self.draw("c0")
+            result = {}
+            BENCH["check_jump"]("\n".join(self.rows), "wide", ["c0", "c2"], result, hold)
+            return result
+
+        for cached in (True, False):
+            row = run(cached=cached)
+            self.assertEqual(row["jump_hold"], [200])
+            self.assertEqual(row["jump_total"][0], 200 + row["jump_input"][0])
+        with self.assertRaisesRegex(RuntimeError, "fresh read"):
+            run(early=True)
+        with self.assertRaisesRegex(RuntimeError, "only on release"):
+            run(stale=True)
+        with self.assertRaisesRegex(RuntimeError, "requested click duration"):
+            run(hold=0)
+
     def test_uncached_jump_waits_for_paired_content(self):
         self.assertEqual(self.jump(), {"jump_install": [200], "jump_draw": [260], "jump_input": [1000]})
         self.rows.clear()

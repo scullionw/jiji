@@ -287,8 +287,24 @@ async fn run_step(step: Step, window: AnyWindowHandle, cx: &mut AsyncApp) {
             // A double click is two presses, the second counted twice —
             // what the platform sends.
             for n in 1..=count {
+                // A zero hold exercises a click without any idle time
+                // to prepare a diff. Preserve the usual 60 ms otherwise.
+                let hold = if cfg!(feature = "headless") {
+                    std::env::var("JIJI_CLICK_HOLD_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .filter(|&ms| ms <= 5000)
+                        .unwrap_or(60)
+                } else {
+                    60
+                };
+                crate::headless::timing("press", "-", hold as usize);
                 send(down(button, position, n, modifiers), window, cx);
-                frame(cx).await;
+                if hold > 0 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(hold))
+                        .await;
+                }
                 crate::headless::timing("release", "-", 0);
                 send(up(button, position, n, modifiers), window, cx);
                 crate::headless::timing("released", "-", 0);

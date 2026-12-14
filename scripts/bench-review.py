@@ -119,20 +119,35 @@ def syntax_paint(events, rev, start=0, end=math.inf):
     return None
 
 
-def check_jump(stderr, case, targets, timings):
+def check_jump(stderr, case, targets, timings, hold_ms=None):
     """One unvisited diff. The two newer changes must leave it out of the cache."""
     target, initial = targets
     events, draws = read_trace(stderr, timings)
-    clicks = [e.at for e in events if e.name == "release"]
-    if len(clicks) != 1 or not any(e.at < clicks[0] and e.name == "paint"
-                                   and e.rev == initial and e.value for e in events):
+    releases = [e.at for e in events if e.name == "release"]
+    presses = [e for e in events if e.name == "press"]
+    if len(releases) != 1 or len(presses) > 1:
+        raise RuntimeError(f"{case} needs exactly one click")
+    click = releases[0]
+    # Older reports time the release only. A new report may use the
+    # interval between press and release, but nothing before the press.
+    if hold_ms is not None and (not presses or presses[0].value != hold_ms):
+        raise RuntimeError(f"{case} didn't use the requested click duration")
+    start = presses[0].at if presses else click
+    if start > click or not any(e.at < start and e.name == "paint"
+                                and e.rev == initial and e.value for e in events):
         raise RuntimeError(f"{case} needs a visible starting revision and one click")
-    click = clicks[0]
     change = [e for e in events if e.rev == target]
     read = [e.at for e in change if e.name == "read"]
-    if len(read) != 1 or read[0] < click or any(e.name == "cached" for e in change):
+    cached = [e.at for e in change if e.name == "cached"]
+    if (len(read) != 1 or read[0] < start or
+            (cached and (not presses or read[0] > click or min(cached) < click))):
         raise RuntimeError(f"{case} never started a fresh read for {target} on click")
-    shown = next((e.at for e in change if e.name == "shown" and e.at >= read[0]), None)
+    if presses:
+        requests = [e.at for e in change if e.name == "request"]
+        if (len(requests) != 1 or requests[0] < click
+                or any(e.at < click and e.name in ("shown", "paint") for e in change)):
+            raise RuntimeError(f"{case} must select {target} only on release")
+    shown = next((e.at for e in change if e.name == "shown" and e.at >= max(click, read[0])), None)
     if shown is None:
         raise RuntimeError(f"{case} never installed {target}")
     # A provisional rename list is useful, but has no hunks yet.
@@ -146,6 +161,9 @@ def check_jump(stderr, case, targets, timings):
     append(timings, "jump_install", shown - click)
     append(timings, "jump_draw", draw.duration)
     append(timings, "jump_input", draw.at - click)
+    if presses:
+        append(timings, "jump_hold", click - start)
+        append(timings, "jump_total", draw.at - start)
     if (styled := syntax_paint(events, target, start=shown)) is not None:
         append(timings, "jump_syntax", styled - click)
 
@@ -273,10 +291,11 @@ def check_trace(stderr, case, targets, timings):
             append(timings, key.name + "_input", draw.at - key.at)
 
 
-def frames(app, repo, data, env, timings, targets, hz, traces, jump):
+def frames(app, repo, data, env, timings, targets, hz, traces, jump, hold_ms=0):
     data.mkdir()
     if jump:
         delay = 145
+        env = {**env, "JIJI_CLICK_HOLD_MS": str(hold_ms)}
         # Grandparent of @ in the default 1280 × 820 test window.
         script = ["click=242,144", "wait=750"]
     elif repo.name == "stack":
@@ -310,7 +329,10 @@ def frames(app, repo, data, env, timings, targets, hz, traces, jump):
         (traces / f"{data.name}.csv").write_text("\n".join(events) + "\n")
     if run.returncode:
         raise RuntimeError(run.stderr[-2000:])
-    (check_jump if jump else check_trace)(run.stderr, repo.name, targets, timings)
+    if jump:
+        check_jump(run.stderr, repo.name, targets, timings, hold_ms)
+    else:
+        check_trace(run.stderr, repo.name, targets, timings)
 
 
 def main():
@@ -323,6 +345,7 @@ def main():
     parser.add_argument("--input-budget", type=float, help="maximum p95 per scripted interaction in ms")
     parser.add_argument("--packed", action="store_true", help="pack the fixture objects before measurement")
     parser.add_argument("--jump", action="store_true", help="click an uncached change instead of testing returns")
+    parser.add_argument("--hold-ms", type=int, default=0, help="pause between press and release for --jump")
     parser.add_argument("--desktop", type=int, default=0, help="headless processes per case")
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -333,6 +356,8 @@ def main():
     jump_cases = (*JUMP_CASES, "real")
     if args.jump and (not args.desktop or any(c not in jump_cases for c in cases)):
         parser.error("--jump requires --desktop and cases from " + " ".join(jump_cases))
+    if not 0 <= args.hold_ms <= 5000 or (args.hold_ms and not args.jump):
+        parser.error("--hold-ms requires --jump and a value from 0 to 5000")
     if args.jump and args.frame_budget:
         parser.error("--frame-budget is for cached returns and scrolling, use --input-budget for jumps")
     for limit in (args.frame_budget, args.input_budget, args.first_budget):
@@ -388,7 +413,7 @@ def main():
                     process = {}
                     try:
                         frames(target / "jiji-desktop", repo, base / f"{case}-{i}", case_env, process,
-                               measurements["targets"], args.hz, args.traces, args.jump)
+                               measurements["targets"], args.hz, args.traces, args.jump, args.hold_ms)
                     except RuntimeError as error:
                         failures.append(f"{case}-{i} failed: {error}")
                         print(failures[-1], flush=True)
@@ -406,10 +431,15 @@ def main():
             summary = {stage: summarize(samples) for stage, samples in timings.items()}
             report[case] = {"frame_hz": args.hz, "jump": args.jump, "packed": args.packed,
                             "summary_ms": summary, "samples_us": measurements, "raw": timings}
+            if args.jump:
+                report[case]["hold_ms"] = args.hold_ms
+            # With no artificial pause, charge press handling to the
+            # budget too. Always report the full press-to-draw interval.
+            click_stage = "jump_input" if args.hold_ms else "jump_total"
             for stage, row in summary.items():
                 print(f"{case:8} {stage:21} {row['n']:6d}  {row['median']:11.3f}  {row['p95']:9.3f}", flush=True)
             for limit, stages in [(args.frame_budget, ("cached_draw", "scroll_draw")),
-                                  (args.input_budget, ("cached_input", "burst_last", "jump_input",
+                                  (args.input_budget, ("cached_input", "burst_last", click_stage,
                                                        "expand_input", "scroll_input", "wrap_input",
                                                        "resize_input", "type_input"))]:
                 for stage in stages:

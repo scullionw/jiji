@@ -33,10 +33,11 @@ def replay(report, traces):
             if not files:
                 raise ValueError(f"{case} has no desktop traces")
             check = BENCH["check_jump" if row["jump"] else "check_trace"]
+            options = {"hold_ms": row.get("hold_ms")} if row["jump"] else {}
             for i in range(len(files)):
                 path = traces / f"{case}-{i}.csv"
                 expected.add(path)
-                check(path.read_text(), case, samples["targets"], values)
+                check(path.read_text(), case, samples["targets"], values, **options)
             # /usr/bin/time is outside the event stream. Check the number
             # of RSS samples and their arithmetic against the raw JSON.
             if "peak_MiB" in row["raw"]:
