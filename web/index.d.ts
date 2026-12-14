@@ -78,7 +78,9 @@ export interface PageRequest {
   /** Ordered file indices initialize a continuous view. True continues scrolling it. */
   list?: boolean | number[];
   folded?: number[];
+  /** First row, default 0. A jump chooses a window containing the target. */
   start?: number;
+  /** From 1 to 450 rows, default 160. */
   size?: number;
   target?: Target | null;
 }

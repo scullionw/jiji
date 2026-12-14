@@ -242,6 +242,32 @@ test("viewed sync plans both directions, rejects changed head and sends no notes
   await assert.rejects(viewedPlan(doc, state, "temporary"), /changed/);
 });
 
+test("short pages include the target and continuous offsets default to the first row", async () => {
+  const engine = new Engine();
+  await engine.open({
+    patch: "--- /dev/null\n+++ b/path\n@@ -0,0 +1,200 @@\n" +
+      Array.from({ length: 200 }, (_, i) => "+row " + i + "\n").join(""),
+  });
+  const target = { hunk: 1, lineIndex: 98 };
+  for (const split of [false, true]) {
+    for (const list of [false, [0]]) {
+      for (const size of [1, 5, 50, 160]) {
+        const result = await engine.call("page", { file: 0, target, list, split, size });
+        assert.equal(result.rows.length, size);
+        const row = result.rows[result.at - result.first];
+        assert.equal((row?.a || row?.b)?.line.text, "row 98");
+      }
+    }
+    const scroll = { file: 0, split, list: true, size: 5 };
+    const first = await engine.call("page", scroll);
+    assert.equal(first.first, 0);
+    assert.equal(first.rows[0].heading, true);
+    const next = await engine.call("page", { ...scroll, start: 6.5 });
+    assert.equal(next.first, 6);
+    assert.equal(next.rows.length, 5);
+  }
+});
+
 test("jumping into a continuous review pages the same paired rows, even when earlier files are folded", async () => {
   const engine = new Engine();
   const files = Array.from({ length: 750 }, (_, i) => one.replaceAll("one", "file" + i)).join("");

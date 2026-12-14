@@ -833,18 +833,25 @@ function locate({ rows, starts, targets }, { hunk, lineIndex, line, side }) {
   return at;
 }
 
-function page(index, { start = 0, size = 160, target }) {
+// Keep some context before a jump, even on pages shorter than the
+// usual 50 rows of context. Both layouts must include the target.
+function pageWindow(total, at, start, size) {
+  const length = Number.isFinite(size) ? Math.min(450, Math.max(1, Math.floor(size))) : 160;
+  let offset = Number.isFinite(start) ? Math.floor(start) : 0;
+  if (at != null) offset = at - Math.min(50, Math.floor(length / 2));
+  return { first: Math.max(0, Math.min(offset, total - length)), length };
+}
+
+function page(index, { start, size, target }) {
   const { rows, starts, columns } = index;
-  const at = target ? locate(index, target) : null;
-  if (target) start = at - 50;
-  size = Math.min(450, Math.max(1, size));
-  const first = Math.floor(Math.max(0, Math.min(start, rows.length - size)));
+  const at = target && rows.length ? locate(index, target) : null;
+  const { first, length } = pageWindow(rows.length, at, start, size);
   return {
     at,
     first,
     total: rows.length,
     starts: target || !first ? starts : undefined,
-    rows: rows.slice(first, first + size),
+    rows: rows.slice(first, first + length),
     columns,
   };
 }
@@ -889,15 +896,14 @@ class Continuous {
     });
   }
   page(args) {
-    const { list, file, split, target, size = 160 } = args;
+    const { list, file, split, target } = args;
     const fresh = Array.isArray(list);
     if (fresh) this.plan(args);
     const { sections, starts, total, columns } = this;
-    const section = fresh && sections.find((s) => s.file === file);
+    const section = (fresh || target) && sections.find((s) => s.file === file);
     let at = section ? section.start : null;
-    if (section && !section.closed && target) at += locate(this.index(file, split), target) + 1;
-    const length = Math.min(450, Math.max(1, size));
-    const first = Math.max(0, Math.min(at != null ? at - 50 : args.start, total - length));
+    if (section && section.end > section.start + 1 && target) at += locate(this.index(file, split), target) + 1;
+    const { first, length } = pageWindow(total, at, args.start, args.size);
     const rows = [];
     let lo = 0,
       hi = sections.length;
