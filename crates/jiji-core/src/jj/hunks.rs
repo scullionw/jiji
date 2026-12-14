@@ -7,6 +7,8 @@ use jj_lib::copies::CopiesTreeDiffEntry;
 use jj_lib::diff_presentation::diff_by_line;
 use std::ops::Range;
 
+pub(super) mod sparse;
+
 #[derive(Default)]
 pub(super) struct LineHunk<'a> {
     pub left_line_range: Range<usize>,
@@ -52,6 +54,9 @@ pub(super) fn limited_line_hunks<'a>(
     mode: LineCompareMode,
     limit: usize,
 ) -> Vec<LineHunk<'a>> {
+    if let Some(edit) = sparse::at_most_one(old, new, mode) {
+        return from_ranges(old, new, edit.ranges(), limit);
+    }
     let diff = diff_by_line([old, new], &mode);
     from_ranges(old, new, diff.hunk_ranges(), limit)
 }

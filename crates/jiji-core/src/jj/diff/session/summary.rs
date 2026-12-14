@@ -53,6 +53,20 @@ impl Summary {
         if left.len().max(right.len()) > EXPANDED_BYTES {
             return Self::plain(DiffStat::Unavailable);
         }
+        if let Some(edit) = hunks::sparse::at_most_one(left, right, *mode) {
+            // A single changed line cannot form a moved block.
+            let stat = DiffStat::Text {
+                added: u32::from(!edit.new.is_empty()),
+                removed: u32::from(!edit.old.is_empty()),
+            };
+            let ranges = (left.len().max(right.len()) > MAX_DIFF_FILE_BYTES)
+                .then(|| edit.ranges().collect());
+            return Self {
+                stat,
+                ranges,
+                runs: Vec::new(),
+            };
+        }
         let indexable = moves && left.len().max(right.len()) <= MAX_DIFF_FILE_BYTES;
         let diff = jj_lib::diff_presentation::diff_by_line([left, right], mode);
         // Ordinary pages cache their rendered content. Large text files
