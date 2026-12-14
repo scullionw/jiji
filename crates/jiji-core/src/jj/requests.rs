@@ -202,11 +202,7 @@ fn validate(
             "Choose the absolute path of a new folder for the workspace.",
         ));
     }
-    let parent = destination
-        .parent()
-        .unwrap()
-        .canonicalize()
-        .map_err(mutation_err)?;
+    let parent = crate::canonicalize_path(destination.parent().unwrap()).map_err(mutation_err)?;
     // A dotfiles repository can enclose both the current workspace and
     // its new sibling. Still reject paths inside this checkout, another
     // project, or repository metadata (including through a symlink).

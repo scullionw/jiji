@@ -119,7 +119,7 @@ fn command_names_take_precedence_over_same_named_directories() {
 fn jobs_share_desktop_progress_and_keep_legacy_watches_and_overrides_separate() {
     use jiji_forge::{prefs, AutoLandRecord, AutoLandState};
     let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().canonicalize().unwrap();
+    let repo = jiji_core::canonicalize_path(dir.path()).unwrap();
     let data = repo.join("data");
     let legacy = repo.join(".jj/jiji/cli-autoland.json");
     let store = data.join(prefs::AUTOLAND);

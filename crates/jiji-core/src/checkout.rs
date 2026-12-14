@@ -86,8 +86,7 @@ fn source_path(source: &str) -> Result<(String, bool), BackendError> {
 }
 
 fn local_source(source: &Path) -> Result<(String, bool), BackendError> {
-    let dir = source
-        .canonicalize()
+    let dir = crate::canonicalize_path(source)
         .map_err(|_| error("The local Git folder could not be opened."))?;
     if !dir.is_dir() {
         return Err(error("The local source must be a Git folder."));
@@ -115,9 +114,9 @@ pub fn clone_into(
         .ok_or_else(|| error("Choose a new folder name."))?;
     let parent = absolute
         .parent()
-        .ok_or_else(|| error("Choose an existing parent folder."))?
-        .canonicalize()
-        .map_err(|_| error("Choose an existing parent folder."))?;
+        .ok_or_else(|| error("Choose an existing parent folder."))?;
+    let parent =
+        crate::canonicalize_path(parent).map_err(|_| error("Choose an existing parent folder."))?;
     let dest = parent.join(name);
     if dest.to_str().is_none() {
         return Err(error("Choose a UTF-8 destination."));

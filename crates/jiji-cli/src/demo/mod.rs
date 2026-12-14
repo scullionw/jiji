@@ -81,7 +81,7 @@ pub fn stack_demo(cancel: &AtomicBool) -> Result<DemoReport, String> {
         let home = tempfile::Builder::new()
             .prefix("jiji-local-stack-")
             .tempdir()?;
-        let root = home.path().canonicalize()?;
+        let root = jiji_core::canonicalize_path(home.path())?;
         let config = root.join("config");
         std::fs::write(&config, "")?;
         let mut command = std::process::Command::new(std::env::current_exe()?);
@@ -162,7 +162,7 @@ pub(super) fn run(out: &mut crate::output::Output) -> crate::Result<i32> {
             || !root
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("jiji-local-stack-"))
-            || std::env::current_dir()?.canonicalize()? != root
+            || jiji_core::canonicalize_path(std::env::current_dir()?)? != root
             || ["HOME", "TMPDIR", "JIJI_DATA_DIR"]
                 .iter()
                 .any(|key| std::env::var_os(key).as_deref() != Some(root.as_os_str()))

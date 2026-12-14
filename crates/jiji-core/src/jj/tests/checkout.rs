@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 #[test]
 fn clone_uses_a_new_colocated_repo_and_leaves_no_failed_destination() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = crate::canonicalize_path(dir.path()).unwrap();
     let source = base.join("a project");
     std::fs::create_dir(&source).unwrap();
     git(&source, &["init", "-q", "-b", "main"]);
@@ -59,7 +59,7 @@ fn clone_uses_a_new_colocated_repo_and_leaves_no_failed_destination() {
 #[test]
 fn pr_and_mr_checkouts_pin_the_advertisement_without_touching_the_original_checkout() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = crate::canonicalize_path(dir.path()).unwrap();
     let repo = base.join("metro");
     std::fs::create_dir(&repo).unwrap();
     let bare = tempfile::tempdir().unwrap();

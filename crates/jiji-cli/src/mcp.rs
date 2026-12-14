@@ -267,7 +267,7 @@ impl Server<'_> {
             .as_ref()
             .ok_or_else(|| Error::usage("Workspace creation disabled"))?;
         let dest = root.join(name);
-        if root.canonicalize()? != *root || dest.symlink_metadata().is_ok() {
+        if jiji_core::canonicalize_path(root)? != *root || dest.symlink_metadata().is_ok() {
             return Err(Error::usage(
                 "Workspace destination changed or already exists",
             ));
@@ -584,7 +584,10 @@ pub(super) fn serve(vcs: &LocalVcs, args: Args) -> Result<i32> {
     let tools = tools(&args);
     let actor = Actor::Agent(args.agent);
     actor.name()?;
-    let workspace_dir = args.workspace_dir.map(|p| p.canonicalize()).transpose()?;
+    let workspace_dir = args
+        .workspace_dir
+        .map(jiji_core::canonicalize_path)
+        .transpose()?;
     if workspace_dir
         .as_ref()
         .is_some_and(|dir| !dir.is_dir() || dir.starts_with(&vcs.path))

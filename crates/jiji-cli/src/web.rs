@@ -102,7 +102,7 @@ fn export(
         _ => return Err(Error::usage("Use a new .html or .json file.")),
     };
     let dest = parent(output);
-    if revision.trim() == "@" && dest.canonicalize()?.starts_with(&vcs.path) {
+    if revision.trim() == "@" && jiji_core::canonicalize_path(dest)?.starts_with(&vcs.path) {
         return Err(Error::usage(
             "Save the review outside this checkout so the next snapshot of @ stays unchanged.",
         ));
@@ -236,8 +236,8 @@ fn apply(
     // Even a dry run snapshots @. Check both the directory entry and
     // the resolved file before a misplaced download can invalidate itself.
     if revision.trim() == "@"
-        && (parent(input).canonicalize()?.starts_with(&vcs.path)
-            || input.canonicalize()?.starts_with(&vcs.path))
+        && (jiji_core::canonicalize_path(parent(input))?.starts_with(&vcs.path)
+            || jiji_core::canonicalize_path(input)?.starts_with(&vcs.path))
     {
         return Err(Error::usage(
             "Move the feedback file outside this checkout and retry. If jj already snapshotted it, export a fresh review.",

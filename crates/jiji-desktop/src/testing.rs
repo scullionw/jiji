@@ -55,7 +55,7 @@ impl std::ops::Deref for Scratch {
 
 pub fn scratch(name: &str) -> Scratch {
     // Use the path jj will report, even if TMPDIR includes a symlink.
-    let base = std::env::temp_dir().canonicalize().unwrap();
+    let base = jiji_core::canonicalize_path(std::env::temp_dir()).unwrap();
     Scratch(
         tempfile::Builder::new()
             .prefix(name)

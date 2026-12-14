@@ -26,9 +26,8 @@ fn folder(raw: &str) -> Result<PathBuf> {
         } else {
             home.join(raw.strip_prefix("~/").unwrap_or(raw))
         }
-    }
-    .canonicalize()
-    .map_err(failed)?;
+    };
+    let path = crate::canonicalize_path(path).map_err(failed)?;
     if !path.is_dir()
         || path
             .to_str()
@@ -124,7 +123,7 @@ impl Service {
         };
         // There is no path argument after select. A changed symlink or
         // directory must not silently redirect an existing connection.
-        if path.canonicalize().as_ref().ok() != Some(path) {
+        if crate::canonicalize_path(path).as_ref().ok() != Some(path) {
             return Err(failed("The remote workspace moved. Reopen it."));
         }
         match method {

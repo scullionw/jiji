@@ -134,9 +134,8 @@ pub(crate) fn load_settings(
     // `.jj/repo` may live outside the workspace (non-default workspaces);
     // the loader resolves it without needing settings first. A canonical
     // root gives canonical paths, which `--when` matches by prefix.
-    let workspace_root = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_owned());
+    let workspace_root =
+        crate::canonicalize_path(workspace_root).unwrap_or_else(|_| workspace_root.to_owned());
     let repo = repository_path(&workspace_root)?;
     let scope_roots = scoped_config_roots(user_config);
     if let Some(path) = scoped_config_path(
@@ -180,7 +179,7 @@ fn resolved_settings(
     workspace_path: Option<&Path>,
 ) -> Result<UserSettings, BackendError> {
     // Canonical like the workspace paths: `~` in `--when` expands to it.
-    let home_dir = std::env::home_dir().map(|home| home.canonicalize().unwrap_or(home));
+    let home_dir = std::env::home_dir().map(|home| crate::canonicalize_path(&home).unwrap_or(home));
     let hostname = whoami::fallible::hostname().unwrap_or_default();
     let environment: HashMap<String, String> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))

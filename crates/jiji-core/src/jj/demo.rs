@@ -50,9 +50,7 @@ impl DemoRepo {
             .prefix("jiji-sample-")
             .tempdir()
             .map_err(mutation_err)?;
-        let path = directory
-            .path()
-            .canonicalize()
+        let path = crate::canonicalize_path(directory.path())
             .map_err(mutation_err)?
             .join("Metro Demo");
         std::fs::create_dir(&path).map_err(mutation_err)?;
@@ -64,7 +62,7 @@ impl DemoRepo {
             gix::hash::Kind::Sha1,
         )
         .block_on()
-        .map_err(mutation_err)?;
+        .map_err(|err| mutation_err(error_chain(&err)))?;
         std::fs::write(workspace.repo_path().join("config.toml"), CONFIG).map_err(mutation_err)?;
         drop(workspace);
         let backend = JjBackend::with_user_config(UserConfigSource::None);
@@ -127,7 +125,7 @@ assert.equal(nextDeparture(1440), null);
                     .ok_or_else(|| mutation_err("Expected a UTF-8 temporary path"))?,
                 None,
             )
-            .map_err(mutation_err)?;
+            .map_err(|err| mutation_err(error_chain(&err)))?;
             vec![("main", tests), ("weekend", branch)]
         } else {
             vec![("main", main), ("departures", tests), ("weekend", branch)]

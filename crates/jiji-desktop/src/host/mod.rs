@@ -681,7 +681,7 @@ pub(crate) fn resolve_open_path(path: &str) -> String {
     if jiji_core::remote::is_remote(path) {
         return path.to_owned();
     }
-    let Ok(requested) = Path::new(path).canonicalize() else {
+    let Ok(requested) = jiji_core::canonicalize_path(path) else {
         return path.to_owned();
     };
     match jiji_core::backend::enclosing_repo_root(&requested) {

@@ -293,7 +293,7 @@ mod tests {
             assert!(m.overlay.is_none());
             assert_eq!(
                 m.repo_path().as_deref(),
-                dest.canonicalize().unwrap().to_str()
+                jiji_core::canonicalize_path(&dest).unwrap().to_str()
             );
         });
         assert!(dest.join(".jj").is_dir());

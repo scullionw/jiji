@@ -2,6 +2,7 @@
 name = "jiji-desktop"
 version.workspace = true
 edition.workspace = true
+build = "../windows.rs"
 license.workspace = true
 authors.workspace = true
 description = "Jiji: a desktop workbench for Jujutsu repositories."

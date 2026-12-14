@@ -306,7 +306,7 @@ fn repository_detection_accepts_nested_files_and_paths_with_spaces() {
     std::fs::write(repo.join("src/nested/a.rs"), "").unwrap();
     assert_eq!(
         repo_root(&repo.join("src/nested/a.rs")).unwrap(),
-        repo.canonicalize().unwrap()
+        jiji_core::canonicalize_path(&repo).unwrap()
     );
     assert!(repo_root(dir.path()).is_err());
 
@@ -326,7 +326,7 @@ fn repository_detection_accepts_nested_files_and_paths_with_spaces() {
     std::fs::create_dir(nested.join(".jj")).unwrap();
     assert_eq!(
         repo_root(&nested.join("src")).unwrap(),
-        nested.canonicalize().unwrap()
+        jiji_core::canonicalize_path(&nested).unwrap()
     );
 }
 

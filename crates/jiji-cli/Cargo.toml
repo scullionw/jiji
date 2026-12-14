@@ -2,6 +2,7 @@
 name = "jiji-cli"
 version.workspace = true
 edition.workspace = true
+build = "../windows.rs"
 license.workspace = true
 authors.workspace = true
 description = "Publish, review, and land Jujutsu PR stacks from the terminal."

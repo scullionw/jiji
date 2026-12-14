@@ -36,6 +36,10 @@ pub mod watch;
 
 pub use backend::{BackendError, MockBackend, RepoBackend};
 pub use jj::JjBackend;
+/// Use jj's spelling for workspaces and paths passed to Git. On Windows,
+/// std canonicalization adds a verbatim prefix that Git can mistake for
+/// a network share. jj removes it only where doing so preserves the path.
+pub use jj_lib::file_util::canonicalize as canonicalize_path;
 pub use settings::UserConfigSource;
 pub use snapshot::RepoSnapshot;
 pub use watch::RepoWatcher;

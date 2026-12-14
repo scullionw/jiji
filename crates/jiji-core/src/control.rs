@@ -49,9 +49,7 @@ impl Request {
         if !self.root.is_absolute() {
             return Err("Select a local jj workspace.".into());
         }
-        self.root = self
-            .root
-            .canonicalize()
+        self.root = crate::canonicalize_path(&self.root)
             .map_err(|_| "The workspace is no longer available.")?;
         if !self.root.join(".jj").is_dir() {
             return Err("Open a jj workspace first.".into());

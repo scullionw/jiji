@@ -78,7 +78,7 @@ impl ReadCache {
         // symlink cannot keep referring to the earlier checkout.
         let (root, repo) = (root.clone(), repo.clone());
         drop(guard);
-        (path.canonicalize().ok()? == root).then_some(repo)
+        (crate::canonicalize_path(path).ok()? == root).then_some(repo)
     }
 
     pub(in crate::jj) fn at_operation(

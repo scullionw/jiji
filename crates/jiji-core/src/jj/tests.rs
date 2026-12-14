@@ -6096,7 +6096,7 @@ fn conditional_user_config_applies_only_where_it_matches() {
         format!(
             "user.name = \"Config User\"\nuser.email = \"config@example.com\"\n\
              [[--scope]]\n--when.repositories = [{:?}]\nuser.email = \"scoped@example.com\"\n",
-            dir.path().canonicalize().unwrap()
+            crate::canonicalize_path(dir.path()).unwrap()
         ),
     )
     .unwrap();
@@ -6379,7 +6379,7 @@ fn update_stale_workspace_recovers_when_the_working_copy_operation_is_lost() {
 #[test]
 fn add_workspace_starts_where_revsets_workspace_add_resolves() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = crate::canonicalize_path(dir.path()).unwrap();
     let root = base.join("repo");
     std::fs::create_dir(&root).unwrap();
     build_test_repo(&root);
@@ -6448,7 +6448,7 @@ fn add_workspace_refuses_a_taken_name_a_full_folder_and_no_name() {
 }
 
 fn colocated_pair(dir: &Path) -> (JjBackend, PathBuf, PathBuf) {
-    let base = dir.canonicalize().unwrap();
+    let base = crate::canonicalize_path(dir).unwrap();
     let root = base.join("repo");
     std::fs::create_dir(&root).unwrap();
     let backend = test_backend();
@@ -6586,7 +6586,7 @@ fn colocated_add_makes_a_git_worktree_and_forget_unlinks_it() {
 #[test]
 fn init_colocated_takes_over_a_plain_git_repo() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = crate::canonicalize_path(dir.path()).unwrap();
     let backend = test_backend();
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["config", "user.name", "Git User"]);
