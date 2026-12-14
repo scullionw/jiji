@@ -76,6 +76,29 @@ impl Project<'_> {
         }
     }
 
+    fn owns_comment(&self, item: &Value) -> Result<bool> {
+        let author = match self.service() {
+            GitLab => &item["author"],
+            Codeberg => &item["user"],
+            CursorOrigin => return Ok(true),
+            GitHub => unreachable!(),
+        };
+        let Some(author) = positive(&author["id"]) else {
+            return Ok(false);
+        };
+        // Stack markers are public. A takeover can leave another
+        // publisher's marker in the thread. Check the token's own ID.
+        if self.connection.account_id.get().is_none() {
+            self.connection.viewer()?;
+        }
+        let id = self
+            .connection
+            .account_id
+            .get()
+            .ok_or_else(|| self.error("Could not verify the author of a stack comment."))?;
+        Ok(author == *id)
+    }
+
     fn comment_id(&self, number: u64, item: &Value, body: String) -> Result<ExistingComment> {
         // Cursor IDs are opaque strings and GitLab note IDs need the MR
         // number. The shared planner only needs a transaction-local handle.
@@ -115,7 +138,7 @@ impl StackCommentSource for Project<'_> {
                 if !is_stack_comment(&body) || parse_stack_data(&body).is_none() {
                     continue;
                 }
-                if item["system"] == true || item["canEdit"] == false {
+                if item["system"] == true || item["canEdit"] == false || !self.owns_comment(item)? {
                     continue;
                 }
                 answer = Some(self.comment_id(number, item, body)?);

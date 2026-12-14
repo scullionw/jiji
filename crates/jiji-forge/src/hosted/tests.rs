@@ -322,6 +322,9 @@ fn the_same_two_layer_plan_publishes_once_then_is_a_noop_on_each_host() {
             service,
             |method, path, body| {
                 let path = path.split('?').next().unwrap();
+                if path == "/user" {
+                    return ok(json!({"id":9,"username":"me","login":"me"}));
+                }
                 if path == "/repos/team/project" {
                     return ok(json!({"defaultBranch":"main"}));
                 }
@@ -360,7 +363,9 @@ fn the_same_two_layer_plan_publishes_once_then_is_a_noop_on_each_host() {
                 }
                 let entries = notes
                     .get(path)
-                    .map(|body| vec![json!({"id":"test-id","body":body})])
+                    .map(|body| {
+                        vec![json!({"id":"test-id","body":body,"author":{"id":9},"user":{"id":9}})]
+                    })
                     .unwrap_or_default();
                 ok(if service == CursorOrigin {
                     json!({"comments":entries})
@@ -444,6 +449,9 @@ fn updates_follow_their_own_api_and_merges_include_the_reviewed_head() {
             service,
             |method, path, body| {
                 let gl = service == GitLab;
+                if path == "/user" {
+                    return ok(json!({"id":9,"username":"me","login":"me"}));
+                }
                 if path.ends_with("/merge") {
                     assert_eq!(method, if gl { "PUT" } else { "POST" });
                     let guard = match service {
@@ -460,11 +468,13 @@ fn updates_follow_their_own_api_and_merges_include_the_reviewed_head() {
                 }
                 if path.contains("notes") || path.contains("comments") {
                     if method == "GET" {
-                        let comment = json!({"id":"comment_456","body":stack});
+                        let comment = json!({"id":"comment_456","body":stack,"author":{"id":9},"user":{"id":9}});
+                        let teammate =
+                            json!({"id":"theirs","body":stack,"author":{"id":1},"user":{"id":1}});
                         return ok(if service == CursorOrigin {
                             json!({"comments":[comment]})
                         } else {
-                            json!([comment])
+                            json!([teammate, comment])
                         });
                     }
                     assert!(path.ends_with("/comment_456"));

@@ -31,6 +31,7 @@ pub(super) struct Hosted {
     service: ForgeProvider,
     base: String,
     http: Client,
+    account_id: std::sync::OnceLock<u64>,
 }
 
 /// One transaction can remember which exact stack comment to update.
@@ -97,6 +98,7 @@ impl Hosted {
             service,
             base: repo.api_root(),
             http,
+            account_id: Default::default(),
         })
     }
 
@@ -274,6 +276,9 @@ impl ForgeClient for Hosted {
             return Ok("Origin".to_owned());
         }
         let answer = self.request(Method::GET, "user", None)?;
+        if let Some(id) = positive(&answer.data["id"]) {
+            let _ = self.account_id.set(id);
+        }
         let field = if self.service == GitLab {
             "username"
         } else {
