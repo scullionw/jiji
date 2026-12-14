@@ -654,21 +654,18 @@ impl Render for OperationsView {
                         Some(ops.len().to_string()),
                         cx,
                     )
-                    .when(
-                        matches!(snapshot.backend.as_str(), "jj-lib" | "ssh"),
-                        |bar| {
-                            bar.child(div().flex_1()).child(
-                                btn("hidden", "Hidden changes…")
-                                    .small()
-                                    .icon(IconName::Restore)
-                                    .on_click(|_, window, cx| {
-                                        app(window, cx).update(cx, |model, cx| {
-                                            model.send_intent(UiIntent::Show(Overlay::Hidden), cx)
-                                        })
-                                    }),
-                            )
-                        },
-                    ),
+                    .when(snapshot.backend == "jj-lib", |bar| {
+                        bar.child(div().flex_1()).child(
+                            btn("hidden", "Hidden changes…")
+                                .small()
+                                .icon(IconName::Restore)
+                                .on_click(|_, window, cx| {
+                                    app(window, cx).update(cx, |model, cx| {
+                                        model.send_intent(UiIntent::Show(Overlay::Hidden), cx)
+                                    })
+                                }),
+                        )
+                    }),
                 )
                 .child(
                     div()

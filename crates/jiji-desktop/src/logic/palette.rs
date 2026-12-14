@@ -1734,6 +1734,20 @@ mod tests {
     }
 
     #[test]
+    fn archive_commands_require_a_local_workflow_lock() {
+        let mut repo = stack();
+        let actions = |repo: &RepoSnapshot| listed(&context(Some(repo), Some(&repo.nodes[1])), "");
+        repo.backend = "jj-lib".into();
+        let local = actions(&repo);
+        assert!(has(&local, "change.hide") && has(&local, "repo.hidden"));
+        repo.repo_path = "ssh://box/work".into();
+        repo.backend = "ssh".into();
+        let remote = actions(&repo);
+        assert!(!has(&remote, "change.hide") && !has(&remote, "repo.hidden"));
+        assert!(has(&remote, "change.abandon"));
+    }
+
+    #[test]
     fn a_mutable_change_on_a_mutable_parent_gets_every_command() {
         let snapshot = stack();
         let ctx = context(Some(&snapshot), Some(&snapshot.nodes[1]));

@@ -205,6 +205,8 @@ impl UiIntent {
                 | Self::Show(
                     Overlay::Gerrit { .. }
                         | Overlay::Bisect
+                        | Overlay::Hide
+                        | Overlay::Hidden
                         | Overlay::Formatters
                         | Overlay::Request
                         | Overlay::Command

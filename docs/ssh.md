@@ -86,8 +86,9 @@ never retries the write. Reconnect and inspect the graph and operation log
 before deciding what to do next.
 
 Use a local checkout or a terminal on the host for publishing and Git
-network commands, adding workspaces, command execution, external merge
-tools, generated descriptions, formatter runs and bisect. Local file
+network commands, adding workspaces, hiding or restoring changes, command
+execution, external merge tools, generated descriptions, formatter runs
+and bisect. Local file
 manager, editor and terminal actions are disabled on a remote tab. The
 protocol caps each message at 96 MiB and limits one exchange to 90 seconds.
 A login script printing to standard output can break the protocol. Make
