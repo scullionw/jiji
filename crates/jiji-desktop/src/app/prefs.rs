@@ -783,6 +783,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cancelling_an_update_with_unsaved_files_leaves_it_staged(cx: &mut gpui::TestAppContext) {
+        let (model, feed, _dir) = checking("update-draft", Some("9.9.9"), cx);
+        let _window = cx.add_window(crate::shell::Shell::new);
+        model.update(cx, |m, cx| {
+            m.tab_mut().ui.file_drafts.insert(
+                ("change".into(), "code.rs".into()),
+                (
+                    jiji_core::inspect::FileKey {
+                        commit_id: "before".into(),
+                        path: "code.rs".into(),
+                    },
+                    Arc::from("pending"),
+                ),
+            );
+            m.restart_to_update(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(*feed.asked.lock().unwrap(), ["check", "download"]);
+        model.read_with(cx, |m, cx| {
+            assert!(m.update.read(cx).staged.is_some());
+            assert!(!m.update.read(cx).installing);
+        });
+    }
+
+    #[gpui::test]
     fn nothing_new_is_nothing_to_say(cx: &mut gpui::TestAppContext) {
         let (model, feed, _dir) = checking("update-none", None, cx);
         model.read_with(cx, |model, cx| {

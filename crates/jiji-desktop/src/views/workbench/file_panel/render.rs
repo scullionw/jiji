@@ -301,6 +301,12 @@ impl WorkbenchView {
                     .on_click(cx.listener(|this, _, _, cx| this.pin_file(cx))),
                 );
             }
+        } else if panel.editing {
+            header = header.child(
+                btn("file-discard", "Discard draft")
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.discard_file_draft(cx))),
+            );
         } else if pin.is_some() {
             header = header.child(btn("file-reset-pin", "Unpin").small().on_click(cx.listener(
                 |this, _, _, cx| {
@@ -309,6 +315,22 @@ impl WorkbenchView {
                     this.sync_file_panel(cx);
                 },
             )));
+        }
+        if panel.editing
+            && ui.file_drafts.get(id).is_some_and(|(key, _)| {
+                panel
+                    .selected
+                    .as_ref()
+                    .is_none_or(|v| v.key != *key || !v.editable)
+                    || panel.error.is_some()
+            })
+        {
+            header = header.child(btn("file-copy-draft", "Copy draft").small().on_click(
+                cx.listener(|this, _, _, cx| {
+                    let text = this.file_panel.editor.read(cx).text().to_owned();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }),
+            ));
         }
         header = header.child(
             icon_btn("file-close", IconName::Close)

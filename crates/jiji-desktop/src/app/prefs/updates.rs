@@ -207,6 +207,23 @@ impl UpdateUi {
         if self.installing {
             return;
         }
+        let ui = cx.weak_entity();
+        crate::app::drafts::before_restart(cx, move |edits, cx| {
+            let _ = ui.update(cx, |ui, cx| {
+                if !ui.installing && ui.staged.as_ref() == Some(&staged) {
+                    ui.install(window, staged, edits, cx);
+                }
+            });
+        });
+    }
+
+    fn install(
+        &mut self,
+        window: Option<AnyWindowHandle>,
+        staged: Staged,
+        edits: crate::app::drafts::Edits,
+        cx: &mut Context<Self>,
+    ) {
         self.installing = true;
         cx.notify();
         let feed = self.feed.clone();
@@ -214,7 +231,13 @@ impl UpdateUi {
         cx.spawn(async move |this, cx| {
             let result = installed.await;
             let _ = this.update(cx, |ui, cx| match result {
-                Ok(()) => cx.quit(),
+                Ok(()) => {
+                    ui.installing = false;
+                    ui.staged = None;
+                    ui.version = None;
+                    cx.notify();
+                    edits.quit_after_install(cx);
+                }
                 Err(error) => {
                     ui.installing = false;
                     if error == InstallError::Unverified {

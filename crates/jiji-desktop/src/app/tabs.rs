@@ -195,6 +195,20 @@ impl AppModel {
     /// last tab never closes into nothing — it gives way to an empty tab,
     /// except a lone empty tab, which just stays.
     pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == id && !tab.ui.file_drafts.is_empty())
+        {
+            if let Some(window) = self.window {
+                super::drafts::close_tab(window, id, cx);
+            }
+            return;
+        }
+        self.close_tab_now(id, cx);
+    }
+
+    pub(super) fn close_tab_now(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };

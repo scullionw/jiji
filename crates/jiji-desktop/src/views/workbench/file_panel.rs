@@ -74,28 +74,27 @@ impl FilePanel {
                 if !this.file_panel.editing || this.file_panel.saving {
                     return;
                 }
-                let Some((id, version)) = this
-                    .file_panel
-                    .key
-                    .clone()
-                    .zip(this.file_panel.selected.as_ref())
-                else {
+                let Some(id) = this.file_panel.key.clone() else {
                     return;
                 };
+                let version = this.file_panel.selected.as_ref();
                 let text = input.read(cx).text();
                 // Typing into a recovered draft must not silently rebase
                 // the expected version onto an external edit.
-                let base = this
+                let Some(base) = this
                     .app
                     .read(cx)
                     .ui()
                     .file_drafts
                     .get(&id)
                     .map(|d| d.0.clone())
-                    .unwrap_or_else(|| version.key.clone());
-                let stale = base != version.key;
-                let draft =
-                    (stale || Some(text) != version.text()).then(|| (base, Arc::<str>::from(text)));
+                    .or_else(|| version.map(|v| v.key.clone()))
+                else {
+                    return;
+                };
+                let stale = version.is_none_or(|v| v.key != base);
+                let draft = (stale || Some(text) != version.and_then(|v| v.text()))
+                    .then(|| (base, Arc::<str>::from(text)));
                 this.app.update(cx, |m, _| {
                     let map = &mut m.tab_mut().ui.file_drafts;
                     if let Some(draft) = draft {
@@ -292,28 +291,24 @@ impl WorkbenchView {
                             Err(error) => panel.error = Some(error.to_string()),
                             _ => {}
                         }
-                        if origin {
-                            if let Some(draft) = panel
-                                .key
-                                .as_ref()
-                                .and_then(|id| this.app.read(cx).ui().file_drafts.get(id))
-                                .cloned()
-                            {
-                                panel.editing = true;
-                                panel
-                                    .editor
-                                    .update(cx, |i, cx| i.set_text(draft.1.to_string(), cx));
-                                if draft.0 != version.key {
-                                    panel.error = Some(
-                                        "The file changed. Copy your draft before discarding it."
-                                            .into(),
-                                    );
-                                }
-                            }
-                        }
                         panel.selected = Some(Arc::new(version));
                     }
                     Err(err) => panel.error = Some(err.to_string()),
+                }
+                // Show the draft even if the change was abandoned, the
+                // file became unreadable or a remote session disconnected.
+                if origin {
+                    if let Some((key, text)) = panel.key.as_ref()
+                        .and_then(|id| this.app.read(cx).ui().file_drafts.get(id)).cloned() {
+                        panel.editing = true;
+                        let text = text.to_string();
+                        panel.editor.update(cx, |i, cx| i.set_text(text, cx));
+                        if panel.selected.as_ref().is_none_or(|version| version.key != key) {
+                            panel.error = Some(
+                                "The original file changed or is unavailable. Copy your draft before discarding it.".into(),
+                            );
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -383,7 +378,8 @@ impl WorkbenchView {
         {
             return;
         }
-        let repo = self.snapshot.repo_path.clone();
+        let tab_id = self.app.read(cx).tab().id;
+        let saved = text.clone();
         let generation = panel.generation;
         panel.saving = true;
         panel.editor.update(cx, |i, cx| i.set_disabled(true, cx));
@@ -396,11 +392,7 @@ impl WorkbenchView {
         cx.spawn(async move |this, cx| {
             let result = save.await;
             if result.is_ok() {
-                app.update(cx, |m, _| {
-                    if let Some(tab) = m.tab_for_path(&repo) {
-                        tab.ui.file_drafts.remove(&id);
-                    }
-                });
+                app.update(cx, |m, _| m.finish_file_save(tab_id, &id, &saved));
             }
             let _ = this.update(cx, |this, cx| {
                 let panel = &mut this.file_panel;
@@ -428,5 +420,65 @@ impl WorkbenchView {
         self.file_panel
             .comparison_view
             .update(cx, |s, cx| s.set_split(layout == DiffLayout::Split, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_draft_can_be_retrieved_even_after_the_original_revision_is_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::testing::scratch("file-draft-orphan");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        std::fs::write(Path::new(&repo).join("today.txt"), "now\n").unwrap();
+        let model = crate::testing::install(&dir, cx);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let id = ("missingrevision".to_string(), "lost.rs".to_string());
+        model.update(cx, |m, cx| {
+            m.tab_mut().ui.file_drafts.insert(
+                id.clone(),
+                (
+                    jiji_core::inspect::FileKey {
+                        commit_id: "gone".into(),
+                        path: id.1.clone(),
+                    },
+                    Arc::from("unsaved"),
+                ),
+            );
+            m.inspect_file(id.0.clone(), id.1.clone(), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert!(v.file_panel.selected.is_none());
+            assert!(v.file_panel.editing);
+            assert!(v
+                .file_panel
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("Copy your draft"));
+            assert_eq!(v.file_panel.editor.read(cx).text(), "unsaved");
+            v.save_file(cx);
+            assert!(!v.file_panel.saving);
+            v.file_panel
+                .editor
+                .update(cx, |i, cx| i.replace_all("recovered", cx));
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(&*m.ui().file_drafts[&id].1, "recovered")
+        });
+        view.update(cx, |v, cx| v.discard_file_draft(cx));
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| assert!(m.ui().file_drafts.is_empty()));
     }
 }

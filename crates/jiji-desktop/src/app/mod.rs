@@ -5,6 +5,7 @@
 //! it.
 
 mod diffs;
+pub(crate) mod drafts;
 pub(crate) mod bisect;
 mod control;
 mod forge;
@@ -245,8 +246,7 @@ pub struct TabUi {
     pub file_pin: Option<jiji_core::inspect::FileKey>,
     /// A tab opened to review this exact commit selects it once it has a snapshot.
     pub opening_commit: Option<(String, Option<UiIntent>)>,
-    pub file_drafts:
-        std::collections::HashMap<(String, String), (jiji_core::inspect::FileKey, Arc<str>)>,
+    pub file_drafts: drafts::Files,
     /// The evolution pane: which change's rewrite history is on the diff
     /// surface.
     pub evolution: Option<String>,

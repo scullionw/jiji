@@ -17,7 +17,8 @@
 - [Local review](docs/local-review.md) remembers marks and notes across
   rewrites. Filter to pending files, split by review state or share a
   review with the CLI and coding agents. Inspect file history, pin
-  comparisons, preview more formats and edit working-copy text.
+  comparisons, preview more formats and edit working-copy text. Jiji
+  asks before closing with unsaved file edits.
 - The graph honors `revsets.log`, offers completions and can load more
   history. Drag bookmarks and the working copy, split into siblings,
   parallelize a stack or combine divergent versions. [Navigation and

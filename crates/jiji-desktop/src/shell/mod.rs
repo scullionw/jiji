@@ -129,7 +129,7 @@ pub fn bind_keys(cx: &mut App) {
 pub fn register_app_actions(cx: &mut App) {
     crate::windows::register(cx);
     cx.on_action(|_: &NewWindow, cx| crate::windows::open(None, cx));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| crate::app::drafts::request_quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -310,6 +310,7 @@ impl Shell {
 
     pub fn for_model(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::app::attach(window.window_handle(), &model, cx);
+        window.on_window_should_close(cx, crate::app::drafts::should_close);
         let license_input = cx
             .new(|cx| crate::ui::TextInput::new(window, cx).placeholder("Paste your license key"));
         let subscriptions = vec![
@@ -878,7 +879,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Section4, _, cx| this.go_to(3, cx)))
             .on_action(cx.listener(|this, _: &Section5, _, cx| this.go_to(4, cx)))
             .on_action(cx.listener(|this, _: &Section6, _, cx| this.go_to(5, cx)))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(|_: &CloseWindow, window, cx| {
+                if crate::app::drafts::should_close(window, cx) {
+                    window.remove_window();
+                }
+            })
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())

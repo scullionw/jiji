@@ -200,7 +200,11 @@ text. Rich text and data previews are limited to 2 MiB.
 **Edit markers** works on eligible text conflicts. **⌘S** checks that the
 original commit is still current before writing. Use the operation log to
 undo a save. Unsaved text stays in memory in that tab across navigation.
-Closing the tab or quitting loses unsaved drafts.
+Jiji asks before discarding file edits when you close a tab or window,
+quit or restart for an update. Choose **Show Draft** to get back to a
+file. If a rewrite removed the revision, you can still copy the text.
+Jiji checks again if you edit another draft during confirmation. A crash
+or force quit loses unsaved text.
 
 ## Combine divergent copies
 
