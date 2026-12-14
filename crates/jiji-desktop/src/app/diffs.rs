@@ -239,6 +239,75 @@ mod tests {
     use super::{DiffKey, DiffRead};
 
     #[gpui::test]
+    fn a_working_copy_rewritten_during_a_diff_read_keeps_the_new_file_on_screen(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{diff::page::Page, shell::Shell, views::workbench::WorkbenchView};
+        use futures::{channel::oneshot, FutureExt as _};
+        use jiji_core::RepoBackend as _;
+
+        let dir = crate::testing::scratch("diff-rewrite");
+        let repo = crate::testing::jj_repo(&dir, "repo");
+        let path = Path::new(&repo);
+        std::fs::write(path.join("before.txt"), "first\n").unwrap();
+        let writer = jiji_core::JjBackend::default();
+        let snapshot = writer.refresh(path).unwrap();
+        let old = DiffKey::working_copy(&snapshot).unwrap();
+
+        // Pause after the operation and trees are pinned but before the
+        // first page has been read. No wall-clock waits or production hooks.
+        let model = crate::testing::install(&dir, cx);
+        let host = model.read_with(cx, |m, _| m.host.clone());
+        let reader = host
+            .backend_for(path)
+            .paged_diff(path, &old.op, None, &old.id, false)
+            .unwrap()
+            .unwrap();
+        let (release, wait) = oneshot::channel();
+        let pending = cx
+            .executor()
+            .spawn(async move {
+                wait.await.unwrap();
+                Page::first(reader).map_err(crate::host::CommandError::from)
+            })
+            .shared();
+        model.update(cx, |m, cx| {
+            m.plant_repo(snapshot, cx);
+            m.track_diff(old.clone(), pending.clone(), cx);
+        });
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let path_on_screen = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| view.visible_path(&repo, &old.id, cx))
+        };
+        assert!(path_on_screen(cx).is_none());
+        // A second jj session replaces the file under the same change ID.
+        std::fs::rename(path.join("before.txt"), path.join("after.txt")).unwrap();
+        let next = writer.refresh(path).unwrap();
+        let new = DiffKey::working_copy(&next).unwrap();
+        assert_eq!(old.id, new.id);
+        assert_ne!(old.op, new.op);
+        model.update(cx, |m, cx| m.apply_snapshot(Arc::new(next), cx));
+        cx.run_until_parked();
+        assert_eq!(path_on_screen(cx).as_deref(), Some("after.txt"));
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(path_on_screen(cx).as_deref(), Some("after.txt"));
+        model.update(cx, |m, _| {
+            assert_eq!(
+                m.diffs.get(&old).unwrap().diff().files[0].path,
+                "before.txt"
+            );
+            assert_eq!(m.diffs.get(&new).unwrap().diff().files[0].path, "after.txt");
+            assert!(m.diffs.inflight.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn a_launch_read_is_ready_before_its_cache_task_runs(cx: &mut TestAppContext) {
         let dir = crate::testing::scratch("diff-launch");
         let (model, repo) = crate::testing::install_mock(&dir, cx);
