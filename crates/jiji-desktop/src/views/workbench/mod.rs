@@ -588,6 +588,7 @@ impl WorkbenchView {
             return;
         }
         self.density = density;
+        self.motion = None;
         let name = match self.density {
             RowDensity::Compact => "compact",
             RowDensity::Classic => "classic",

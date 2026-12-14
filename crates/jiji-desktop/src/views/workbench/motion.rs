@@ -26,8 +26,9 @@ const ARRIVAL_WAIT: f32 = 0.25;
 
 pub(super) struct Motion {
     since: Instant,
-    /// Each change's row top before the rewrite.
-    before: HashMap<String, f32>,
+    /// Starting position of each row in the new graph. New arrivals
+    /// fade in at their destination. Computed once per operation.
+    origins: Vec<Option<f32>>,
     /// What was on screen, for the rows the rewrite took away.
     pub old_model: Rc<GraphModel>,
     pub old_snapshot: Arc<RepoSnapshot>,
@@ -43,22 +44,20 @@ fn key<'a>(snapshot: &'a RepoSnapshot, row: &GraphRow) -> Option<&'a str> {
     }
 }
 
-/// What each row is known by across a rewrite: its change, or for the
-/// elided history under a change, that change's id and a `~`, so it moves
-/// with the row it hangs from.
-pub(super) fn row_keys(snapshot: &RepoSnapshot, model: &GraphModel) -> Vec<Option<String>> {
-    let mut above: Option<&str> = None;
-    model
-        .rows
-        .iter()
-        .map(|row| match key(snapshot, row) {
-            Some(id) => {
-                above = Some(id);
-                Some(id.to_owned())
-            }
-            None => above.map(|id| format!("{id}~")),
-        })
-        .collect()
+/// An elision immediately below a change travels with that change.
+/// Borrow the change ids for the lifetime of the comparison only.
+fn row_keys<'a>(
+    snapshot: &'a RepoSnapshot,
+    model: &'a GraphModel,
+) -> impl Iterator<Item = Option<(&'a str, bool)>> + 'a {
+    let mut above = None;
+    model.rows.iter().map(move |row| match key(snapshot, row) {
+        Some(id) => {
+            above = Some(id);
+            Some((id, false))
+        }
+        None => above.map(|id| (id, true)),
+    })
 }
 
 fn head_operation(snapshot: &RepoSnapshot) -> Option<&str> {
@@ -82,31 +81,28 @@ impl Motion {
             return None;
         }
         let old_tops = old_model.tops(density);
-        let old_keys = row_keys(old_snapshot, old_model);
-        let before: HashMap<String, f32> = old_keys
-            .iter()
-            .zip(old_tops)
-            .filter_map(|(key, top)| Some((key.clone()?, *top)))
-            .collect();
-        let new_tops = model.tops(density);
-        let mut moved = false;
-        let mut kept = std::collections::HashSet::new();
-        for (key, top) in row_keys(snapshot, model).into_iter().zip(new_tops) {
-            let Some(key) = key else {
-                continue;
-            };
-            moved |= before.get(&key).is_none_or(|was| was != top);
-            kept.insert(key);
-        }
-        let gone: Vec<(usize, f32)> = old_keys
-            .iter()
+        let mut prior: HashMap<_, _> = row_keys(old_snapshot, old_model)
             .enumerate()
-            .filter(|(_, key)| key.as_ref().is_some_and(|key| !kept.contains(key)))
-            .map(|(ix, _)| (ix, old_tops[ix]))
+            .filter_map(|(index, key)| Some((key?, index)))
             .collect();
+        let mut moved = false;
+        let origins = row_keys(snapshot, model)
+            .zip(model.tops(density))
+            .map(|(key, &top)| {
+                let Some(key) = key else { return Some(top) };
+                let from = prior.remove(&key).map(|index| old_tops[index]);
+                moved |= from != Some(top);
+                from
+            })
+            .collect();
+        let mut gone: Vec<_> = prior
+            .into_values()
+            .map(|index| (index, old_tops[index]))
+            .collect();
+        gone.sort_unstable_by_key(|&(index, _)| index);
         (moved || !gone.is_empty()).then(|| Self {
             since: now,
-            before,
+            origins,
             old_model: old_model.clone(),
             old_snapshot: old_snapshot.clone(),
             gone,
@@ -118,26 +114,29 @@ impl Motion {
         (now.saturating_duration_since(self.since).as_secs_f32() / STRUCTURE.as_secs_f32()).min(1.)
     }
 
-    /// Where the row for `id`, bound for `to`, is drawn at `progress`, and
-    /// how strongly: a new row fades in once the others have begun to
-    /// make room for it.
-    pub fn place(&self, id: Option<&str>, to: f32, progress: f32) -> (f32, f32) {
-        match id.and_then(|id| self.before.get(id)) {
-            Some(from) => (from + (to - from) * ease_out(progress), 1.),
-            None if id.is_some() => (
-                to,
-                ease_out(((progress - ARRIVAL_WAIT) / (1. - ARRIVAL_WAIT)).clamp(0., 1.)),
-            ),
-            None => (to, 1.),
-        }
-    }
-
-    /// Whether the row for `id` is on its way into the view between
-    /// `top` and `bottom`, from where it stood before.
-    pub fn came_from(&self, id: &str, top: f32, bottom: f32) -> bool {
-        self.before
-            .get(id)
-            .is_some_and(|from| *from >= top && *from < bottom)
+    /// Test the interpolated position itself. A row rebased from the
+    /// top to the bottom of a large graph must not cause every row in
+    /// between to be built for the duration of the animation.
+    pub fn visible<'a>(
+        &'a self,
+        tops: &'a [f32],
+        progress: f32,
+        viewport: std::ops::Range<f32>,
+    ) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
+        let travel = ease_out(progress);
+        let arrival = ease_out(((progress - ARRIVAL_WAIT) / (1. - ARRIVAL_WAIT)).clamp(0., 1.));
+        self.origins
+            .iter()
+            .zip(tops.windows(2))
+            .enumerate()
+            .filter_map(move |(index, (from, pair))| {
+                let (top, opacity) = match from {
+                    Some(from) => (from + (pair[0] - from) * travel, 1.),
+                    None => (pair[0], arrival),
+                };
+                let bottom = top + pair[1] - pair[0];
+                (top < viewport.end && bottom > viewport.start).then_some((index, top, opacity))
+            })
     }
 
     /// The change a row in the new graph stands for.
@@ -186,7 +185,7 @@ mod tests {
         let now = Instant::now();
         let (old_snapshot, old_model) = graph(&before);
         let (_, new_model) = graph(&after);
-        let motion = Motion::between(
+        let mut motion = Motion::between(
             (&old_snapshot, &old_model),
             (&after, &new_model),
             density,
@@ -208,13 +207,36 @@ mod tests {
             new_tops[moved] + crate::logic::graph::node_row_height(density),
         );
         // It starts where it stood and ends where it went, decelerating.
-        assert_eq!(motion.place(Some("mvkortsq"), to, 0.), (from, 1.));
-        let (halfway, _) = motion.place(Some("mvkortsq"), to, 0.5);
+        let placement = |motion: &Motion, progress| {
+            let (_, top, opacity) = motion
+                .visible(new_tops, progress, 0.0..f32::MAX)
+                .find(|(i, _, _)| *i == moved)
+                .unwrap();
+            (top, opacity)
+        };
+        assert_eq!(placement(&motion, 0.), (from, 1.));
+        let (halfway, _) = placement(&motion, 0.5);
         assert!(to < halfway && halfway < to + 13., "{halfway}");
-        assert_eq!(motion.place(Some("mvkortsq"), to, 1.), (to, 1.));
+        assert_eq!(placement(&motion, 1.), (to, 1.));
         // A row that was not there waits, then fades in.
-        assert_eq!(motion.place(Some("brand-new"), 52., 0.2), (52., 0.));
-        assert_eq!(motion.place(Some("brand-new"), 52., 1.), (52., 1.));
+        motion.origins[moved] = None;
+        assert_eq!(placement(&motion, 0.2), (to, 0.));
+        assert_eq!(placement(&motion, 1.), (to, 1.));
+
+        // Swapping the ends of a long chain exposes just the rows that
+        // intersect this particular viewport, including partial rows.
+        let tops = (0..=10_000).map(|i| i as f32 * 28.).collect::<Vec<_>>();
+        motion.origins = tops[..10_000].iter().copied().map(Some).collect();
+        motion.origins.swap(0, 9_999);
+        let visible = |progress| {
+            motion
+                .visible(&tops, progress, 1.0..280.5)
+                .map(|(i, _, _)| i)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(visible(0.), (1..=10).chain([9_999]).collect::<Vec<_>>());
+        assert_eq!(visible(0.5), (1..=10).collect::<Vec<_>>());
+        assert_eq!(visible(1.), (0..=10).collect::<Vec<_>>());
         assert_eq!(motion.progress(now + STRUCTURE / 2), 0.5);
         assert_eq!(motion.progress(now + Duration::from_secs(1)), 1.);
 

@@ -14,7 +14,7 @@ use jiji_core::snapshot::{
 };
 use jiji_forge::RepoPrState;
 
-use super::motion::{self, Motion};
+use super::motion::Motion;
 use super::{ShownDiff, WorkbenchView};
 use crate::app::WorkbenchMode;
 use crate::logic::graph::{
@@ -2113,6 +2113,19 @@ impl WorkbenchView {
             )
     }
 
+    fn row(
+        &self,
+        row: &GraphRow,
+        key: usize,
+        style: &RowStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match row {
+            GraphRow::Node(node) => self.node_row(node, key, style, cx).into_any_element(),
+            GraphRow::Elision(gap) => self.elision_row(gap, key, style).into_any_element(),
+        }
+    }
+
     fn rows(
         &self,
         rows: &[GraphRow],
@@ -2122,14 +2135,7 @@ impl WorkbenchView {
     ) -> Vec<AnyElement> {
         rows.iter()
             .enumerate()
-            .map(|(ix, row)| match row {
-                GraphRow::Node(node) => self
-                    .node_row(node, key_base + ix, style, cx)
-                    .into_any_element(),
-                GraphRow::Elision(gap) => self
-                    .elision_row(gap, key_base + ix, style)
-                    .into_any_element(),
-            })
+            .map(|(ix, row)| self.row(row, key_base + ix, style, cx))
             .collect()
     }
 
@@ -2191,24 +2197,16 @@ impl WorkbenchView {
         let total = tops[model.rows.len()];
         let scroll_top: f32 = (-self.scroll.offset().y).into();
         let viewport = self.graph_viewport;
-        let mut shown = rows_in_view(tops, scroll_top, viewport);
-        // Rows on their way in from where they stood are drawn from the
-        // start of the move.
-        let known = self
-            .motion
-            .as_ref()
-            .map(|_| motion::row_keys(&snapshot, &model));
-        if let (Some(motion), Some(known)) = (&self.motion, &known) {
-            for (ix, key) in known.iter().enumerate() {
-                let arriving = key
-                    .as_deref()
-                    .is_some_and(|key| motion.came_from(key, scroll_top, scroll_top + viewport));
-                if arriving {
-                    shown = shown.start.min(ix)..shown.end.max(ix + 1);
-                }
+        let start = scroll_top.clamp(0., (total - viewport).max(0.));
+        let in_view = start - super::GRAPH_PAD_Y..start + viewport;
+        let positions: Vec<_> = match (&self.motion, progress) {
+            (Some(motion), Some(progress)) => {
+                motion.visible(tops, progress, in_view.clone()).collect()
             }
-        }
-        let first = shown.start;
+            _ => rows_in_view(tops, start, viewport)
+                .map(|index| (index, tops[index], 1.))
+                .collect(),
+        };
 
         let style = self.row_style(
             &snapshot,
@@ -2219,7 +2217,6 @@ impl WorkbenchView {
             keys,
             cx,
         );
-        let rows = self.rows(&model.rows[shown], first, &style, cx);
         let mut list = div().relative().w_full().h(px(total));
         // The rows a rewrite took away fold where they stood, under the
         // rows moving into their place.
@@ -2236,6 +2233,9 @@ impl WorkbenchView {
             for (ix, top) in &motion.gone {
                 let row = &motion.old_model.rows[*ix];
                 let height = self.row_height(row) * (1. - ease_out(progress));
+                if *top >= in_view.end || *top + height <= in_view.start {
+                    continue;
+                }
                 list = list.child(
                     div()
                         .absolute()
@@ -2245,18 +2245,12 @@ impl WorkbenchView {
                         .h(px(height))
                         .overflow_hidden()
                         .opacity(1. - progress)
-                        .children(self.rows(std::slice::from_ref(row), GONE_KEYS + ix, &old, cx)),
+                        .child(self.row(row, GONE_KEYS + ix, &old, cx)),
                 );
             }
         }
-        for (ix, row) in rows.into_iter().enumerate() {
-            let index = first + ix;
-            let (top, strength) = match (&self.motion, &known, progress) {
-                (Some(motion), Some(known), Some(progress)) => {
-                    motion.place(known[index].as_deref(), tops[index], progress)
-                }
-                _ => (tops[index], 1.),
-            };
+        for (index, top, strength) in positions {
+            let row = self.row(&model.rows[index], index, &style, cx);
             let id = Motion::key(&snapshot, &model.rows[index]);
             list = list.child(
                 div()
