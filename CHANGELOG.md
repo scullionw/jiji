@@ -17,6 +17,9 @@
   Open large text previews explicitly and follow moved code with ⌥M.
   [Benchmarks and limits](docs/launch-review.md) cover both small changes
   and large repositories.
+- When Jiji detects a `jj commit` in progress, it defers importing the
+  new Git HEAD. The graph can show the recorded history and commands
+  can ask you to retry.
 - [Local review](docs/local-review.md) remembers marks and notes across
   rewrites. See changed marks and missing files across a stack with
   **Review stack** or `jiji overview --reviews`. Filter to pending
