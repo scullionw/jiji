@@ -3347,6 +3347,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn find_survives_a_shorter_page_and_switching_changes(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("find-switch");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let mut lines = vec!["other"; 61];
+        lines[60] = "found";
+        let long = Prepared::new(Arc::new(diff_of(&[("old.rs", None, &lines)])));
+        let short = Prepared::new(Arc::new(diff_of(&[("new.rs", None, &["found"])])));
+        surface.update(cx, |s, cx| {
+            s.set_doc(&long, false, cx);
+            assert_eq!(s.set_find("found", cx), 1);
+            s.set_doc(&short, false, cx);
+            assert_eq!(s.find_position(), (0, 0));
+
+            s.set_doc(&long, false, cx);
+            s.set_find("found", cx);
+            s.install_page(&short, cx);
+            assert_eq!(s.find_position(), (0, 1));
+            assert_eq!(s.find.get(&s.doc, 0).unwrap().line, Some((0, 0..5)));
+        });
+    }
+
+    #[gpui::test]
     fn a_note_jump_opens_the_file_at_the_exact_source_line(cx: &mut gpui::TestAppContext) {
         use jiji_core::review::{Anchor, File, Hunk, Note, NoteState, Side as Source, Status};
         use jiji_core::snapshot::SplitHunk;

@@ -64,7 +64,7 @@ impl DiffSurface {
     }
 
     fn local_target(&self) -> Option<(usize, usize)> {
-        let file = self.find.get(&self.doc, self.find_current)?.file;
+        let file = self.find.file_at(self.find_current)?;
         Some((file, self.find_current - self.find.in_file(file).start))
     }
 

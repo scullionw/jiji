@@ -104,12 +104,22 @@ impl Matches {
         start..end
     }
 
-    pub(super) fn get(&self, doc: &DiffDoc, index: usize) -> Option<FindMatch> {
+    fn block(&self, index: usize) -> Option<&Block> {
         if index >= self.len {
             return None;
         }
         let i = self.blocks.partition_point(|b| b.first <= index) - 1;
-        let b = &self.blocks[i];
+        Some(&self.blocks[i])
+    }
+
+    /// While replacing a page, the old index still identifies the file,
+    /// but its line numbers and byte offsets belong to the previous text.
+    pub(super) fn file_at(&self, index: usize) -> Option<usize> {
+        Some(self.block(index)?.file)
+    }
+
+    pub(super) fn get(&self, doc: &DiffDoc, index: usize) -> Option<FindMatch> {
+        let b = self.block(index)?;
         let line = b.line.map(|id| {
             let end = b.ends().nth(index - b.first).unwrap();
             (id, self.range(&doc.lines[id as usize].text, end))
