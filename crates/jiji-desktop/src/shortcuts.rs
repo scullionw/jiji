@@ -371,7 +371,7 @@ pub fn load(store: &Store, cx: &mut App) {
     map.0.retain(|id, _| EDITABLE.iter().any(|e| e.0 == id));
     if !map.0.is_empty() && map.valid() {
         install(map, cx);
-        cx.set_menus(crate::shell::menus(false));
+        crate::shell::install_menus(cx);
     }
 }
 

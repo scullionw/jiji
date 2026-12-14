@@ -149,10 +149,32 @@ pub fn register_app_actions(cx: &mut App) {
     });
 }
 
+/// The menu bar is shared. A resize in a background window must not
+/// replace the active window's label, including at the end of a transition.
+#[derive(Default)]
+struct MenuFullScreen(bool);
+impl gpui::Global for MenuFullScreen {}
+
+pub fn install_menus(cx: &mut App) {
+    let full_screen = cx.default_global::<MenuFullScreen>().0;
+    cx.set_menus(menus(full_screen));
+}
+
+fn sync_full_screen(window: &Window, cx: &mut App) {
+    if window.is_window_active() {
+        let current = &mut cx.default_global::<MenuFullScreen>().0;
+        let full = window.is_fullscreen();
+        if *current != full {
+            *current = full;
+            install_menus(cx);
+        }
+    }
+}
+
 /// The native menu bar. Items mirror the shell's actions and show the same
 /// shortcuts; the full-screen item names what it will do, as AppKit's own
 /// does.
-pub fn menus(full_screen: bool) -> Vec<gpui::Menu> {
+fn menus(full_screen: bool) -> Vec<gpui::Menu> {
     use gpui::{Menu, MenuItem, OsAction, SystemMenuType};
     vec![
         Menu {
@@ -292,8 +314,6 @@ pub struct Shell {
     menu: Option<(u64, Entity<crate::views::menu::ContextMenu>)>,
     /// Waiting for the window to hold still before keeping where it is.
     window_settle: Option<Task<()>>,
-    /// The menu bar was last built for a full-screen window.
-    full_screen: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -311,6 +331,7 @@ impl Shell {
     pub fn for_model(model: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::app::attach(window.window_handle(), &model, cx);
         window.on_window_should_close(cx, crate::app::drafts::should_close);
+        sync_full_screen(window, cx);
         let license_input = cx
             .new(|cx| crate::ui::TextInput::new(window, cx).placeholder("Paste your license key"));
         let subscriptions = vec![
@@ -335,6 +356,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     crate::app::activated(window.window_handle(), cx);
+                    sync_full_screen(window, cx);
                     this.app.update(cx, |model, cx| model.window_activated(cx));
                     // Reduce Motion is changed in System Settings, away
                     // from here.
@@ -344,7 +366,7 @@ impl Shell {
             // Where the window was left survives restarts, once it holds
             // still: every change starts the wait again.
             cx.observe_window_bounds(window, |this, window, cx| {
-                this.sync_full_screen(window, cx);
+                sync_full_screen(window, cx);
                 this.window_settle = Some(cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(placement::SETTLE).await;
                     let _ = this.update_in(cx, |this, window, cx| this.keep_window(window, cx));
@@ -404,7 +426,6 @@ impl Shell {
             register_trap: Trap::new(cx),
             menu: None,
             window_settle: None,
-            full_screen: false,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -412,19 +433,10 @@ impl Shell {
         this
     }
 
-    /// Entering or leaving full screen resizes the window; the View menu's
-    /// item changes its name with it.
-    fn sync_full_screen(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let full_screen = window.is_fullscreen();
-        if full_screen != std::mem::replace(&mut self.full_screen, full_screen) {
-            cx.set_menus(menus(full_screen));
-        }
-    }
-
     fn keep_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The last resize of a transition can land before AppKit settles
         // the window's style; by now it has.
-        self.sync_full_screen(window, cx);
+        sync_full_screen(window, cx);
         let seen = placement::seen(window, cx);
         self.app.update(cx, |model, _| {
             let state = placement::settle(model.store.window().as_ref(), seen);
@@ -977,10 +989,10 @@ mod tests {
         (dir, model, window)
     }
 
-    #[gpui::test]
-    fn two_windows_route_keys_and_overlays_to_their_own_models(cx: &mut TestAppContext) {
-        use crate::app::{self, Overlay};
-        let (dir, first, one) = mock_shell("two-windows", cx);
+    fn second_window(
+        first: &gpui::Entity<AppModel>,
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<AppModel>, WindowHandle<Shell>) {
         let second = cx.update(|cx| {
             let store = first.read(cx).store.new_window();
             let host = crate::host::Host::with_backend(
@@ -993,6 +1005,14 @@ mod tests {
         let other = second.clone();
         let two = cx.add_window(move |w, cx| Shell::for_model(other, w, cx));
         cx.run_until_parked();
+        (second, two)
+    }
+
+    #[gpui::test]
+    fn two_windows_route_keys_and_overlays_to_their_own_models(cx: &mut TestAppContext) {
+        use crate::app::{self, Overlay};
+        let (dir, first, one) = mock_shell("two-windows", cx);
+        let (second, two) = second_window(&first, cx);
         let overlay =
             |m: &gpui::Entity<AppModel>, cx: &mut TestAppContext| m.read_with(cx, |m, _| m.overlay);
         let first_path = first
@@ -1133,7 +1153,9 @@ mod tests {
 
     #[gpui::test]
     fn the_view_menu_offers_the_way_out_of_full_screen(cx: &mut TestAppContext) {
-        let (_dir, _model, window) = mock_shell("full-screen-menu", cx);
+        let (_dir, model, window) = mock_shell("full-screen-menu", cx);
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
         let item = |cx: &mut TestAppContext| {
             let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
             menus
@@ -1151,6 +1173,17 @@ mod tests {
                 })
         };
         cx.simulate_keystrokes(window.into(), "ctrl-cmd-f");
+        cx.run_until_parked();
+        assert_eq!(item(cx).as_deref(), Some("Exit Full Screen"));
+        let (_, other) = second_window(&model, cx);
+        other.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(item(cx).as_deref(), Some("Enter Full Screen"));
+        window
+            .update(cx, |shell, w, cx| shell.keep_window(w, cx))
+            .unwrap();
+        assert_eq!(item(cx).as_deref(), Some("Enter Full Screen"));
+        window.update(cx, |_, w, _| w.activate_window()).unwrap();
         cx.run_until_parked();
         assert_eq!(item(cx).as_deref(), Some("Exit Full Screen"));
         cx.simulate_keystrokes(window.into(), "ctrl-cmd-f");

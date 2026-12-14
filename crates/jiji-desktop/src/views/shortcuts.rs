@@ -85,7 +85,7 @@ impl Sheet {
             Ok(next) => {
                 app(window, cx).update(cx, |model, cx| {
                     next.save(&mut model.store, cx);
-                    cx.set_menus(crate::shell::menus(window.is_fullscreen()));
+                    crate::shell::install_menus(cx);
                     cx.notify();
                 });
                 None

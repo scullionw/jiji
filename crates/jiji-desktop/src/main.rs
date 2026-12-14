@@ -189,7 +189,7 @@ fn main() {
         shortcuts::bind_all(cx);
         shell::register_app_actions(cx);
         headless::timing("menus", "-", 0);
-        cx.set_menus(shell::menus(false));
+        shell::install_menus(cx);
 
         // Screenshots of a scripted run are the same every time: motion
         // holds still there unless a step lets it run.
