@@ -42,7 +42,7 @@ use crate::diff::model::{
     Cell, DiffDoc, Expansion, FileModel, Kind, Layout, LineId, Prepared, Row, Wraps, CODE_SIZE,
     GAP_H, HEADER_H, IMAGE_MAX_H, NOTE_H, REGION_H, SIDE_H,
 };
-use crate::diff::picture::{frame_at, PictureLoader};
+use crate::diff::picture::{frame_at, Pictures};
 use crate::logic::split::{self, Part};
 use crate::logic::text::file_title;
 use crate::theme::{theme, Theme};
@@ -408,6 +408,7 @@ pub struct DiffSurface {
     stale: bool,
     /// When this diff went on screen: where its animations' loops start.
     shown_at: Instant,
+    pictures: Pictures,
     /// The wake for the next frame of an animated picture on screen.
     animating: Option<Task<()>>,
 }
@@ -422,6 +423,8 @@ impl EventEmitter<DiffEvent> for DiffSurface {}
 
 impl DiffSurface {
     pub fn new(split: bool, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|surface, cx| surface.pictures.clear(cx))
+            .detach();
         Self {
             doc: Arc::new(DiffDoc::empty()),
             source: None,
@@ -467,6 +470,7 @@ impl DiffSurface {
             reading_y: None,
             stale: false,
             shown_at: Instant::now(),
+            pictures: Pictures::default(),
             animating: None,
         }
     }
@@ -1714,9 +1718,13 @@ impl DiffSurface {
         cx: &mut Context<Self>,
     ) {
         let theme = theme(cx);
-        let Some(geo) = self.geo else { return };
+        let Some(geo) = self.geo else {
+            self.pictures.clear(cx);
+            return;
+        };
         window.paint_quad(fill(bounds, theme.bg1));
         if self.layout().rows.is_empty() {
+            self.pictures.clear(cx);
             return;
         }
         #[cfg(feature = "headless")]
@@ -1793,6 +1801,7 @@ impl DiffSurface {
             folded,
             shaped,
             numbers,
+            pictures,
             metrics,
             ..
         } = self;
@@ -2040,13 +2049,11 @@ impl DiffSurface {
                             )];
                             // Decoded the first time it is drawn; `None`
                             // until then.
-                            let decoded =
-                                side.picture
-                                    .as_ref()
-                                    .map_err(|why| *why)
-                                    .and_then(|picture| {
-                                        window.use_asset::<PictureLoader>(picture, cx).transpose()
-                                    });
+                            let decoded = side
+                                .picture
+                                .as_ref()
+                                .map_err(|why| *why)
+                                .and_then(|picture| pictures.draw(picture, window, cx).transpose());
                             match decoded {
                                 Ok(Some(decoded)) => {
                                     let natural = decoded.image.size(0);
@@ -2466,6 +2473,8 @@ impl DiffSurface {
         if stale {
             window.paint_quad(fill(bounds, Theme::fade(theme.bg1, 0.4)));
         }
+
+        pictures.finish_frame(cx);
 
         // An animated picture on screen asks for a frame when its next one
         // is due; with none on screen, nothing wakes the surface.

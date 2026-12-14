@@ -4,7 +4,7 @@
 //! ImageIO, as they did in the webview, so what previews follows what the
 //! Mac can read.
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
@@ -132,9 +132,77 @@ pub struct Decoded {
     pub opaque: bool,
 }
 
-/// Decodes a side the first time it is drawn, on GPUI's background
-/// threads, keeping the outcome for every later frame.
-pub enum PictureLoader {}
+/// The GPUI asset cache keeps completed loads until explicitly removed.
+/// A picture belongs to the surfaces painting it, independent of how many
+/// documents are in the prepared diff cache. The same bytes may be on
+/// both sides, on adjacent revisions or visible in multiple windows.
+#[derive(Default)]
+struct Readers(HashMap<(Format, u64), usize>);
+
+impl gpui::Global for Readers {}
+
+#[derive(Default)]
+pub(super) struct Pictures(Vec<(Picture, bool)>);
+
+impl Pictures {
+    pub fn draw(
+        &mut self,
+        source: &Picture,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> Option<Result<Decoded, Undrawable>> {
+        self.claim(source, cx);
+        window.use_asset::<PictureLoader>(source, cx)
+    }
+
+    fn claim(&mut self, source: &Picture, cx: &mut App) {
+        // This list is only as long as the number of visible sides.
+        for (picture, seen) in &mut self.0 {
+            if picture.id == source.id && picture.format == source.format {
+                *seen = true;
+                return;
+            }
+        }
+        let readers = &mut cx.default_global::<Readers>().0;
+        *readers.entry((source.format, source.id)).or_default() += 1;
+        self.0.push((source.clone(), true));
+    }
+
+    pub fn finish_frame(&mut self, cx: &mut App) {
+        self.0.retain_mut(|(picture, seen)| {
+            if std::mem::take(seen) {
+                return true;
+            }
+            let key = (picture.format, picture.id);
+            let readers = &mut cx.global_mut::<Readers>().0;
+            let count = readers
+                .get_mut(&key)
+                .expect("this surface claimed the picture");
+            *count -= 1;
+            if *count == 0 {
+                readers.remove(&key);
+                // The claim owns the cache entry even if decoding is still
+                // pending. Drop the atlas tiles too, once GPUI has finished
+                // presenting any frame that still references them.
+                if let Some(Ok(decoded)) = cx.fetch_asset::<PictureLoader>(picture) {
+                    cx.drop_image(decoded.image, None);
+                }
+                cx.remove_asset::<PictureLoader>(picture);
+            }
+            false
+        });
+    }
+
+    pub fn clear(&mut self, cx: &mut App) {
+        for (_, seen) in &mut self.0 {
+            *seen = false;
+        }
+        self.finish_frame(cx);
+    }
+}
+
+/// Decodes visible sides on GPUI's background threads.
+enum PictureLoader {}
 
 impl Asset for PictureLoader {
     type Source = Picture;
@@ -375,6 +443,57 @@ mod tests {
             opaque: true,
         },
     ];
+
+    #[gpui::test]
+    fn only_the_last_surface_to_leave_a_picture_releases_its_pixels(cx: &mut gpui::TestAppContext) {
+        let picture = Picture::new(
+            format_for("image/png").unwrap(),
+            include_bytes!("fixtures/clear.png").to_vec(),
+        );
+        let mut first = Pictures::default();
+        let mut second = Pictures::default();
+        cx.update(|cx| {
+            first.claim(&picture, cx);
+            first.claim(&picture, cx);
+            first.finish_frame(cx);
+            assert_eq!(first.0.len(), 1);
+            assert!(cx.fetch_asset::<PictureLoader>(&picture).is_none());
+            second.claim(&picture, cx);
+            second.finish_frame(cx);
+            first.finish_frame(cx);
+            assert!(first.0.is_empty());
+            assert!(cx.has_asset::<PictureLoader>(&picture));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let decoded = cx.fetch_asset::<PictureLoader>(&picture).unwrap().unwrap();
+            let pixels = Arc::downgrade(&decoded.image);
+            drop(decoded);
+            second.claim(&picture, cx);
+            second.finish_frame(cx);
+            assert!(pixels.upgrade().is_some());
+            second.clear(cx);
+            assert!(pixels.upgrade().is_none());
+            assert!(!cx.has_asset::<PictureLoader>(&picture));
+            assert!(cx.global::<Readers>().0.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_during_decode_does_not_retain_an_unseen_result(cx: &mut gpui::TestAppContext) {
+        let picture = Picture::new(
+            format_for("image/gif").unwrap(),
+            include_bytes!("fixtures/anim.gif").to_vec(),
+        );
+        cx.update(|cx| {
+            let mut visible = Pictures::default();
+            visible.claim(&picture, cx);
+            assert!(cx.fetch_asset::<PictureLoader>(&picture).is_none());
+            visible.clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!cx.has_asset::<PictureLoader>(&picture)));
+    }
 
     #[gpui::test]
     fn every_format_the_backend_sends_previews(cx: &mut gpui::TestAppContext) {
