@@ -129,8 +129,9 @@ with `--workspace-dir` to also expose `request_checkout`. Pass the exact
 plain workspace `name`. The server refuses a moved head and chooses the
 path under the allowed folder. See [review checkout](cli.md#review-a-pr-or-mr-in-a-separate-workspace).
 
-1. Call `lanes` or `workspaces` to see recorded local work. For the
-   selected revision, call `review_status` and `review_notes`. A missing
+1. Call `overview` with `reviews: true` to see recorded stacks, this
+   agent's coverage, shared note counts and the next file to inspect.
+   For the selected revision, call `review_status` and `review_notes`. A missing
    revision means `@`. Supply `offset` and `limit` to page through the
    results. Continue with `next_offset` until it is null.
 2. Pass `commit_id` and `path` to `file_diff` with the same revision.

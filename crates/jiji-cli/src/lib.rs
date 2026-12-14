@@ -219,6 +219,8 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
     };
     match command {
         Command::Overview {
+            reviews,
+            agent,
             more,
             attention,
             filter,
@@ -238,6 +240,11 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
                             .split_whitespace()
                             .all(|q| lane.search_text().contains(q)))
             });
+            if reviews {
+                use jiji_core::review::Actor;
+                let actor = agent.map(Actor::Agent).unwrap_or(Actor::Human);
+                review::summarize_lanes(&vcs, &snapshot, &mut lanes, &actor.name()?)?;
+            }
             let mut text = String::new();
             for lane in &lanes {
                 let mut status = lane.attention.join(", ");
@@ -263,6 +270,23 @@ fn execute(cli: Cli, out: &mut Output) -> Result<i32> {
                         output::clean(&n.title),
                         output::clean(&n.bookmarks.join(" "))
                     ));
+                    if let Some(r) = &n.review {
+                        text.push_str(&format!(
+                            "    {} · {}/{} reviewed · {} changed · {} missing · \
+                             {} open {} ({} stale)\n",
+                            r.actor,
+                            r.reviewed,
+                            r.files,
+                            r.outdated,
+                            r.missing,
+                            r.open_notes,
+                            if r.open_notes == 1 { "note" } else { "notes" },
+                            r.stale_notes,
+                        ));
+                        if let Some(path) = &r.next_path {
+                            text.push_str(&format!("    next  {}\n", output::clean(path)));
+                        }
+                    }
                 }
                 for base in &lane.base {
                     text.push_str(&format!(

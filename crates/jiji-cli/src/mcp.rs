@@ -66,6 +66,11 @@ fn property(key: &str) -> Value {
         "limit" => json!({"type":"integer","minimum":1,"maximum":100,"default":30}),
         "offset" => json!({"type":"integer","minimum":0,"default":0}),
         "side" => json!({"type":"string","enum":["old","new"],"default":"new"}),
+        "reviews" => json!({
+            "type": "boolean",
+            "default": false,
+            "description": "Include this agent’s file coverage and shared note counts at each recorded change."
+        }),
         "reviewed" | "resolved" | "unreviewed" | "open" | "stale" => json!({"type":"boolean"}),
         "path" => {
             json!({"type":"string","description":"An exact repository-relative changed path returned by review_status."})
@@ -88,8 +93,13 @@ fn tool(name: &str, description: &str, required: &[&str], optional: &[&str], rea
 
 fn tools(args: &Args) -> Vec<Value> {
     let mut list = vec![
-        tool("overview","List local lanes with workspaces, base revisions and review attention flags.",
-            &[], &["offset","limit"],true),
+        tool(
+            "overview",
+            "List local lanes, workspaces, base revisions and optional local review progress.",
+            &[],
+            &["offset", "limit", "reviews"],
+            true,
+        ),
         tool("file_history","Follow a path through up to 10,000 recorded revisions. An offset skips newer matches.",
             &["path"],&["revision","offset","limit"],true),
         tool(
@@ -335,6 +345,9 @@ impl Server<'_> {
             let snap = vcs.backend.open(&vcs.path)?;
             let mut lanes = jiji_core::overview::lanes(&snap);
             let next = page(&mut lanes, offset, limit);
+            if args["reviews"] == true {
+                review::summarize_lanes(vcs, &snap, &mut lanes, &self.actor.name()?)?;
+            }
             return Ok(json!({"lanes":lanes,"next_offset":next,"truncated":snap.truncated}));
         }
         if matches!(name, "lanes" | "workspaces") {

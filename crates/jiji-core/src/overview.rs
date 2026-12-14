@@ -1,7 +1,11 @@
 //! Summarize mutable work without walking trees, loading diffs or touching
 //! a working copy. Node order and lane ownership come from one snapshot.
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
+use crate::review::{Progress, ReviewStore};
+use crate::{BackendError, RepoBackend};
 use crate::snapshot::{GraphNode, RepoSnapshot};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -22,6 +26,42 @@ pub struct Work {
     pub bookmarks: Vec<String>,
     pub attention: Vec<&'static str>,
     pub empty: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Progress>,
+}
+
+impl Work {
+    /// Use the same operation that named the lane, even if another
+    /// process has since rewritten this change. Never snapshot a checkout.
+    pub fn read_review(
+        &self,
+        backend: &dyn RepoBackend,
+        path: &Path,
+        operation: &str,
+        store: &ReviewStore,
+        owner: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Progress>, BackendError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if operation.is_empty() || self.commit_id.is_empty() {
+            return Err(BackendError::StalePreview);
+        }
+        let reader = backend
+            .paged_diff(path, operation, None, &self.id, false)?
+            .ok_or_else(|| {
+                BackendError::SnapshotFailed("Local review is unavailable here.".into())
+            })?;
+        let found = reader.review_progress(store, owner, cancel)?;
+        if found
+            .as_ref()
+            .is_some_and(|s| !s.commit_id.starts_with(&self.commit_id))
+        {
+            return Err(BackendError::StalePreview);
+        }
+        Ok(found)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -66,7 +106,17 @@ fn entry(n: &GraphNode, checkout: bool) -> Work {
         bookmarks: n.bookmarks.clone(),
         attention,
         empty: n.is_empty,
+        review: None,
     }
+}
+
+pub fn recorded_operation(snapshot: &RepoSnapshot) -> Option<&str> {
+    snapshot
+        .operations
+        .iter()
+        .find(|op| op.is_current)
+        .or_else(|| snapshot.operations.first())
+        .map(|op| op.id.as_str())
 }
 
 pub fn lanes(snapshot: &RepoSnapshot) -> Vec<Lane> {

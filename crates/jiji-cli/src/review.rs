@@ -106,6 +106,25 @@ pub(super) fn load(vcs: &LocalVcs, revision: &str) -> Result<(ReviewStore, Docum
     Ok((store, doc, status))
 }
 
+/// Overview always reads the recorded versions, unlike a command that
+/// explicitly snapshots the working copy to review or split a revision.
+pub(super) fn summarize_lanes(
+    vcs: &LocalVcs,
+    snapshot: &jiji_core::RepoSnapshot,
+    lanes: &mut [jiji_core::overview::Lane],
+    owner: &str,
+) -> Result<()> {
+    let operation = jiji_core::overview::recorded_operation(snapshot)
+        .ok_or(jiji_core::BackendError::StalePreview)?;
+    let store = ReviewStore::new(&jiji_forge::prefs::data_dir());
+    let cancel = AtomicBool::new(false);
+    for change in lanes.iter_mut().flat_map(|lane| &mut lane.changes) {
+        change.review =
+            change.read_review(&vcs.backend, &vcs.path, operation, &store, owner, &cancel)?;
+    }
+    Ok(())
+}
+
 fn format_status(status: &Status, owner: &str) -> String {
     let mut text = format!(
         "{}  {}  review {} · {owner} · {}/{} files reviewed\n",

@@ -168,6 +168,99 @@ fn mcp(dir: &tempfile::TempDir, options: &[&str], messages: &[Value]) -> Vec<Val
 }
 
 #[test]
+fn overview_reviews_are_explicit_pinned_to_the_graph_and_separate_by_actor() {
+    use serde_json::json;
+
+    let dir = fixture();
+    let root = dir.path();
+    let read = |args: &[&str]| -> Value {
+        let status = run(root, args);
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        serde_json::from_slice(&status.stdout).unwrap()
+    };
+    let overview = |args: &[&str]| -> Value {
+        let result = Command::new(env!("CARGO_BIN_EXE_jiji"))
+            .args(["--json", "-R"])
+            .arg(root.join("with spaces"))
+            .arg("overview")
+            .args(args)
+            .env("JJ_CONFIG", root.join("config.toml"))
+            .env("JIJI_DATA_DIR", root.join("data"))
+            .env("JIJI_OFFLINE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let first = read(&[]);
+    let start = overview(&["--reviews"]);
+    let untouched = &start["lanes"][0]["changes"][0]["review"];
+    assert_eq!(untouched["files"], 2);
+    assert_eq!(untouched["version"], 0);
+    assert_eq!(untouched["next_path"], "one file");
+    assert!(!root.join("data/reviews").exists());
+
+    read(&["mark", "one file"]);
+    read(&["mark", "two", "--agent", "audit"]);
+    read(&["note", "one file", "-m", "Recheck", "--hunk", "1"]);
+    std::fs::write(root.join("with spaces/one file"), "new contents\n").unwrap();
+
+    let plain = overview(&[]);
+    assert!(plain["lanes"][0]["changes"][0].get("review").is_none());
+    let human = overview(&["--reviews"]);
+    let before = &human["lanes"][0]["changes"][0]["review"];
+    assert_eq!(before["commit_id"], first["commit_id"]);
+    assert_eq!(before["actor"], "human");
+    assert_eq!(before["reviewed"], 1);
+    assert_eq!(before["next_path"], "two");
+    assert_eq!(before["open_notes"], 1);
+    assert_eq!(before["stale_notes"], 0);
+    let reply = mcp(
+        &dir,
+        &["--read-only"],
+        &[json!({
+            "method":"tools/call", "params":{"name":"overview","arguments":{"reviews":true}}
+        })],
+    );
+    let agent = &reply[0]["result"]["structuredContent"]["lanes"][0]["changes"][0]["review"];
+    assert_eq!(agent["actor"], "agent:audit", "{reply:?}");
+    assert_eq!(agent["next_path"], "one file");
+    assert_eq!(agent["reviewed"], 1);
+    assert_eq!(agent["open_notes"], 1);
+    let cli = overview(&["--reviews", "--agent", "audit"]);
+    assert_eq!(&cli["lanes"][0]["changes"][0]["review"], agent);
+
+    // Only an explicit snapshot incorporates the changed file.
+    let next = read(&[]);
+    let updated = overview(&["--reviews"]);
+    let now = &updated["lanes"][0]["changes"][0]["review"];
+    assert_eq!(now["commit_id"], next["commit_id"]);
+    assert_eq!(now["reviewed"], 0);
+    assert_eq!(now["outdated"], 1);
+    assert_eq!(now["stale_notes"], 1);
+    assert_eq!(now["next_path"], "one file");
+
+    read(&["mark", "one file"]);
+    read(&["split", "-m", "Separate the edits"]);
+    let split = overview(&["--reviews"]);
+    let changes = split["lanes"][0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{split}");
+    assert!(changes.iter().all(|n| n["review"]["files"] == 1));
+    assert_ne!(
+        changes[0]["review"]["commit_id"],
+        changes[1]["review"]["commit_id"]
+    );
+}
+
+#[test]
 fn mcp_uses_the_cli_ledger_and_checks_attribution_versions_and_destinations() {
     use serde_json::json;
     let dir = fixture();

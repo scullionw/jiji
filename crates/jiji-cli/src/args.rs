@@ -37,6 +37,12 @@ pub enum Command {
         /// Show only lanes with conflicts, stale state, missing descriptions or work behind trunk
         #[arg(long)]
         attention: bool,
+        /// Read local review progress for each matching change at the recorded operation
+        #[arg(long)]
+        reviews: bool,
+        /// Show marks from a named agent with --reviews (default is the human reviewer)
+        #[arg(long, requires = "reviews")]
+        agent: Option<String>,
         /// Match a title, id, workspace, base, bookmark or status
         filter: Option<String>,
     },

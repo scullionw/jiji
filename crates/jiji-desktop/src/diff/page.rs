@@ -1,7 +1,7 @@
 //! Content windows for a continuous diff. Every path always has a header.
 //! Budgeted reads materialize hunks near the reader on the background pool.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use jiji_core::reader::Reader;
@@ -54,13 +54,9 @@ impl Page {
         expansion: &Expansion,
         cancelled: &AtomicBool,
     ) -> Result<Option<Prepared>, BackendError> {
-        if cancelled.load(Ordering::Relaxed) {
+        let Some(reader) = self.reader.clone().resolve_with_cancel(cancelled)? else {
             return Ok(None);
-        }
-        let reader = self.reader.clone().resolve_renames()?;
-        if cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
+        };
         let provisional = self.reader.renames_pending();
         let n = reader.file_count();
         let at = if provisional {

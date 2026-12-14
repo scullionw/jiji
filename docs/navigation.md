@@ -102,8 +102,13 @@ Rebase and Abandon open plans for the selected change or the whole stack when it
 Jiji checks the stack again before showing a multi-change plan.
 
 Run `jiji overview [FILTER] [--attention] [--more 1000] [--json]` for
-one repository. MCP's `overview` tool returns the same recorded lane
-summaries with optional `offset` and `limit`.
+one repository. Add `--reviews` for human review progress, or
+`--reviews --agent NAME` for a particular agent. These flags read the
+recorded revisions without snapshotting working copies. The JSON includes
+the full commit ID, ledger version, coverage, lost marks, open and stale
+note counts, and next pending path for each matching change. MCP's
+`overview` tool accepts `offset`, `limit` and `reviews`. When requested,
+coverage is for the agent named at server startup.
 
 ## Drag in the graph
 

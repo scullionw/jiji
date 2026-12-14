@@ -2,7 +2,7 @@
 //! change. Include terminal newlines and unmodified context, omit offsets.
 use jj_lib::content_hash::blake2b_hash;
 use sha2::{Digest, Sha256};
-use crate::review::{Document, Fingerprint, Patch};
+use crate::review::{Document, Fingerprint, Patch, Progress, ReviewStore};
 use super::*;
 
 fn kind(value: &MergedTreeValue) -> u8 {
@@ -43,40 +43,80 @@ fn key(h: &hunks::LineHunk<'_>) -> Fingerprint {
 }
 
 impl DiffSession {
-    /// A review is always of one revision against its actual parent tree.
-    /// A cancelled preparation never exposes a partial list of decisions.
+    /// Keep the overview cheap on an untouched stack. With no ledger the
+    /// path count and next file are known without hashing a single hunk.
+    pub(crate) fn review_progress(
+        self: &Arc<Self>,
+        store: &ReviewStore,
+        owner: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Progress>, BackendError> {
+        let Some(reader) = self.resolve_with_cancel(cancel)? else {
+            return Ok(None);
+        };
+        let doc = reader.review_header()?;
+        if !store.has_review(&doc)? {
+            return Ok(Some(Progress {
+                actor: owner.to_owned(),
+                commit_id: doc.commit_id,
+                files: reader.file_count(),
+                next_path: reader.path(0).map(str::to_owned),
+                ..Progress::default()
+            }));
+        }
+        reader
+            .fingerprints(doc, cancel)?
+            .map(|doc| store.status(&doc).map(|s| s.progress(owner)))
+            .transpose()
+    }
+
     pub fn review_document(
         self: &Arc<Self>,
         cancel: &AtomicBool,
     ) -> Result<Option<Document>, BackendError> {
+        let Some(reader) = self.resolve_with_cancel(cancel)? else {
+            return Ok(None);
+        };
+        reader.fingerprints(reader.review_header()?, cancel)
+    }
+
+    /// A review is always of one revision against its actual parent tree.
+    fn review_header(&self) -> Result<Document, BackendError> {
         if self.inputs.from.is_some() || self.inputs.mode != LineCompareMode::Exact {
             return Err(BackendError::MutationFailed(
                 "Review this change against its parent with whitespace shown.".into(),
             ));
         }
-        let reader = self.resolve_renames()?;
         let (root, _) =
-            reader.inputs.cache.as_ref().ok_or_else(|| {
+            self.inputs.cache.as_ref().ok_or_else(|| {
                 BackendError::OpenFailed("No workspace for this review.".to_string())
             })?;
         let loader = DefaultWorkspaceLoaderFactory
             .create(root)
             .map_err(snapshot_err)?;
+        Ok(Document {
+            workspace: root.to_path_buf(),
+            repository: loader.repo_path().canonicalize().map_err(snapshot_err)?,
+            commit_id: self.commit_id(),
+            change_id: self.change_id(),
+            files: Vec::new(),
+        })
+    }
+
+    fn fingerprints(
+        &self,
+        mut doc: Document,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Document>, BackendError> {
         let blobs = Blobs::default();
-        let mut files = Vec::with_capacity(reader.entries.len());
-        for entry in &reader.entries {
+        doc.files.reserve(self.entries.len());
+        for entry in &self.entries {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(None);
             }
-            files.push(reader.review_patch(entry, &blobs)?);
+            doc.files.push(self.review_patch(entry, &blobs)?);
         }
-        Ok(Some(Document {
-            workspace: root.to_path_buf(),
-            repository: loader.repo_path().canonicalize().map_err(snapshot_err)?,
-            commit_id: reader.commit_id(),
-            change_id: reader.change_id(),
-            files,
-        }))
+        Ok((!cancel.load(Ordering::Relaxed)).then_some(doc))
     }
 
     fn review_patch(&self, entry: &Entry, blobs: &Blobs) -> Result<Patch, BackendError> {

@@ -141,6 +141,22 @@ impl File {
     }
 }
 
+/// Compact view of one local review. File coverage and lost decisions
+/// belong to the requested actor. Notes and absent paths are shared.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub actor: String,
+    pub commit_id: String,
+    pub version: u64,
+    pub files: usize,
+    pub reviewed: usize,
+    pub outdated: usize,
+    pub missing: usize,
+    pub open_notes: usize,
+    pub stale_notes: usize,
+    pub next_path: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Status {
     pub commit_id: String,
@@ -152,6 +168,37 @@ pub struct Status {
 }
 
 impl Status {
+    pub fn progress(&self, owner: &str) -> Progress {
+        let mut progress = Progress {
+            actor: owner.to_owned(),
+            commit_id: self.commit_id.clone(),
+            version: self.version,
+            files: self.files.len(),
+            missing: self.missing_paths.len(),
+            ..Progress::default()
+        };
+        let mut first_pending = None;
+        let mut first_changed = None;
+        for file in &self.files {
+            let reviewed = file.reviewed_by(owner);
+            let changed = file.outdated.iter().any(|s| s == owner);
+            progress.reviewed += usize::from(reviewed);
+            progress.outdated += usize::from(changed);
+            if !reviewed {
+                first_pending.get_or_insert(&file.path);
+                if changed {
+                    first_changed.get_or_insert(&file.path);
+                }
+            }
+        }
+        progress.next_path = first_changed.or(first_pending).cloned();
+        for note in self.notes.iter().filter(|note| !note.resolved) {
+            progress.open_notes += 1;
+            progress.stale_notes += usize::from(note.state == NoteState::Stale);
+        }
+        progress
+    }
+
     pub fn reviewed(&self, owner: &str) -> usize {
         self.files.iter().filter(|f| f.reviewed_by(owner)).count()
     }
@@ -547,6 +594,10 @@ impl ReviewStore {
         self.dir
             .join(format!("{id:x}"))
             .join(format!("{}.json", doc.change_id))
+    }
+
+    pub(crate) fn has_review(&self, doc: &Document) -> Result<bool, BackendError> {
+        self.location(doc).try_exists().map_err(storage)
     }
 
     fn read(&self, doc: &Document) -> Result<Ledger, BackendError> {
