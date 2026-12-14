@@ -109,6 +109,16 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
     use gpui::AppContext as _;
     use std::time::Duration;
 
+    // Placement fits the native window to the display, which can be just
+    // 1024 points wide on CI. Give every hidden window the same content
+    // size before the script starts. Later `resize` steps still take effect.
+    let _ = cx.update_window(window, |_, window, _| {
+        let size = crate::shell::placement::DEFAULT_SIZE;
+        if window.viewport_size() != size {
+            window.resize(size);
+        }
+    });
+
     let clock = clock::Clock::configured();
     cx.spawn(async move |cx| {
         while let Some(demand) = cx.update(|cx| FrameDemand::of(window, cx)) {

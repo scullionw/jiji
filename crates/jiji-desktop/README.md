@@ -80,8 +80,10 @@ JIJI_SCRIPT="wait=1500;rclick=200,150;key=down;shot=/tmp/menu.png" \
 
 `click`, `dclick`, `rclick`, `move`, `drag`, `press`/`hold`/`release` (a drag
 in parts), `scroll`, `key`, `type`, `wait`, `shot`, `a11y`, `resize`,
-`motion=on`, `quit`; prefixes `shift-`, `alt-`, `cmd-`. Coordinates are
-window points; screenshots are at the display's scale. A `key` is pressed
+`motion=on`, `quit`; prefixes `shift-`, `alt-`, `cmd-`. Each headless window
+starts at 1280 × 820 points, even on a smaller display. `resize=W,H`
+changes that size for subsequent steps. Coordinates are window points
+and screenshots use the display's scale. A `key` is pressed
 and released, as a keyboard does it: Space and Return press a focused
 control on the release.
 

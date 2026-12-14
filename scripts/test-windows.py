@@ -50,7 +50,11 @@ def check(root, binary, windowed):
     def tree(name):
         path = root / (name + ".json")
         assert path.is_file(), name
-        return json.loads(path.read_text())
+        snapshot = json.loads(path.read_text())
+        # Scripted clicks must land at the same coordinates on small CI displays.
+        size = snapshot["frame"]["viewport_size"]
+        assert size == {"width": 1280, "height": 820}, (name, size)
+        return snapshot
 
     def title(name):
         return tree(name)["frame"]["window_title"]
