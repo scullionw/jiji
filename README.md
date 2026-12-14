@@ -42,6 +42,8 @@ and ⌘/ to look up shortcuts. On Linux and Windows use Ctrl in place of ⌘.
 Choose **Walk through landing a stack** from the welcome screen or the
 command palette, or run [`jiji demo`](docs/cli.md#try-a-stack-offline).
 Follow a two-request stack from a failed check to a verified landing.
+Press ← or → to step through the run and ↑ or ↓ to inspect either patch.
+On the first step, press O to see the original mixed change.
 The walkthrough uses Git on PATH and a fresh local remote. Pull requests
 and CI are simulated. Your current tab and any Metro edits stay intact.
 

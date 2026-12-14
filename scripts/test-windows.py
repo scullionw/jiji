@@ -89,14 +89,29 @@ def check(root, binary, windowed):
     exercise("a11y=first-after.json", "window=2", "a11y=second-after.json",
              "window=1", "key=cmd-shift-w", "wait=600", "window=1", "key=cmd-k",
              "type=walkthrough", "key=enter", "wait=8500", "a11y=split.json",
-             "key=right", "key=right", "a11y=failing.json", "key=right", "key=right",
-             "key=right", "a11y=done.json", "key=left", "a11y=back.json", "key=escape",
+             "key=o", "a11y=before.json", "key=up", "a11y=tip.json", "key=down",
+             "a11y=bottom.json", "key=right", "key=right", "a11y=failing.json",
+             "key=right", "a11y=fix.json", "key=right", "key=right", "a11y=done.json",
+             "key=left", "a11y=back.json", "key=escape",
              "a11y=survived.json")
     assert a.name in title("first-after") and b.name in title("second-after")
     contains("split", "1 of 6. Split")
+    contains("before", "Showing Original mixed change")
+    contains("tip", "Showing Pad single-digit minutes")
+    contains("tip", "padStart")
+    contains("bottom", "Showing Run trams through midnight")
+    contains("bottom", "LAST = 24")
     contains("failing", "3 of 6. Catch")
+    contains("failing", "Failing")
+    contains("fix", "Passing")
+    contains("fix", "nextDeparture(1441)")
     contains("done", "6 of 6. Verify")
     contains("back", "5 of 6. Land")
+    for step, expected in [("done", "#2"), ("back", "#1")]:
+        labels = [node["aria"].get("label", "") for node in tree(step)["nodes"].values()
+                  if node.get("aria", {}).get("role") == "Button"]
+        main = [label for label in labels if label.endswith(" · main")]
+        assert len(main) == 1 and expected in main[0] and "Landed" in main[0], main
     assert b.name in title("survived") and tabs() == [[b.name]], tabs()
     for dest in (a, b):
         assert (dest / "line.txt").read_text() == f"Stops near {dest.name}\n"

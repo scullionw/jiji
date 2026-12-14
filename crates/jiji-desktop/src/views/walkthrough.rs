@@ -1,5 +1,7 @@
-//! A run of the CLI's isolated Metro walkthrough. The only state this
-//! view owns is the job and its report. No edits touch the active tab.
+//! A run of the CLI's isolated Metro walkthrough. Its changes are frozen
+//! in the worker's report. The viewer never reads the active tab.
+mod stack;
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -9,6 +11,10 @@ use gpui::{div, prelude::*, px, AnyView, App, Context, FontWeight, KeyDownEvent,
 use jiji_cli::DemoReport;
 
 use super::dialog;
+use crate::diff::{
+    model::{Prepared, CODE_SIZE},
+    view::DiffSurface,
+};
 use crate::theme::{theme, TEXT_HEAD, TEXT_M, TEXT_S};
 use crate::ui::{btn, focus::Trap, h_flex, v_flex, wrapped, NodeExt as _};
 
@@ -16,6 +22,9 @@ struct Walkthrough {
     cancel: Arc<AtomicBool>,
     report: Option<Result<DemoReport, String>>,
     step: usize,
+    /// Bottom (0) or top (1) in landing order. None shows the mixed edit.
+    selected: Option<usize>,
+    surface: gpui::Entity<DiffSurface>,
     scroll: ScrollHandle,
     trap: Trap,
 }
@@ -35,6 +44,7 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             let result = task.await;
             let _ = this.update(cx, |view, cx| {
                 view.report = Some(result);
+                view.select(Some(0), cx);
                 cx.notify();
             });
         })
@@ -45,6 +55,12 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
             cancel,
             report: None,
             step: 0,
+            selected: None,
+            surface: cx.new(|cx| {
+                let mut surface = DiffSurface::new(false, cx);
+                surface.set_text_layout(true, CODE_SIZE, cx);
+                surface
+            }),
             scroll: ScrollHandle::new(),
             trap,
         }
@@ -53,6 +69,42 @@ pub fn build(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 impl Walkthrough {
+    fn select(&mut self, pick: Option<usize>, cx: &mut Context<Self>) {
+        let Some(Ok(report)) = &self.report else {
+            return;
+        };
+        let diff = match pick {
+            None if self.step == 0 => &report.original,
+            None => return,
+            Some(index) => &report.steps[self.step].changes[index].diff,
+        };
+        // Follow the actual edit through the split and the test fix.
+        // Keep the other files in the same scrollable document.
+        let path = if self.step == 3 && pick == Some(0) {
+            "schedule.test.js"
+        } else {
+            "schedule.js"
+        };
+        let file = diff
+            .files
+            .iter()
+            .position(|f| f.path == path)
+            .unwrap_or_default();
+        let prepared = Prepared::new(Arc::new(diff.clone()));
+        self.selected = pick;
+        self.surface.update(cx, |surface, cx| {
+            surface.set_doc(&prepared, false, cx);
+            surface.scroll_to_file(file, cx);
+        });
+        cx.notify();
+    }
+
+    fn toggle_original(&mut self, cx: &mut Context<Self>) {
+        if self.step == 0 {
+            self.select(self.selected.is_none().then_some(0), cx);
+        }
+    }
+
     fn step_by(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(Ok(report)) = &self.report else {
             return;
@@ -61,7 +113,8 @@ impl Walkthrough {
         if index != self.step && index < report.steps.len() {
             self.step = index;
             self.scroll.set_offset(Default::default());
-            cx.notify();
+            // Focus the failing request until the fix, then the rebased tip.
+            self.select(Some(usize::from(matches!(index, 1 | 4 | 5))), cx);
         }
     }
 }
@@ -69,6 +122,9 @@ impl Walkthrough {
 impl Render for Walkthrough {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let viewport = window.viewport_size();
+        let width = (f32::from(viewport.width) - 72.).min(992.);
+        let height = (f32::from(viewport.height) * 0.84 - 306.).clamp(238., 362.);
         let mut bar = dialog::heading("Metro   ·   Offline walkthrough", cx);
         let mut body = v_flex()
             .flex_shrink_0()
@@ -81,11 +137,22 @@ impl Render for Walkthrough {
                 bar = bar.child(
                     btn("walk-stop", "Cancel").on_click(|_, window, cx| dialog::close(window, cx)),
                 );
-                body=body.child(div().id("walk-progress").status("Running the Metro walkthrough")
-                        .text_size(px(TEXT_HEAD)).font_weight(FontWeight::SEMIBOLD)
-                        .child("Publishing and landing two local branches…"))
-                    .child(wrapped("Metro is adding a midnight tram. A single change also fixes how the timetable displays minutes. Jiji will split the work, catch an outdated test and land the stack."))
-                    .child(div().text_color(t.text2).child(wrapped("Your repositories stay untouched. You can cancel at any time.")));
+                body = body
+                    .child(
+                        div()
+                            .id("walk-progress")
+                            .status("Running the Metro walkthrough")
+                            .text_size(px(TEXT_HEAD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Publishing and landing two local branches…"),
+                    )
+                    .child(wrapped(
+                        "Metro is adding a midnight tram and fixing the timetable. Jiji will \
+                         split the work, catch an outdated test and land the stack.",
+                    ))
+                    .child(div().text_color(t.text2).child(wrapped(
+                        "Your repositories stay untouched. You can cancel at any time.",
+                    )));
             }
             Some(Err(message)) => {
                 body = body.child(
@@ -147,9 +214,12 @@ impl Render for Walkthrough {
                     )
                     .child(
                         div()
+                            // Keep Next in the same place on a one-line step.
+                            .min_h(px(TEXT_M * 3.))
                             .line_height(gpui::relative(1.5))
                             .child(wrapped(step.body.clone())),
                     )
+                    .child(self.stack(report, width, height, cx))
                     .child(details);
             }
         }
@@ -167,20 +237,22 @@ impl Render for Walkthrough {
                 )))
                 .child(div().font_family(t.mono.clone()).child("jiji demo")),
         );
-        let panel = dialog::panel(bar, body, &self.scroll, window, cx).on_key_down(cx.listener(
-            |view, event: &KeyDownEvent, _, cx| {
+        let panel = dialog::panel(bar, body, &self.scroll, window, cx)
+            .w(px(width))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.modifiers != Default::default() {
                     return;
                 }
-                let by = match event.keystroke.key.as_str() {
-                    "left" => -1,
-                    "right" => 1,
+                match event.keystroke.key.as_str() {
+                    "left" => view.step_by(-1, cx),
+                    "right" => view.step_by(1, cx),
+                    "up" => view.select(Some(1), cx),
+                    "down" => view.select(Some(0), cx),
+                    "o" if view.step == 0 => view.toggle_original(cx),
                     _ => return,
-                };
+                }
                 cx.stop_propagation();
-                view.step_by(by, cx);
-            },
-        ));
+            }));
         dialog::show(panel, &self.trap, cx)
     }
 }

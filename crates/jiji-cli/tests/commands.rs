@@ -234,6 +234,7 @@ fn offline_walkthrough_restacks_two_real_git_branches_in_a_private_home() {
         assert_eq!(id(4) == id(5), i == 0);
     }
     assert!(report.steps[2].evidence[0].contains("failing"));
+    assert!(report.steps[2].evidence[0].contains("nextDeparture(1440), null"));
     assert_eq!(report.checkpoints, ["blocked", "restacked", "done"]);
     assert_eq!(report.commits.len(), 3);
     for (i, sha) in report.commits.iter().enumerate() {

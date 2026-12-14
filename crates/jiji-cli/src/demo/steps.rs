@@ -111,8 +111,8 @@ fn split(ws: &Workspace) -> Result<(DemoReport, String, String)> {
     b.new_change(root, &upper)?;
     report.add(
         "Split a mixed change",
-        "Two edits shared schedule.js. Jiji marked the new hours and the README as reviewed, \
-         then split them into the lower change. The time formatting stayed on top.",
+        "Two edits shared schedule.js. Jiji split the reviewed hours and README into the \
+         lower change. The formatting fix stayed on top.",
         vec![format!("{lower}   {HOURS}"), format!("{upper}   {FORMAT}")],
         [local(ws, &lower, HOURS)?, local(ws, &upper, FORMAT)?],
     );
@@ -202,13 +202,18 @@ pub(super) fn walk() -> Result<DemoReport> {
             && !why.is_empty(),
         "Expected auto-land to wait for the failing check.",
     )?;
+    let tests = origin.read(&one.head_commit, "schedule.test.js")?;
+    let assertion = tests
+        .lines()
+        .find(|line| line.contains("nextDeparture(1440)"))
+        .ok_or_else(|| Error::new("demo_failed", "Missing the midnight check."))?;
     report.checkpoints.push("blocked".into());
     report.add(
         "Catch a failing check",
         "Auto-land starts at the bottom. The old test still expects no tram at midnight. The \
          watcher saves its progress and leaves main alone.",
         vec![
-            why[0].clone(),
+            format!("{}    schedule.test.js    {assertion}", why[0]),
             format!("main   {}   unchanged", short(&start)),
         ],
         published(&ws)?,
@@ -227,8 +232,8 @@ pub(super) fn walk() -> Result<DemoReport> {
     )?;
     report.add(
         "Fix the lower change",
-        "Updating schedule.test.js in #1 rebases the formatting change on top. Publishing \
-         again updates both requests. Their numbers stay the same, their commits change.",
+        "Fix the test in #1 and jj rebases #2. Publishing again updates both requests. \
+         Their numbers stay the same and their commit IDs change.",
         [&first, &second]
             .map(|p| {
                 format!(
@@ -261,8 +266,8 @@ pub(super) fn walk() -> Result<DemoReport> {
     report.checkpoints.push("restacked".into());
     report.add(
         "Land the first request",
-        "Jiji resumes the saved job, verifies the first squash on main and rebases #2 onto it. \
-         After pushing and retargeting #2, the watcher waits for checks on the new commit.",
+        "Jiji resumes, verifies the first squash on main and rebases #2 onto it. The watcher \
+         checks the new head after Jiji pushes it and changes the base.",
         vec![
             format!("#1   landed on main    {}", short(&middle)),
             format!(
