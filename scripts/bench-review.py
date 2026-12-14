@@ -56,6 +56,30 @@ class Frame(NamedTuple):
     paint_start: int
 
 
+def record_input(rows, events, stage, start, end, draw=None, marker=None):
+    """Keep the event offsets for the same frame the verifier accepted."""
+    if rows is None:
+        return
+    # Tick timing precedes the headless demand check and callbacks. A
+    # previous draw without a fresh tick must not be charged to this one.
+    gap = None
+    if draw:
+        last = next((e for e in reversed(events)
+                     if e.at <= draw.start and e.name in ("tick", "draw")), None)
+        if last and last.name == "tick":
+            gap = draw.start - last.at
+    rows.append({
+        "stage": stage,
+        "start_us": start,
+        "marker": marker.name if marker else None,
+        "to_marker_us": marker.at - start if marker else None,
+        "to_draw_start_us": draw.start - start if draw else None,
+        "tick_to_draw_start_us": gap,
+        "draw_us": draw.duration if draw else None,
+        "total_us": end - start,
+    })
+
+
 def read_trace(stderr, timings):
     events, draws = [], []
     grammars = {}
@@ -119,7 +143,7 @@ def syntax_paint(events, rev, start=0, end=math.inf):
     return None
 
 
-def check_jump(stderr, case, targets, timings, hold_ms=None):
+def check_jump(stderr, case, targets, timings, hold_ms=None, *, details=None):
     """One unvisited diff. The two newer changes must leave it out of the cache."""
     target, initial = targets
     events, draws = read_trace(stderr, timings)
@@ -147,9 +171,10 @@ def check_jump(stderr, case, targets, timings, hold_ms=None):
         if (len(requests) != 1 or requests[0] < click
                 or any(e.at < click and e.name in ("shown", "paint") for e in change)):
             raise RuntimeError(f"{case} must select {target} only on release")
-    shown = next((e.at for e in change if e.name == "shown" and e.at >= max(click, read[0])), None)
-    if shown is None:
+    marker = next((e for e in change if e.name == "shown" and e.at >= max(click, read[0])), None)
+    if marker is None:
         raise RuntimeError(f"{case} never installed {target}")
+    shown = marker.at
     # A provisional rename list is useful, but has no hunks yet.
     # A worker completing before the render of an already scheduled
     # frame can supply its diff. Require installation before the surface
@@ -158,6 +183,10 @@ def check_jump(stderr, case, targets, timings, hold_ms=None):
                  and d.paint_start >= shown and d.lines), None)
     if draw is None:
         raise RuntimeError(f"{case} never drew the requested hunks for {target}")
+    if presses and not presses[0].value:
+        record_input(details, events, "jump_total", start, draw.at, draw, marker)
+    else:
+        record_input(details, events, "jump_input", click, draw.at, draw, marker)
     append(timings, "jump_install", shown - click)
     append(timings, "jump_draw", draw.duration)
     append(timings, "jump_input", draw.at - click)
@@ -168,7 +197,7 @@ def check_jump(stderr, case, targets, timings, hold_ms=None):
         append(timings, "jump_syntax", styled - click)
 
 
-def check_trace(stderr, case, targets, timings):
+def check_trace(stderr, case, targets, timings, *, details=None):
     events, draws = read_trace(stderr, timings)
     inputs = [e for e in events if e.name in ("down", "up", "expand", "scroll", "wrap", "resize", "type")]
     stack = case == "stack"
@@ -215,6 +244,7 @@ def check_trace(stderr, case, targets, timings):
     for i, key in enumerate(inputs):
         end = inputs[i + 1].at if i + 1 < len(inputs) else math.inf
         during = [e for e in events if key.at <= e.at < end]
+        marker = None
         laid_out = 0
         if case in WRAPPED and key.name in ("wrap", "resize"):
             measured = next((e for e in during if e.name == "wrap-start" and e.rev == working), None)
@@ -222,6 +252,7 @@ def check_trace(stderr, case, targets, timings):
                             and e.name == "wrap-end" and e.rev == working and e.value > 1000), None)
             if not wrapped:
                 raise RuntimeError(f"{case} didn't lay out continuation rows on {key.name}")
+            marker = wrapped
             laid_out = wrapped.at
             append(timings, key.name + "_layout", wrapped.at - measured.at)
         if key.name in ("down", "up"):
@@ -250,6 +281,8 @@ def check_trace(stderr, case, targets, timings):
                 append(timings, "cached_install", ready.at - key.at)
                 append(timings, "cached_draw", draw.duration)
                 append(timings, "cached_input", draw.at - key.at)
+            stage = "burst_last" if stack else "cached_input"
+            record_input(details, events, stage, key.at, draw.at, draw, ready)
         elif key.name == "resize":
             # macOS can deliver a resize-triggered draw outside the pump.
             # Stop on the actual resize, before the script restores the
@@ -261,6 +294,7 @@ def check_trace(stderr, case, targets, timings):
                 raise RuntimeError(f"{case} did not paint the resized viewport")
             append(timings, "resize_to_diff", paint.at - render.at)
             append(timings, "resize_input", paint.at - key.at)
+            record_input(details, events, "resize_input", key.at, paint.at, marker=render)
         else:
             after = key.at
             if key.name == "type":
@@ -270,6 +304,7 @@ def check_trace(stderr, case, targets, timings):
                                  and e.name == "find-end"), None)
                 if not finished:
                     raise RuntimeError(f"{case} didn't search for the complete query")
+                marker = finished
                 after = finished.at
                 if case == "unicode" and finished.value != 1:
                     raise RuntimeError("Find missed the final word on the Unicode line")
@@ -288,7 +323,9 @@ def check_trace(stderr, case, targets, timings):
                     raise RuntimeError(f"{case} did not advance after scrolling")
                 scroll_y = draw.y
             append(timings, key.name + "_draw", draw.duration)
-            append(timings, key.name + "_input", draw.at - key.at)
+            stage = key.name + "_input"
+            append(timings, stage, draw.at - key.at)
+            record_input(details, events, stage, key.at, draw.at, draw, marker)
 
 
 def check_clock(stderr, clock, hz, timings):

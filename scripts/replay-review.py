@@ -10,10 +10,13 @@ import sys
 BENCH = runpy.run_path(str(Path(__file__).with_name("bench-review.py")))
 
 
-def replay(report, traces):
+def replay(report, traces, *, interactions=None):
     """Rebuild the timing samples in run order and compare every summary."""
     if not report or not set(report) <= set(BENCH["ALL_CASES"]):
         raise ValueError("Expected a nonempty report using known fixtures")
+    if interactions is not None and traces is None:
+        raise ValueError("Interaction timings need a desktop trace directory")
+    collected = []
     expected = set()
     for case, row in report.items():
         samples = row["samples_us"]
@@ -40,7 +43,10 @@ def replay(report, traces):
                 trace = path.read_text()
                 if "frame_clock" in row:
                     BENCH["check_clock"](trace, row["frame_clock"], row["frame_hz"], values)
-                check(trace, case, samples["targets"], values, **options)
+                details = [] if interactions is not None else None
+                check(trace, case, samples["targets"], values, details=details, **options)
+                if details is not None:
+                    collected.extend({"trace": path.name, **detail} for detail in details)
             # /usr/bin/time is outside the event stream. Check the number
             # of RSS samples and their arithmetic against the raw JSON.
             if "peak_MiB" in row["raw"]:
@@ -57,6 +63,10 @@ def replay(report, traces):
             raise ValueError(f"{case} summary differs from the samples")
     if traces is not None and set(traces.glob("*.csv")) != expected:
         raise ValueError("Unexpected traces without a matching case")
+    if interactions is not None:
+        if not collected:
+            raise ValueError("No desktop inputs in the report")
+        interactions.extend(collected)
     return len(expected)
 
 
@@ -64,15 +74,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="JSON file saved with --output")
     parser.add_argument("traces", type=Path, nargs="?", help="--traces directory for a desktop run")
-    parser.add_argument("--csv", action="store_true", help="write a flat table to standard output")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--csv", action="store_true", help="write a flat table to standard output")
+    output.add_argument("--interactions", action="store_true",
+                        help="write individual desktop input timings in microseconds as CSV")
     args = parser.parse_args()
     try:
         report = json.loads(args.report.read_text())
-        n = replay(report, args.traces)
+        interactions = [] if args.interactions else None
+        n = replay(report, args.traces, interactions=interactions)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, IndexError) as exc:
         parser.error(str(exc))
     print(f"Verified {len(report)} cases and {n} desktop traces", file=sys.stderr)
-    if args.csv:
+    if interactions:
+        writer = csv.DictWriter(sys.stdout, fieldnames=list(interactions[0]))
+        writer.writeheader()
+        writer.writerows(interactions)
+    elif args.csv:
         writer = csv.writer(sys.stdout)
         writer.writerow(("case", "stage", "unit", "samples", "median", "p95"))
         for case, row in report.items():

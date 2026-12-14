@@ -201,7 +201,22 @@ count and arithmetic. For a backend-only report, omit the directory.
 ```sh
 python3 scripts/replay-review.py /tmp/jiji-review.json /tmp/jiji-review-events
 python3 scripts/replay-review.py /tmp/jiji-jumps.json /tmp/jiji-jump-events --csv > jumps.csv
+python3 scripts/replay-review.py /tmp/jiji-review.json /tmp/jiji-review-events --interactions > inputs.csv
 ```
+
+For a slow interaction, find its row in `inputs.csv`. The trace name and
+`start_us` locate the event in the original recording. `total_us` uses the
+same interval as the input budget. The offsets to the marker and matching
+draw start share that origin. They can overlap. The marker is installation
+(`shown`), completion of Find or wrapping, or the first render at the
+resized width. Resizing ends at paint, so its draw fields are blank.
+
+`tick_to_draw_start_us` measures time between the last pump callback and
+the start of the matching draw. This includes checking GPUI's diagnostic
+snapshot for frame demand and running callbacks. It cannot isolate the
+cause of a delay. `draw_us` is the duration recorded around the draw itself.
+Blank fields mean that the trace had no applicable event. CI saves these
+individual timings alongside the original recordings.
 
 When recording a run, use a new trace directory. Pass case names like `wide beyond stack`
 for a subset. The script builds the locked release binaries and runs

@@ -201,8 +201,10 @@ class Trace(unittest.TestCase):
                 REPLAY(report, directory)
             raw["first"][0] = 170
             summary["cached_draw"]["p95"] += 1
+            interactions = []
             with self.assertRaisesRegex(ValueError, "summary differs"):
-                REPLAY(report, directory)
+                REPLAY(report, directory, interactions=interactions)
+            self.assertFalse(interactions)
             summary["cached_draw"] = BENCH["summarize"](raw["cached_draw"])
             # Corrupt one cached return only. Changing every draw also
             # invalidates type_draw and makes the first error hash-dependent.
@@ -215,6 +217,61 @@ class Trace(unittest.TestCase):
             (directory / "other.csv").write_text(trace)
             with self.assertRaisesRegex(ValueError, "Unexpected traces"):
                 REPLAY(report, directory)
+
+    def test_interactions_link_only_verified_inputs_to_their_trace(self):
+        raw = self.tiny()
+        raw.update(fresh_first=[230], first=[170])
+        report = {"tiny": {
+            "jump": False, "raw": raw,
+            "summary_ms": {k: BENCH["summarize"](v) for k, v in raw.items()},
+            "samples_us": {"fresh": [{"first": 230}], "warm": [{"first": 170}],
+                           "targets": self.targets},
+        }}
+        rows = []
+        with self.assertRaisesRegex(ValueError, "trace directory"):
+            REPLAY(report, None, interactions=rows)
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            (directory / "tiny-0.csv").write_text("\n".join(self.rows))
+            self.assertEqual(REPLAY(report, directory, interactions=rows), 1)
+        self.assertEqual([r["stage"] for r in rows], ["cached_input"] * 6
+                         + ["resize_input", "type_input"])
+        self.assertEqual([r["total_us"] for r in rows[:6]], raw["cached_input"])
+        self.assertTrue(all(r["trace"] == "tiny-0.csv" for r in rows))
+        self.assertTrue(all(r["tick_to_draw_start_us"] is None for r in rows))
+        resize, search = rows[-2:]
+        self.assertEqual(resize["marker"], "render")
+        self.assertIsNone(resize["draw_us"])
+        self.assertEqual(resize["total_us"], raw["resize_input"][0])
+        self.assertEqual(search["marker"], "find-end")
+        self.assertEqual(search["to_marker_us"], 800)
+        self.assertEqual(search["to_draw_start_us"], 900)
+        self.assertEqual(search["total_us"], raw["type_input"][0])
+
+    def test_click_breakdown_keeps_clock_gaps_and_the_budgeted_interval(self):
+        for hold, stage in [(0, "jump_total"), (60, "jump_input")]:
+            self.rows.clear()
+            self.draw("c2")
+            self.event("press", value=hold)
+            self.event("read", "c0")
+            self.event("release")
+            self.event("request", "c0")
+            self.event("shown", "c0")
+            self.event("tick")
+            self.draw("c0", 0)
+            self.event("tick")
+            self.event("render")
+            self.draw("c0")
+            timings, rows = {}, []
+            BENCH["check_jump"]("\n".join(self.rows), "rename", ["c0", "c2"], timings,
+                                hold, details=rows)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["stage"], stage)
+            self.assertEqual(rows[0]["start_us"], 600 if hold else 400)
+            self.assertEqual(rows[0]["to_marker_us"], 200 if hold else 400)
+            self.assertEqual(rows[0]["tick_to_draw_start_us"], 200)
+            self.assertEqual(rows[0]["draw_us"], 260)
+            self.assertEqual(rows[0]["total_us"], timings[stage][0])
 
     def test_typing_requires_a_full_query_and_a_subsequent_frame(self):
         self.assertEqual(self.tiny()["type_input"], [1200])
