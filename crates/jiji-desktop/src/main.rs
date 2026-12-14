@@ -106,6 +106,18 @@ fn open_url(cx: &gpui::App, url: &str) {
     }
 }
 
+fn application() -> gpui::Application {
+    #[cfg(windows)]
+    let app = {
+        let platform = gpui_platform_windows::WindowsPlatform::new(false)
+            .expect("failed to initialize Windows platform");
+        gpui::Application::with_platform(std::rc::Rc::new(platform))
+    };
+    #[cfg(not(windows))]
+    let app = gpui_platform::application();
+    app.with_assets(ui::icon::Assets)
+}
+
 fn main() {
     headless::timing("start", "-", 0);
     if std::env::args_os().nth(1).is_some() {
@@ -163,7 +175,7 @@ fn main() {
     }
 
     headless::timing("platform", "-", 0);
-    let application = gpui_platform::application().with_assets(ui::icon::Assets);
+    let application = application();
     // No Dock icon and no menu bar for a run nobody is meant to see.
     let application = if headless {
         application.with_windowing(gpui::WindowingRequest::Headless)

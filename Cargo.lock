@@ -4260,6 +4260,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "gpui_platform_windows",
  "html5ever",
  "image",
  "jiji-cli",

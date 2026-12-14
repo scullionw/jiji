@@ -96,7 +96,7 @@ pub fn run(request: Tool) -> i32 {
     } else {
         vec![]
     };
-    let app = gpui_platform::application().with_assets(ui::icon::Assets);
+    let app = crate::application();
     let app = if headless {
         app.with_windowing(gpui::WindowingRequest::Headless)
     } else {

@@ -11,17 +11,12 @@ description = "Jiji: a desktop workbench for Jujutsu repositories."
 # Scripted runs with nothing on screen (JIJI_HEADLESS=1) and their
 # screenshots: GPUI's offscreen renderer and frame stepping sit behind its
 # test-support feature. Never in a shipping build.
-headless = ["gpui/test-support", "gpui_platform/test-support"]
+headless = ["gpui/test-support", "gpui_platform/test-support", "gpui_platform_windows/test-support"]
 
 [dependencies]
 jiji-core = { path = "../jiji-core" }
 jiji-forge = { path = "../jiji-forge" }
 jiji-cli = { path = "../jiji-cli" }
-
-# GPUI's own releases, from github.com/zed-industries/gpui. It is pre-1.0,
-# so a minor release can break API; Cargo.lock holds the release in use.
-gpui = "0.3.0"
-gpui_platform = "0.3.0"
 
 base64.workspace = true
 chrono.workspace = true
@@ -79,6 +74,18 @@ tree-sitter-haskell = "0.24"
 tree-sitter-containerfile = "0.9"
 tree-sitter-just = { package = "codebook-tree-sitter-just", version = "0.1.3" }
 
+# The platform convenience crate always embeds GPUI's manifest on
+# Windows. Select its D3D11 backend directly to embed our own instead.
+[target.'cfg(windows)'.dependencies]
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform_windows = { version = "0.3.0", default-features = false, features = ["d3d11"] }
+
+[target.'cfg(not(windows))'.dependencies]
+# GPUI's own releases, from github.com/zed-industries/gpui. It is pre-1.0,
+# so a minor release can break API; Cargo.lock holds the release in use.
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
 # GPUI leaves both Linux display protocols off unless requested.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
@@ -100,4 +107,4 @@ core-foundation = "0.10"
 [dev-dependencies]
 # Tests that drive the model or a window run on GPUI's test context: the
 # app with a deterministic scheduler and windows that exist only in memory.
-gpui = { version = "0.3.0", features = ["test-support"] }
+gpui = { version = "0.3.0", default-features = false, features = ["test-support"] }
