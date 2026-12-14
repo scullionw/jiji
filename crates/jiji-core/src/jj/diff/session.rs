@@ -44,18 +44,44 @@ impl ReadCache {
         self.files.size()
     }
 
+    /// The graph already owns the exact immutable repository needed for
+    /// its first diff. Keep just one pin across all workspaces. A raced
+    /// eviction only costs a reload at the requested operation.
+    pub(in crate::jj) fn remember(&self, path: &Path, repo: Arc<ReadonlyRepo>) {
+        let next = (path.to_owned(), repo);
+        // Dropping a repo can close many files. Release the mutex first.
+        let old = self.repository.lock().unwrap().replace(next);
+        drop(old);
+    }
+
+    pub(in crate::jj) fn pinned(&self, path: &Path, op: &str) -> Option<Arc<ReadonlyRepo>> {
+        let guard = self.repository.lock().unwrap();
+        let (root, repo) = guard.as_ref()?;
+        if short_operation_id(repo.op_id()) != op {
+            return None;
+        }
+        if root == path {
+            return Some(repo.clone());
+        }
+        // jj records the resolved workspace root. A CLI or temporary
+        // directory can use an alias such as /var on macOS. Resolve the
+        // supplied path on each mismatch, outside the lock, so a retargeted
+        // symlink cannot keep referring to the earlier checkout.
+        let (root, repo) = (root.clone(), repo.clone());
+        drop(guard);
+        (path.canonicalize().ok()? == root).then_some(repo)
+    }
+
     pub(in crate::jj) fn at_operation(
         &self,
         backend: &JjBackend,
         path: &Path,
         op: &str,
     ) -> Result<Arc<ReadonlyRepo>, BackendError> {
-        if let Some((root, repo)) = &*self.repository.lock().unwrap() {
-            if root == path && short_operation_id(repo.op_id()) == op {
-                return Ok(repo.clone());
-            }
+        if let Some(repo) = self.pinned(path, op) {
+            return Ok(repo);
         }
-        let (_workspace, mut repo) = backend.load_repo_at_head(path)?;
+        let (workspace, mut repo) = backend.load_repo_at_head(path)?;
         if short_operation_id(repo.op_id()) != op {
             let operation = resolve_operation(&repo, op)?;
             repo = repo
@@ -64,7 +90,7 @@ impl ReadCache {
                 .block_on()
                 .map_err(snapshot_err)?;
         }
-        *self.repository.lock().unwrap() = Some((path.to_owned(), repo.clone()));
+        self.remember(workspace.workspace_root(), repo.clone());
         Ok(repo)
     }
 }

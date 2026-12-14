@@ -17,6 +17,67 @@ fn pinned(backend: &JjBackend, root: &Path) -> Arc<DiffSession> {
 }
 
 #[test]
+fn graph_hands_off_its_repository_only_to_matching_pinned_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_test_repo(root);
+    let backend = test_backend();
+    let read = &backend.diff_reads;
+    let recorded = backend.open(root).unwrap();
+    let path = Path::new(&recorded.repo_path);
+    let op = &recorded.operations[0].id;
+    let before = read.pinned(path, op).unwrap();
+    assert!(Arc::ptr_eq(
+        &before,
+        &read.at_operation(&backend, path, op).unwrap()
+    ));
+    assert!(read.pinned(&root.join("other"), op).is_none());
+    assert!(read.pinned(path, "missing").is_none());
+
+    std::fs::write(root.join("after.txt"), "edited on disk\n").unwrap();
+    let refreshed = backend.refresh(root).unwrap();
+    let next = &refreshed.operations[0].id;
+    assert_ne!(next, op);
+    assert!(read.pinned(path, op).is_none());
+    let after = read.pinned(path, next).unwrap();
+    assert!(Arc::ptr_eq(
+        &after,
+        &read.at_operation(&backend, path, next).unwrap()
+    ));
+    // An outstanding read of the old graph can still resolve its own pin.
+    let earlier = read.at_operation(&backend, path, op).unwrap();
+    assert_eq!(earlier.op_id(), before.op_id());
+    assert_eq!(backend.open(path).unwrap().operations[0].id, *next);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_workspace_alias_is_resolved_again_when_reusing_a_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let alias = links.path().join("current");
+    build_test_repo(dir.path());
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    let backend = test_backend();
+    let snapshot = backend.open(&alias).unwrap();
+    let op = &snapshot.operations[0].id;
+    let first = backend.diff_reads.pinned(&alias, op).unwrap();
+    let real = backend
+        .diff_reads
+        .pinned(&dir.path().canonicalize().unwrap(), op)
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &real));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+    assert!(backend.diff_reads.pinned(&alias, op).is_none());
+    assert!(backend
+        .diff_reads
+        .at_operation(&backend, &alias, op)
+        .is_err());
+}
+
+#[test]
 fn paths_outlive_the_old_list_limit_and_a_later_operation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

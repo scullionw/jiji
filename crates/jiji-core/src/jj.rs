@@ -778,9 +778,14 @@ impl RepoBackend for JjBackend {
         extra: usize,
         sync: bool,
     ) -> Result<RepoSnapshot, BackendError> {
+        let capture = |workspace: &Workspace, repo: Arc<ReadonlyRepo>| {
+            let graph = build_snapshot(workspace, &repo, view, extra, &self.operations)?;
+            self.diff_reads.remember(workspace.workspace_root(), repo);
+            Ok(graph)
+        };
         if !sync {
             let (workspace, repo) = self.load_repo_at_head(path)?;
-            return build_snapshot(&workspace, &repo, view, extra, &self.operations);
+            return capture(&workspace, repo);
         }
         let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
         // A stale workspace cannot sync (mutations keep refusing it), but
@@ -798,7 +803,7 @@ impl RepoBackend for JjBackend {
         // Building reads only the repo already loaded; other writers need
         // not wait for it.
         drop(write);
-        build_snapshot(&workspace, &repo, view, extra, &self.operations)
+        capture(&workspace, repo)
     }
 
     fn watch(
