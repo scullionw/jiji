@@ -48,9 +48,18 @@ impl ReadCache {
     /// its first diff. Keep just one pin across all workspaces. A raced
     /// eviction only costs a reload at the requested operation.
     pub(in crate::jj) fn remember(&self, path: &Path, repo: Arc<ReadonlyRepo>) {
-        let next = (path.to_owned(), repo);
+        let mut guard = self.repository.lock().unwrap();
+        // A refresh with no edits often loads a second handle to the
+        // same operation. Preserve the first handle's warm tree indexes.
+        if guard
+            .as_ref()
+            .is_some_and(|(root, cached)| root == path && cached.op_id() == repo.op_id())
+        {
+            return;
+        }
+        let old = guard.replace((path.to_owned(), repo));
         // Dropping a repo can close many files. Release the mutex first.
-        let old = self.repository.lock().unwrap().replace(next);
+        drop(guard);
         drop(old);
     }
 

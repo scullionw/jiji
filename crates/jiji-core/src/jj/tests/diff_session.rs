@@ -44,6 +44,10 @@ fn graph_hands_off_its_repository_only_to_matching_pinned_reads() {
         &after,
         &read.at_operation(&backend, path, next).unwrap()
     ));
+    // Watcher noise and reopening a tab must not replace a warm handle.
+    backend.open(path).unwrap();
+    backend.refresh(path).unwrap();
+    assert!(Arc::ptr_eq(&after, &read.pinned(path, next).unwrap()));
     // An outstanding read of the old graph can still resolve its own pin.
     let earlier = read.at_operation(&backend, path, op).unwrap();
     assert_eq!(earlier.op_id(), before.op_id());
