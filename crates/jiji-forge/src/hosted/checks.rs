@@ -169,7 +169,7 @@ impl Project<'_> {
 
     /// Keep the badge fanout bounded even on very busy projects. A direct
     /// request read or landing plan always fetches that head's checks again.
-    pub(super) fn fill_checks(&self, prs: &mut [PrSummary]) {
+    pub(super) fn fill_badges(&self, prs: &mut [PrSummary]) {
         let mut pending: Vec<_> = prs.iter_mut().filter(|p| self.own(p)).take(16).collect();
         if pending.is_empty() {
             return;
@@ -184,11 +184,15 @@ impl Project<'_> {
                                 if current.head_commit != pr.head_commit {
                                     return Err(self.error("Request head changed."));
                                 }
+                                pr.review = current.review;
                                 Ok(current.checks)
                             })
                         } else {
                             self.checks(pr, &Value::Null).map(|(state, _)| state)
                         };
+                        if result.is_ok() {
+                            pr.review = self.review_decision(pr).unwrap_or(pr.review);
+                        }
                         pr.checks = result.unwrap_or(ChecksRollup::Pending);
                     }
                 });

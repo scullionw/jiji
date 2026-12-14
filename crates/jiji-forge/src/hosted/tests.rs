@@ -143,6 +143,12 @@ fn gitlab_pagination_uses_project_local_numbers_and_excludes_forks() {
             if path.ends_with("&page=2") {
                 return ok(json!([request(GitLab, 1)]));
             }
+            if path.ends_with("/1/approvals") {
+                return ok(
+                    json!({"iid":1,"sha":HEAD,"approved":true,"approvals_left":0,
+                    "approved_by":[{"user":{"id":8}}]}),
+                );
+            }
             assert!(path.ends_with("/1"));
             ok(request(GitLab, 1))
         },
@@ -152,6 +158,7 @@ fn gitlab_pagination_uses_project_local_numbers_and_excludes_forks() {
             assert_eq!(report.report.prs.len(), 2);
             assert_eq!(report.by_branch.len(), 1);
             assert_eq!(report.by_branch["auth"].checks, ChecksRollup::Passing);
+            assert_eq!(report.by_branch["auth"].review, ReviewDecision::Approved);
             let detail = client.feedback(repo, 1).unwrap();
             assert_eq!(detail.checks[0].state, "SUCCESS");
             assert_eq!(
@@ -195,6 +202,116 @@ fn cursor_cursors_all_runs_and_mirror_guard() {
 }
 
 #[test]
+fn gitlab_requires_a_real_vote_and_respects_pending_reviews() {
+    for (approvals, expected) in [
+        (
+            json!({"iid":1,"approved":true,"approved_by":[]}),
+            ReviewDecision::None,
+        ),
+        (
+            json!({"iid":1,"approved":false,"approvals_left":1,"approved_by":[{"user":{"id":7}}]}),
+            ReviewDecision::ReviewRequired,
+        ),
+        (
+            json!({"iid":1,"sha":TOP,"approved_by":[{"user":{"id":7}}]}),
+            ReviewDecision::None,
+        ),
+        (
+            json!({"iid":2,"approved_by":[{"user":{"id":7}}]}),
+            ReviewDecision::None,
+        ),
+        (Value::Null, ReviewDecision::None),
+    ] {
+        with_server(
+            GitLab,
+            |_, path, _| {
+                if path.ends_with("/1/approvals") {
+                    return if approvals.is_null() {
+                        (403, "", json!({}))
+                    } else {
+                        ok(approvals.clone())
+                    };
+                }
+                assert!(path.ends_with("/merge_requests/1"));
+                ok(request(GitLab, 1))
+            },
+            |client, repo| assert_eq!(client.pr(repo, 1).unwrap().review, expected),
+        );
+    }
+}
+
+#[test]
+fn forgejo_reviews_follow_the_latest_live_vote_on_the_displayed_head() {
+    for (last, expected) in [
+        (json!([]), ReviewDecision::Approved),
+        (
+            json!([{"id":11,"user":{"id":1},"state":"APPROVED","commit_id":HEAD,"dismissed":true}]),
+            ReviewDecision::None,
+        ),
+        (
+            json!([{"id":12,"user":{"id":7},"state":"REQUEST_CHANGES"}]),
+            ReviewDecision::ChangesRequested,
+        ),
+        (Value::Null, ReviewDecision::None),
+    ] {
+        with_server(
+            Codeberg,
+            |_, path, _| {
+                if path.contains("/pulls?") {
+                    return ok(json!([request(Codeberg, 1)]));
+                }
+                if path.ends_with("/pulls/1") {
+                    return ok(request(Codeberg, 1));
+                }
+                if path.ends_with("/status") {
+                    return ok(json!({"sha":"","total_count":0}));
+                }
+                if path.contains("/pulls/1/reviews?") {
+                    if path.ends_with("page=1") {
+                        return (
+                            200,
+                            "Link: </reviews?page=2>; rel=\"next\"\r\n",
+                            json!([
+                                {"id":5,"user":{"id":1},"state":"APPROVED","commit_id":HEAD},
+                                {"id":3,"user":{"id":1},"state":"REQUEST_CHANGES"},
+                                {"id":6,"user":{"id":2},"state":"APPROVED","commit_id":TOP},
+                                {"id":7,"user":{"id":3},"state":"APPROVED","commit_id":HEAD,"stale":true},
+                                {"id":8,"user":{"id":4},"state":"REQUEST_CHANGES","dismissed":true}
+                            ]),
+                        );
+                    }
+                    assert!(path.ends_with("page=2"));
+                    return if last.is_null() {
+                        (403, "", json!({}))
+                    } else {
+                        ok(last.clone())
+                    };
+                }
+                ok(json!({}))
+            },
+            |client, repo| {
+                assert_eq!(
+                    client.open_prs(repo).unwrap().by_branch["auth"].review,
+                    expected
+                );
+                assert_eq!(client.pr(repo, 1).unwrap().review, expected);
+                let landing = client.bind(repo).pr_land_state(1, "main");
+                if last.is_null() {
+                    assert!(landing.is_err());
+                } else {
+                    let pr = landing.unwrap();
+                    assert_eq!(pr.review, expected);
+                    assert_eq!(
+                        pr.merge_state == crate::MergeStateStatus::Blocked,
+                        expected == ReviewDecision::ChangesRequested
+                    );
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn forgejo_drafts_are_not_conflicts_and_warnings_need_attention() {
     use crate::land::{classify_candidate, Mergeable, Readiness};
     let mut draft = true;
@@ -209,6 +326,9 @@ fn forgejo_drafts_are_not_conflicts_and_warnings_need_attention() {
                     draft = false;
                 }
                 return ok(data);
+            }
+            if path.contains("/reviews?") {
+                return ok(json!([]));
             }
             if path.ends_with("/status") {
                 return ok(json!({"sha":HEAD,"state":"warning","total_count":1,
@@ -261,6 +381,9 @@ fn codeberg_only_accepts_a_blank_status_sha_for_an_explicitly_empty_result() {
             |_, path, _| {
                 if path.ends_with("/pulls/1") {
                     return ok(request(Codeberg, 1));
+                }
+                if path.contains("/reviews?") {
+                    return ok(json!([]));
                 }
                 if path.ends_with("/status") {
                     return ok(response.clone());
@@ -574,6 +697,9 @@ fn checks_and_native_stack_boundaries_gate_landing_even_when_a_request_has_no_co
                 }
                 if path.contains("check-runs") {
                     return ok(json!({"checkRuns":[{"status":"in_progress"}]}));
+                }
+                if path.contains("/reviews?") {
+                    return ok(json!([]));
                 }
                 if path.ends_with("/status") {
                     return ok(json!({"state":"failure","total_count":1}));

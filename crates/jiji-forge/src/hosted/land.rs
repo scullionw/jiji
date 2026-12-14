@@ -88,6 +88,13 @@ impl LandForge for Project<'_> {
         let open = pr.state == PrState::Open;
         let (mergeable, mut merge_state) = if open {
             pr.checks = self.checks(&pr, &data)?.0;
+            // GitLab already exposes mandatory policy in detailed_merge_status.
+            // Forgejo reports requested changes only in the reviews list.
+            pr.review = if self.service() == Codeberg {
+                self.review_decision(&pr)?
+            } else {
+                self.review_decision(&pr).unwrap_or(pr.review)
+            };
             // Forgejo sets mergeable=false on drafts even when the
             // trees merge. The merge step reads policy again after promotion.
             if self.service() == Codeberg && pr.is_draft {

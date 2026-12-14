@@ -4,6 +4,7 @@ mod checks;
 mod land;
 mod publish;
 mod read;
+mod reviews;
 #[cfg(test)]
 mod tests;
 
@@ -295,7 +296,10 @@ impl ForgeClient for Hosted {
     }
 
     fn pr(&self, repo: &ForgeRepo, number: u64) -> Result<PrSummary> {
-        self.bind(repo).with_checks(number).map(|(p, _)| p)
+        let project = self.bind(repo);
+        let (mut pr, _) = project.with_checks(number)?;
+        pr.review = project.review_decision(&pr).unwrap_or(pr.review);
+        Ok(pr)
     }
 
     fn feedback(&self, repo: &ForgeRepo, number: u64) -> Result<Feedback> {

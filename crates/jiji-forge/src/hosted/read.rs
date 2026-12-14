@@ -62,7 +62,7 @@ impl Project<'_> {
             prs.reverse();
         }
         if checks {
-            self.fill_checks(&mut prs);
+            self.fill_badges(&mut prs);
         }
         Ok(PrStateReport {
             prs,
@@ -154,7 +154,9 @@ impl Project<'_> {
             review: match v["detailed_merge_status"].as_str() {
                 Some("requested_changes") => ReviewDecision::ChangesRequested,
                 Some("not_approved") => ReviewDecision::ReviewRequired,
-                _ if v["approved"] == true => ReviewDecision::Approved,
+                _ if self.service() == CursorOrigin && v["approved"] == true => {
+                    ReviewDecision::Approved
+                }
                 _ => ReviewDecision::None,
             },
             checks: ChecksRollup::None,

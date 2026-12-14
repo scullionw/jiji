@@ -84,10 +84,12 @@ requests on the service afterward.
   project branch, including requests targeting different release lines.
   Publish, Land, Ship and draft changes stop if they would have to choose
   between them. Unrelated branches remain available.
-- For GitLab, Codeberg and Origin, the overview reads checks for up to
-  16 local-project requests, four at a time. Inspect a request by number
-  for fresh checks. Land reads checks again. Unsupported or uncertain
-  results can leave a request pending.
+- For GitLab, Codeberg and Origin, the overview reads checks and review
+  badges for up to 16 local-project requests, four at a time. Inspect a
+  request by number for fresh results. A [GitLab approval](https://docs.gitlab.com/api/merge_request_approvals/)
+  needs an actual vote. Codeberg approvals must apply to the displayed
+  commit. Missing reviews leave the badge blank. Land rechecks policy
+  and stops if it cannot verify requests for changes on Codeberg.
 - API destinations are restricted to recognized hosts. The new adapters
   use fixed HTTPS endpoints and reject redirects. Private installations
   of GitLab and Forgejo are outside the supported host list.
