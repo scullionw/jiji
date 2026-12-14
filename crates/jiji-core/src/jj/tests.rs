@@ -15,6 +15,7 @@ use super::*;
 
 mod bisection;
 mod checkout;
+mod concurrent_refresh;
 mod convergence;
 mod diff_session;
 #[cfg(unix)]

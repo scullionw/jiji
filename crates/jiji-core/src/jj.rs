@@ -93,6 +93,7 @@ mod hunks;
 mod operations;
 mod parallel;
 mod rebase;
+mod sync;
 mod tags;
 mod taken;
 
@@ -296,6 +297,41 @@ impl JjBackend {
         check_operation(&repo, expected)?;
         check_operation(&repo, self.required_operation.as_deref())?;
         Ok((guard, workspace, repo))
+    }
+
+    fn load_graph(
+        &self,
+        path: &Path,
+        view: Option<&SnapshotView>,
+        extra: usize,
+        sync: bool,
+    ) -> Result<RepoSnapshot, BackendError> {
+        let capture = |workspace: &Workspace, repo: Arc<ReadonlyRepo>| {
+            let graph = build_snapshot(workspace, &repo, view, extra, &self.operations)?;
+            self.diff_reads.remember(workspace.workspace_root(), repo);
+            Ok(graph)
+        };
+        if !sync {
+            let (workspace, repo) = self.load_repo_at_head(path)?;
+            return capture(&workspace, repo);
+        }
+        let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
+        // A stale workspace cannot sync (mutations keep refusing it), but
+        // it must still open read-only — a viewer that errors out is worse
+        // than a snapshot that lags the disk. `update_stale_workspace` is
+        // the recovery.
+        let repo = match sync_workspace(&mut workspace, repo.clone()) {
+            Ok(repo) => repo,
+            Err(BackendError::StaleWorkspace(reason)) => {
+                tracing::warn!(reason, "workspace is stale; serving read-only snapshot");
+                repo
+            }
+            Err(err) => return Err(err),
+        };
+        // Building reads only the repo already loaded; other writers need
+        // not wait for it.
+        drop(write);
+        capture(&workspace, repo)
     }
 
     /// Shared body of `delete_bookmark` and `delete_bookmark_at`. With
@@ -758,7 +794,7 @@ impl RepoBackend for JjBackend {
     }
 
     fn refresh_with(&self, path: &Path, view: &SnapshotView) -> Result<RepoSnapshot, BackendError> {
-        self.graph_snapshot(path, Some(view), 0, true)
+        self.load_graph(path, Some(view), 0, true)
     }
 
     fn revset_index(&self, path: &Path) -> Result<crate::completion::RevsetIndex, BackendError> {
@@ -778,32 +814,13 @@ impl RepoBackend for JjBackend {
         extra: usize,
         sync: bool,
     ) -> Result<RepoSnapshot, BackendError> {
-        let capture = |workspace: &Workspace, repo: Arc<ReadonlyRepo>| {
-            let graph = build_snapshot(workspace, &repo, view, extra, &self.operations)?;
-            self.diff_reads.remember(workspace.workspace_root(), repo);
-            Ok(graph)
-        };
-        if !sync {
-            let (workspace, repo) = self.load_repo_at_head(path)?;
-            return capture(&workspace, repo);
+        match self.load_graph(path, view, extra, sync) {
+            // A concurrent CLI operation won the race. Only the viewer
+            // may fall back to recorded state. Commands using refresh()
+            // to prepare a write must get the error.
+            Err(BackendError::StalePreview) if sync => self.load_graph(path, view, extra, false),
+            result => result,
         }
-        let (write, mut workspace, repo) = self.load_repo_for_write(path)?;
-        // A stale workspace cannot sync (mutations keep refusing it), but
-        // it must still open read-only — a viewer that errors out is worse
-        // than a snapshot that lags the disk. `update_stale_workspace` is
-        // the recovery.
-        let repo = match sync_workspace(&mut workspace, repo.clone()) {
-            Ok(repo) => repo,
-            Err(BackendError::StaleWorkspace(reason)) => {
-                tracing::warn!(reason, "workspace is stale; serving read-only snapshot");
-                repo
-            }
-            Err(err) => return Err(err),
-        };
-        // Building reads only the repo already loaded; other writers need
-        // not wait for it.
-        drop(write);
-        capture(&workspace, repo)
     }
 
     fn watch(
@@ -3473,7 +3490,7 @@ impl RepoBackend for JjBackend {
         // fresh working-copy position wins the view merge).
         let stale_repo =
             pollster::block_on(workspace.repo_loader().load_at(&wc_op)).map_err(mutation_err)?;
-        let stale_repo = snapshot_working_copy(&mut workspace, stale_repo)?;
+        let stale_repo = snapshot_working_copy(&mut workspace, stale_repo, SnapshotBase::Recovery)?;
         let stale_wc_commit = stale_repo
             .view()
             .get_wc_commit_id(&ws_name)
@@ -4562,7 +4579,7 @@ fn sync_workspace(
     repo: Arc<ReadonlyRepo>,
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
     let repo = import_git_head(workspace, repo)?;
-    let repo = snapshot_working_copy(workspace, repo)?;
+    let repo = snapshot_working_copy(workspace, repo, SnapshotBase::Current)?;
     import_git_refs(workspace, repo)
 }
 
@@ -4603,9 +4620,12 @@ fn import_git_head(
         return Ok(repo);
     }
     let new_git_head = tx.repo().view().git_head(&ws_name).clone();
+    if sync::pending_export(workspace, &repo, new_git_head.as_normal()) {
+        return Err(BackendError::StalePreview);
+    }
     let Some(new_git_head_id) = new_git_head.as_normal().cloned() else {
         // HEAD became unborn or conflicted; record the import as-is.
-        return pollster::block_on(tx.commit("import git head")).map_err(mutation_err);
+        return sync::publish(&repo, tx, "import git head");
     };
     let new_git_head_commit = tx
         .repo()
@@ -4616,10 +4636,11 @@ fn import_git_head(
         .map_err(mutation_err)?;
     let mut locked_ws = pollster::block_on(workspace.start_working_copy_mutation())
         .map_err(mutation_err)?;
+    sync::require_current(&repo)?;
     pollster::block_on(locked_ws.locked_wc().reset(&new_git_head_commit))
         .map_err(mutation_err)?;
     pollster::block_on(tx.repo_mut().rebase_descendants()).map_err(mutation_err)?;
-    let new_repo = pollster::block_on(tx.commit("import git head")).map_err(mutation_err)?;
+    let new_repo = sync::publish(&repo, tx, "import git head")?;
     pollster::block_on(locked_ws.finish(new_repo.op_id().clone()))
         .map_err(mutation_err)?;
     Ok(new_repo)
@@ -4650,6 +4671,7 @@ fn import_git_refs(
     if !tx.repo().has_changes() {
         return Ok(repo);
     }
+    sync::require_current(&repo)?;
     finish_mutation(workspace, &repo, tx, "import git refs".to_owned())
 }
 
@@ -4676,6 +4698,13 @@ fn git_import_options(settings: &UserSettings) -> Result<git::GitImportOptions, 
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotBase {
+    Current,
+    // update-stale deliberately saves local edits at the old operation.
+    Recovery,
+}
+
 /// CLI parity for the start of every mutation: record what is on disk into
 /// the working-copy commit first, as its own "snapshot working copy"
 /// operation, exactly like running any jj command would. Without this,
@@ -4684,6 +4713,7 @@ fn git_import_options(settings: &UserSettings) -> Result<git::GitImportOptions, 
 fn snapshot_working_copy(
     workspace: &mut Workspace,
     repo: Arc<ReadonlyRepo>,
+    base: SnapshotBase,
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
     let ws_name = workspace.workspace_name().to_owned();
     let Some(wc_commit_id) = repo.view().get_wc_commit_id(&ws_name).cloned() else {
@@ -4721,14 +4751,20 @@ fn snapshot_working_copy(
     // operation, or at least the same tree (the recorded operation lags
     // behind after mutations that never touched `@`). Anything else means
     // another client moved the checkout — bail instead of mixing states.
-    if locked_ws.locked_wc().old_operation_id() != repo.op_id()
-        && locked_ws.locked_wc().old_tree().tree_ids() != wc_commit.tree_ids()
-    {
-        return Err(BackendError::StaleWorkspace(
-            "the repo has moved since this workspace was last updated; \
-             update the workspace from the Conflicts section first"
-                .into(),
-        ));
+    if locked_ws.locked_wc().old_operation_id() != repo.op_id() {
+        // A describe or new can advance the checkout without changing
+        // any bytes. Don't write the older operation back in finish().
+        if base == SnapshotBase::Recovery {
+            return Err(BackendError::StalePreview);
+        }
+        sync::require_current(&repo)?;
+        if locked_ws.locked_wc().old_tree().tree_ids() != wc_commit.tree_ids() {
+            return Err(BackendError::StaleWorkspace(
+                "the repo has moved since this workspace was last updated; \
+                 update the workspace from the Conflicts section first"
+                    .into(),
+            ));
+        }
     }
 
     let options = SnapshotOptions {
@@ -4760,7 +4796,13 @@ fn snapshot_working_copy(
         )
         .map_err(mutation_err)?;
         pollster::block_on(tx.repo_mut().rebase_descendants()).map_err(mutation_err)?;
-        pollster::block_on(tx.commit("snapshot working copy")).map_err(mutation_err)?
+        match base {
+            SnapshotBase::Current => sync::publish(&repo, tx, "snapshot working copy")?,
+            SnapshotBase::Recovery => tx
+                .commit("snapshot working copy")
+                .block_on()
+                .map_err(mutation_err)?,
+        }
     } else {
         repo
     };

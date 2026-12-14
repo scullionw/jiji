@@ -61,7 +61,9 @@ jobs:
             --traces "$RUNNER_TEMP/media-events"
           python3 scripts/test-media.py --replay "$RUNNER_TEMP/media.json" --traces "$RUNNER_TEMP/media-events"
       - name: Rewrite a change while reviewing it in the desktop
-        run: python3 scripts/test-live-review.py
+        run: |
+          python3 scripts/test-live-review.py
+          python3 scripts/test-concurrent-refresh.py
       - name: Exercise blocking tools on disposable inputs
         run: python3 scripts/test-tools.py
       - name: Exercise helper installation and remote tabs with a local SFTP server and an isolated relay
