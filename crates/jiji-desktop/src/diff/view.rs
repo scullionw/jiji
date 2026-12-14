@@ -2071,7 +2071,7 @@ impl DiffSurface {
                                         next_frame =
                                             Some(next_frame.map_or(holds, |next| holds.min(next)));
                                     }
-                                    let _ = window.paint_image(
+                                    let painted = window.paint_image(
                                         area,
                                         area,
                                         gpui::Corners::default(),
@@ -2079,6 +2079,17 @@ impl DiffSurface {
                                         frame,
                                         false,
                                     );
+                                    #[cfg(feature = "headless")]
+                                    if painted.is_ok() {
+                                        if let Some(source) = &self.source {
+                                            crate::headless::timing(
+                                                "image-painted",
+                                                &source.id,
+                                                usize::from(which == "New"),
+                                            );
+                                        }
+                                    }
+                                    let _ = painted;
                                     caption.push((
                                         format!("{}×{}", natural.width.0, natural.height.0),
                                         theme.text3,
