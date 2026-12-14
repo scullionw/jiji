@@ -103,7 +103,7 @@ impl Overview {
         let changes = lane.changes.clone();
         let model = self.owner.read(cx);
         let host = model.host.clone();
-        let store = ReviewStore::new(model.review_dir());
+        let store = ReviewStore::new(model.review_dir(&path));
         let stack = Stack::new(depth, changes.len());
         let stop = stack.stop.clone();
         self.reviews = Some(stack);
@@ -328,7 +328,7 @@ mod tests {
         }
         fs::write(root.join("z-last"), "more\n".repeat(80)).unwrap();
         let parent = backend.refresh(root).unwrap().working_copy;
-        let store = model.read_with(cx, |m, _| ReviewStore::new(m.review_dir()));
+        let store = model.read_with(cx, |m, _| ReviewStore::new(m.review_dir(&repo)));
         let doc = backend
             .review_reader(root, "@")
             .unwrap()

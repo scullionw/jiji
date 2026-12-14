@@ -142,18 +142,11 @@ impl AppModel {
             .is_some_and(|demo| demo.contains(path.as_ref()))
     }
 
-    pub fn review_dir(&self) -> &std::path::Path {
-        if let Some(demo) = &self.demo {
-            if self
-                .tab()
-                .path
-                .as_deref()
-                .is_some_and(|path| demo.contains(path.as_ref()))
-            {
-                return demo.data_dir();
-            }
+    pub fn review_dir(&self, path: &str) -> &std::path::Path {
+        match &self.demo {
+            Some(demo) if demo.contains(path.as_ref()) => demo.data_dir(),
+            _ => self.store.dir(),
         }
-        self.store.dir()
     }
 
     pub fn try_demo(&mut self, cx: &mut Context<Self>) {
@@ -816,8 +809,9 @@ mod tests {
             assert_eq!(m.tabs.len(), 2);
             assert_eq!(m.store.tabs().repos.len(), 1);
             assert_eq!(m.recent_repos.len(), 1);
-            assert_ne!(m.review_dir(), m.store.dir());
             let path = m.repo_path().unwrap();
+            assert_ne!(m.review_dir(&path), m.store.dir());
+            assert_eq!(m.review_dir(&real), m.store.dir());
             assert!(m.is_demo(&path));
             assert!(m.snapshot().unwrap().git_remotes.is_empty());
             path

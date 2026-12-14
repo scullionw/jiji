@@ -1088,7 +1088,9 @@ impl WorkbenchView {
         let op = self.op_id();
         let plan = self.header.review_plan.as_ref().map(|(status, doc)| {
             (
-                jiji_core::review::ReviewStore::new(self.app.read(cx).review_dir()),
+                jiji_core::review::ReviewStore::new(
+                    self.app.read(cx).review_dir(&self.snapshot.repo_path),
+                ),
                 status.version,
                 doc.clone(),
                 status.commit_id.clone(),
