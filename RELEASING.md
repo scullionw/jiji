@@ -112,8 +112,9 @@ alpha until the next newer release.
 Linux and Windows packages are unsigned and updated manually. To
 build and test those packages without publishing, run
 `gh workflow run desktop-alpha.yml --ref main`. The [native jobs](.github/workflows/desktop-alpha.yml)
-have read-only permissions. They test both Linux architectures under
-X11 with the package installed and exercise the extracted Windows ZIP.
+have read-only permissions. They run the workspace tests on all three
+runners, then exercise the extracted Windows ZIP and both Linux
+architectures under X11 (installed package) and Wayland (portable archive).
 Pull requests build a local `alpha.0` that cannot pass the publish check.
 
 ```bash

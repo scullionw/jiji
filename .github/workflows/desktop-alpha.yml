@@ -62,19 +62,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers \
-            xauth xvfb fonts-dejavu-core dpkg-dev desktop-file-utils
+            xauth xvfb weston fonts-dejavu-core dpkg-dev desktop-file-utils
       - name: Check both the desktop and the optional test driver
         run: cargo check --locked --workspace --all-targets --features headless
-      - name: Linux workspace tests
-        if: runner.os == 'Linux'
-        run: cargo test --locked --workspace
-      - name: Windows CLI, review, local navigation and keyboard tests
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cargo test --locked --no-fail-fast -p jiji-cli --test commands --test review
-          cargo test --locked -p jiji-core control::tests
-          cargo test --locked -p jiji-desktop shortcuts::tests
+      - name: Workspace tests
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Build the native pair
         run: cargo build --release --locked -p jiji-cli -p jiji-desktop
       - name: Verify the extracted Windows ZIP and exercise the native desktop
@@ -128,6 +120,30 @@ jobs:
           sudo apt-get remove -y jiji
           test ! -e /usr/bin/jiji
           test ! -e /usr/bin/jiji-desktop
+      - name: Exercise the portable Linux build under Wayland
+        if: runner.os == 'Linux'
+        run: |
+          # Weston's X11 backend supplies an input seat. Only Weston sees
+          # the X server, so Jiji cannot silently fall back to X11.
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash -eu <<'WAYLAND'
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          weston --backend=x11-backend.so --renderer=pixman --socket=jiji-wl \
+            --width=1600 --height=960 --no-config --idle-time=0 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          unset DISPLAY
+          export WAYLAND_DISPLAY=jiji-wl XDG_SESSION_TYPE=wayland
+          for i in {1..150}; do
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+            kill -0 "$server"
+            sleep 0.1
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          desktop="$RUNNER_TEMP/portable/bin/jiji-desktop"
+          python3 scripts/test-control.py "$desktop" --windowed
+          python3 scripts/test-windows.py "$desktop" --windowed
+          WAYLAND
       - uses: actions/upload-artifact@v4
         with:
           name: jiji-alpha-${{ runner.os }}-${{ runner.arch }}

@@ -24,8 +24,8 @@ executable if needed.
 
 ## Linux
 
-Both builds target Ubuntu 24.04. Use a recent glibc distribution with
-X11 or Wayland, a Vulkan driver, fontconfig, DejaVu fonts and Git.
+Both builds target Ubuntu 24.04. Use glibc 2.39 or later with X11
+or Wayland, a Vulkan driver, fontconfig, DejaVu fonts and Git.
 A Wayland compositor must provide an input seat. To use X11 when both
 are available, launch with `env -u WAYLAND_DISPLAY jiji-desktop`.
 
@@ -60,8 +60,9 @@ available to the login session.
 
 ## Windows
 
-Use x64 Windows with Direct3D 11 and Git for Windows on PATH. In
-PowerShell, verify the download before extracting the entire folder.
+Use x64 Windows with Direct3D 11 and Git for Windows on PATH. Keep
+checkouts close to the drive root if Windows long paths are disabled.
+In PowerShell, verify the download before extracting the entire folder.
 
 ```powershell
 $zip = "Jiji_alpha_windows_x86_64.zip"
