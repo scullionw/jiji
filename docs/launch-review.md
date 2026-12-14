@@ -445,6 +445,76 @@ Find counted all 4,194,341 matches and navigated to the last one. At
 
 </details>
 
+### Following up on the slow frames
+
+The first comparison exposed a history draw and a file switch over budget.
+We kept both results above and changed one part at a time.
+
+**History.** With the same 1,500-commit checkout we alternated five
+launches of `ffc009dc` and five of `84c416d0`. The latter draws the
+compact graph text and connectors together. Across 30 cached switches
+per version, the draw took 6.74 / 9.49 ms before and 4.88 / 8.45 ms
+after. Input through draw went from 21.90 / 24.42 to 14.83 / 21.72 ms.
+A separate 96-switch run took 4.55 / 7.10 ms to draw. Screenshots and
+accessibility trees matched on open, selection, scroll and classic mode.
+A repeat of the wide first-click case on `84c416d0` took
+27.46 / 32.48 ms across 36 processes, with a maximum of 34.13 ms.
+
+**Mouse presses.** A plain press on a local change can start reading its
+diff. Release still selects the change. Dragging or choosing another
+target can cancel the work. At `8faec3ff` we measured 120 clicks with
+no pause and 120 with a requested 60 ms hold. Instant clicks took
+28.72 / 41.22 ms from press. The 200-rename case had one slow sample
+at 54.29 ms. Held clicks took 19.84 / 31.03 ms from release and
+82.99 / 97.29 ms from press. Two releases on the minified file took
+62.93 and 55.59 ms. Installation took less than 0.3 ms on both.
+Almost all of that delay was waiting for a draw.
+
+**Frame scheduling.** Under the original offscreen timer, the median
+callback interval exceeded the requested 8.33 ms even while idle. We
+alternated 12 processes per clock on the same minified file at `46071c5e`.
+Intervals went from 12.50 / 15.67 ms to 8.31 / 11.34 ms with a periodic
+deadline. Release to draw took 14.28 / 23.00 ms with the executor timer
+and 14.88 / 19.10 ms with the new clock. This changes the test harness.
+A visible Mac window still takes its frames from the display link.
+
+**Rename matching.** A line index rules out unrelated pairs before
+Git scores the rest. Most indexed lines occur in just one source file.
+Keeping that index inline and using a faster hash for the initial filter
+avoids thousands of allocations. Hash collisions can only send extra
+candidates to the exact matcher. A cancelled read can now stop between
+files or independent groups. A fallback already in jj's copy detector
+runs to completion.
+
+We alternated versions over six rounds of 40 fresh readers each, with
+the same generated content in new repositories. Each read verified
+200 renames, +200/−200. Times include the file list, pairing and first
+hunk in milliseconds. The backend in `41892c15` includes the
+optimization from `4d2333d9`.
+
+| Git storage | `46071c5e` | `41892c15` |
+| --- | ---: | ---: |
+| Loose objects | 7.67 / 8.14 | 6.51 / 7.07 |
+| Packed objects | 4.97 / 5.30 | 3.78 / 4.12 |
+
+### First run with the periodic clock
+
+We repeated the navigation cases at `46071c5e`. The frame callback
+interval across all processes was 8.33 / 11.34 ms. Two of 672 cached
+draws exceeded 8.3 ms. Every case met the cached draw p95 goal. The
+largest p95 was 7.65 ms on the real change. None of the 112 scrolling
+draws missed. The last arrow through the correct draw across 16 bursts
+took 11.28 / 20.51 ms.
+
+At `41892c15` the 120 first clicks without an artificial delay took
+29.74 / 42.46 ms. One took 50.37 ms on edited renames. The first
+paired file was ready 23.50 ms after press, during a draw of provisional
+headers. The next draw started 45.35 ms after press. The 120 held
+clicks took 17.43 / 30.16 ms from release and 83.96 / 97.62 ms from
+press. The requested 60 ms hold measured 66.63 / 70.09 ms. First syntax
+paint on the 300-edit file took 65.80 / 71.33 ms from release with no
+artificial hold.
+
 ### Two controlled comparisons
 
 **Opening a project.** Five launches per build on each of the small,
@@ -485,6 +555,16 @@ Jiji now releases pixels and atlas entries after the last surface showing
 a picture moves on. The test also covers reuse of the side shared by
 successive revisions. These numbers describe process RSS, excluding
 separate system services. They are not a global memory limit.
+
+### Memory when checking an oversized file
+
+The local review reader now checks blob size before requesting text.
+A mark still uses the identity of the full blob. We ran `review status`
+from the desktop binary on a shared checkout with a 64 MiB file and one
+small file. Eight alternating runs per build gave identical review JSON.
+Median peak RSS fell from 87.5 MiB (`8faec3ff`) to 21.5 MiB (`46071c5e`).
+Median elapsed time fell from 18.79 to 12.10 ms. Editing the last byte
+invalidated the whole-file mark.
 
 ## Changes on this branch
 
@@ -539,6 +619,7 @@ case only. Keep release claims tied to the build and environment tested.
 | Area | How to try it | Verification so far |
 | --- | --- | --- |
 | Getting started | Try Metro from the welcome screen, clone a project or pin one for later. | Opened the disposable project without a remote or account. Used local Git remotes to exercise clone and both PR and MR workspaces. |
+| [Stack review](local-review.md) | ⌘⇧O then ⌘⇧R, `jiji overview --reviews` or MCP `overview` with `reviews: true`. | Checked human and agent counts, cancellation, notes and missing marks. Opened the first pending file beyond the initial page in a 142-file stack. Rewrote a change to remove every file and checked that the lost marks remained visible. |
 | Offline stack walkthrough | [`jiji demo`](cli.md#try-a-stack-offline) or **Walk through landing a stack**. | Marked and split two hunks, pushed two branches to a temporary Git remote and resumed from disk after a failing check and the first landing. Verified both squash commits. Pull requests and CI are simulated. |
 | Reading and editing | [Inspect a file](local-review.md#inspect-a-file) for history, pinning, rich previews, working-copy text and conflict editing. | Checked real file history and edits with undo. Inspected rendered Markdown, tables and SVG in release windows. |
 | Navigation | [History and revsets](navigation.md), load more, editable shortcuts, arbitrary jj commands, overview and file jumps. | Tested a user-defined log and revset aliases. Checked navigation across tabs into a file outside the initial page. |

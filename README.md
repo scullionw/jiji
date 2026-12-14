@@ -21,6 +21,11 @@ alongside it. The graph follows the changes you make there.
 demo, [build from source](#building-from-source). The download and
 Homebrew cask track the stable release.
 
+Jiji is [in alpha](#status). All jj features are free. A one-time
+license unlocks color themes.
+
+[Network defaults](#network-and-privacy) · [Large-repository benchmark](docs/launch-review.md)
+
 ## Try it locally
 
 Choose **Try Demo** on a new tab. Metro is a temporary jj repository with
@@ -195,13 +200,15 @@ an arbitrary external command's effects or recall data sent to a service.
 
 ## Related projects
 
-jj has a growing set of front ends: [gg](https://github.com/gulbanana/gg)
-(desktop), [jjui](https://github.com/idursun/jjui) and
+Other jj front ends include [JayJay](https://github.com/hewigovens/jayjay)
+and [gg](https://github.com/gulbanana/gg) (desktop),
+[jjui](https://github.com/idursun/jjui) and
 [lazyjj](https://github.com/Cretezy/lazyjj) (terminal),
 [VisualJJ](https://www.visualjj.com) and
-[Jujutsu Kaizen](https://github.com/keanemind/jjk) (VS Code). Jiji's focus is
-a diff-first desktop workbench with stacked-PR publishing and landing built
-in.
+[Jujutsu Kaizen](https://github.com/keanemind/jjk) (VS Code).
+Jiji combines local review with [stack publishing and landing](docs/cli.md).
+When a check fails, you can resume a saved plan, verify the merge on
+trunk and rebase the remaining changes.
 
 ## Building from source
 
