@@ -479,12 +479,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_explicit_providers_run_and_only_the_prompt_goes_over_stdin() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let mock = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::testing::executable(&path, &format!("#!/bin/sh\nset -eu\n{body}\n"));
             path
         };
         let failure = mock("apple", "echo 'private stderr' >&2; exit 69");

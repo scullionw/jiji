@@ -64,6 +64,22 @@ pub fn scratch(name: &str) -> Scratch {
     )
 }
 
+/// Write the script in a child. On Linux a concurrent test can fork while
+/// this process has the file open for writing. Even with close-on-exec,
+/// that short-lived copy of the descriptor can make exec fail with ETXTBSY.
+#[cfg(unix)]
+pub fn executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    assert!(std::process::Command::new("sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "sh"])
+        .arg(path)
+        .arg(body)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 /// Key bindings and actions, as `main` registers them. Motion holds
 /// still, as in a scripted run: a test about motion lets it run itself.
 pub fn bind(cx: &mut App) {

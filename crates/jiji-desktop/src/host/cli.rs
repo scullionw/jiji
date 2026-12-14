@@ -409,13 +409,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn installed_launcher_preserves_arguments_and_opens_the_cwd_by_default() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = scratch("launcher");
-        let executable = dir.join("Jiji's executable");
-        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = dir.join("Jiji's executable");
+        executable(&target, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
         let launcher = dir.join("jiji");
-        std::fs::write(&launcher, launcher_script(&executable)).unwrap();
+        std::fs::write(&launcher, launcher_script(&target)).unwrap();
         let result = std::process::Command::new("sh")
             .arg(&launcher)
             .args(["land", "ws/a branch", "--dry-run", "--json"])
@@ -434,14 +432,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    use crate::testing::scratch;
-
-    #[cfg(unix)]
-    fn executable(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    use crate::testing::{executable, scratch};
 
     #[cfg(unix)]
     fn other(path: &Path, version: Option<&str>) -> Option<OtherJiji> {
