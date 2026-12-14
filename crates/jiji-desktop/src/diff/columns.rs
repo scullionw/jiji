@@ -63,25 +63,48 @@ pub(super) fn measure(text: &str, scalars: usize) -> (u32, Option<Box<Columns>>)
             col += STEP as u32;
             continue;
         }
-        let base = text.len() - tail.len();
-        let mut clusters = tail.grapheme_indices(true);
         let start = col;
-        for (i, cluster) in clusters.by_ref() {
-            if cluster.len() > 1 {
-                for (at, _) in cluster.char_indices().skip(1) {
-                    let byte = base + i + at;
-                    if joined.is_empty() {
-                        joined.resize(text.len().div_ceil(64), 0u64);
+        while !tail.is_empty() && col - start < STEP as u32 {
+            let bytes = tail.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii() && bytes[1].is_ascii() {
+                // Skip letters in an ASCII run, keeping the last one
+                // for a possible combining mark in the next cluster.
+                let end = (start + STEP as u32 - col) as usize;
+                let mut n = 1;
+                while n < end && n + 1 < bytes.len() && bytes[n + 1].is_ascii() {
+                    n += 1;
+                }
+                tail = &tail[n..];
+                col += n as u32;
+                continue;
+            }
+            let base = text.len() - tail.len();
+            let mut clusters = tail.grapheme_indices(true);
+            for (i, cluster) in clusters.by_ref() {
+                if cluster.len() == 1 {
+                    col += 1;
+                    // Stay with the Unicode iterator for isolated
+                    // punctuation or spaces. Resume the cheap scan
+                    // when we have a run of at least two safe bytes.
+                    if bytes.get(i + 1..i + 4).is_some_and(|run| run.is_ascii()) {
+                        break;
                     }
-                    joined[byte / 64] |= 1 << (byte % 64);
+                } else {
+                    for (at, _) in cluster.char_indices().skip(1) {
+                        let byte = base + i + at;
+                        if joined.is_empty() {
+                            joined.resize(text.len().div_ceil(64), 0u64);
+                        }
+                        joined[byte / 64] |= 1 << (byte % 64);
+                    }
+                    col += cluster.width().max(1) as u32;
+                }
+                if col - start >= STEP as u32 {
+                    break;
                 }
             }
-            col += cluster.width().max(1) as u32;
-            if col - start >= STEP as u32 {
-                break;
-            }
+            tail = clusters.as_str();
         }
-        tail = clusters.as_str();
     }
     stops.push(Stop {
         byte: text.len() as u32,
@@ -126,6 +149,39 @@ impl Line {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn mixed_ascii_runs_have_the_same_boundaries_as_whole_text_segmentation() {
+        for sample in [
+            "abcdefghi中👩‍💻",
+            "hello é",
+            "é🇨🇦🇯🇵東京  __characters_٩",
+            "ab*\u{fe0f}\u{20e3}🇫🇷    éé\u{600}a",
+            "e\u{308}très bien🫶🏾",
+            "日本語が分かります。",
+        ] {
+            for prefix in [0, 1, STEP - 1, STEP, STEP + 1, 2 * STEP] {
+                let text = "a".repeat(prefix) + &sample.repeat(96);
+                let (cols, map) = measure(&text, text.chars().count());
+                let map = map.unwrap();
+                let mut width = 0;
+                let mut stops = map.stops.iter().peekable();
+                for (i, g) in text.grapheme_indices(true) {
+                    if stops.peek().is_some_and(|p| p.byte == i as u32) {
+                        assert_eq!(stops.next().unwrap().col, width);
+                    }
+                    for (j, _) in g.char_indices() {
+                        assert_eq!(map.joined(i + j), j > 0);
+                    }
+                    width += g.width().max(1) as u32;
+                }
+                let last = stops.next().unwrap();
+                assert_eq!((last.byte, last.col), (text.len() as u32, width));
+                assert!(stops.next().is_none());
+                assert_eq!(cols, width);
+            }
+        }
+    }
 
     #[test]
     fn sparse_stops_respect_combining_marks_joiners_and_flag_pairs() {
