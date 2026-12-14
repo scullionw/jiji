@@ -136,9 +136,12 @@ impl Browser {
         let wire = Wire::connect(host, &script)?;
         let (version, platform): (u32, String) =
             wire.call("hello", VERSION, None).map_err(|err| {
-                failed(format!(
-                    "{err}. Check key access, known_hosts and jiji on the host's PATH."
-                ))
+                let hint = if helper.is_some() {
+                    "The helper checksum matched. Check the host architecture, runtime libraries and execute permissions."
+                } else {
+                    "Check key access, known_hosts and jiji on the host's PATH."
+                };
+                failed(format!("{err}. {hint}"))
             })?;
         if version != VERSION {
             return Err(failed("Install a matching Jiji helper on the host."));

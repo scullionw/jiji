@@ -27,7 +27,7 @@ def check(binary, helper, root):
     # A substitute for ssh runs the client-generated command only in the
     # synthetic host's home. sftp's -D connects to the real local server.
     wrappers = {
-        "ssh": 'for arg in "$@"; do script=$arg; done\ncd "$HOME"\nexec /bin/sh -c "$script"\n',
+        "ssh": 'for arg in "$@"; do script=$arg; done\ncd "$HOME"\nexec "$LOGIN_SHELL" -c "$script"\n',
         "sftp": 'echo called >> "$HOME/transfers"\nexec ' +
                 shlex.join([sftp, "-F", "/dev/null", "-D", server + " -d " + str(home)]) +
                 ' "$@"\n',
@@ -46,6 +46,7 @@ def check(binary, helper, root):
     def install(digest, fail=False):
         return run("install", "local-test", "--from", helper, "--sha256", digest, fail=fail)
 
+    env["LOGIN_SHELL"] = "/bin/sh"
     digest = hashlib.sha256(helper.read_bytes()).hexdigest()
     assert "mismatch" in str(install("0" * 64, fail=True))
     assert not (home / "transfers").exists()
@@ -54,6 +55,12 @@ def check(binary, helper, root):
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
     assert path.stat().st_mode & 0o777 == 0o700
     assert run("browse", "local-test")["path"] == str(home)
+    for shell in ("tcsh", "fish"):
+        if program := shutil.which(shell):
+            env["LOGIN_SHELL"] = program
+            assert run("browse", "local-test")["path"] == str(home)
+            print(f"Verified helper startup under {shell}")
+    env["LOGIN_SHELL"] = "/bin/sh"
     assert install(digest)["sha256"] == digest
     assert (home / "transfers").read_text() == "called\n"
     path.write_bytes(b"changed on host")

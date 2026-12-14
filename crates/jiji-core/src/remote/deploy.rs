@@ -49,7 +49,9 @@ impl Helper {
         let command = if self.windows {
             format!("powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"if (Test-Path -LiteralPath '{path}') {{ (Get-FileHash -Algorithm SHA256 -LiteralPath '{path}').Hash }} else {{ 'missing' }}\"")
         } else {
-            format!("if [ ! -f {path} ]; then echo missing; elif command -v sha256sum >/dev/null; then sha256sum {path}; else shasum -a 256 {path}; fi")
+            // SSH passes the command to the login shell, which may be fish
+            // or tcsh. Only the fixed path and validated hex digest appear here.
+            format!("sh -c 'if [ -f {path} ]; then if command -v sha256sum >/dev/null; then sha256sum {path}; else shasum -a 256 {path}; fi; else echo missing; fi'")
         };
         let result = run(host, &command, cancelled)?;
         match result.split_whitespace().next() {
@@ -134,17 +136,30 @@ fn run(host: &str, command: &str, cancelled: &AtomicBool) -> Result<String> {
 
 pub fn platform(host: &str, cancelled: &AtomicBool) -> Result<&'static str> {
     validate_host(host)?;
-    let system = run(host, "uname -sm", cancelled);
-    match system.as_deref() {
-        Ok("Linux x86_64") => Ok("linux-x86_64"),
-        Ok("Linux aarch64" | "Linux arm64") => Ok("linux-aarch64"),
-        Ok("Darwin arm64") => Ok("macos-aarch64"),
-        Ok("Darwin x86_64") => Ok("macos-x86_64"),
-        _ => match run(host, "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture\"", cancelled)?.as_str() {
-            "X64" => Ok("windows-x86_64"),
-            "Arm64" => Ok("windows-aarch64"),
-            _ => Err(failed("Unsupported SSH host. Install jiji on its PATH.")),
+    detect_platform(|cmd| run(host, cmd, cancelled))
+}
+
+fn detect_platform(mut probe: impl FnMut(&str) -> Result<String>) -> Result<&'static str> {
+    let unsupported = || failed("Unsupported SSH host. Install jiji on its PATH.");
+    match probe("uname -sm").as_deref() {
+        Ok("Linux x86_64") => return Ok("linux-x86_64"),
+        Ok("Linux aarch64" | "Linux arm64") => return Ok("linux-aarch64"),
+        Ok("Darwin arm64") => return Ok("macos-aarch64"),
+        Ok("Darwin x86_64") => return Ok("macos-x86_64"),
+        Ok(name)
+            if !["MINGW", "MSYS", "CYGWIN", "Windows"]
+                .iter()
+                .any(|p| name.starts_with(p)) =>
+        {
+            return Err(unsupported());
         }
+        _ => {}
+    }
+    let windows = probe("powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture\"")?;
+    match windows.as_str() {
+        "X64" => Ok("windows-x86_64"),
+        "Arm64" => Ok("windows-aarch64"),
+        _ => Err(unsupported()),
     }
 }
 
@@ -224,6 +239,27 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_windows_candidates_need_powershell() {
+        for system in ["FreeBSD amd64", "Linux armv7l"] {
+            let result = detect_platform(|cmd| {
+                assert_eq!(cmd, "uname -sm");
+                Ok(system.into())
+            });
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported SSH host"));
+        }
+        for uname in [Ok("MINGW64_NT x86_64".into()), Err(failed("No uname"))] {
+            let mut answers = [uname, Ok("X64".into())].into_iter();
+            assert_eq!(
+                detect_platform(|_| answers.next().unwrap()).unwrap(),
+                "windows-x86_64"
+            );
+        }
+    }
 
     #[test]
     fn no_command_can_come_from_a_filename_or_tampered_receipt() {
