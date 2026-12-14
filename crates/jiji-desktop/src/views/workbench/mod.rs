@@ -995,6 +995,7 @@ impl WorkbenchView {
 
 impl Render for WorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.use_ready_diff(cx);
         let model = self.app.read(cx);
         let collapsed = model.graph_collapsed;
         let rail = if model.sidebar_collapsed { 0. } else { RAIL_W };

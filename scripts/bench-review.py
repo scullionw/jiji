@@ -53,11 +53,12 @@ class Frame(NamedTuple):
     rev: str
     lines: int
     y: int
+    paint_start: int
 
 
 def read_trace(stderr, timings):
     events, draws = [], []
-    start = paint = y = find = None
+    start = content = paint = y = find = None
     for line in stderr.splitlines():
         if line.endswith("maximum resident set size"):
             # summarize divides microseconds by 1000. Report resident memory in MiB.
@@ -68,14 +69,20 @@ def read_trace(stderr, timings):
         event = Event(int(at), name, revision, int(n))
         events.append(event)
         if name == "draw-start":
-            start, paint, y = event.at, None, None
+            start, content, paint, y = event.at, None, None, None
+        elif name == "paint-start" and start is not None:
+            content = event
         elif name == "paint" and start is not None:
             paint = event
         elif name == "scroll-y" and paint and paint.rev == revision:
             y = event.value
         elif name == "draw":
             if start is not None and paint and y is not None:
-                draws.append(Frame(start, event.at, event.value, paint.rev, paint.value, y))
+                # Older traces have no within-frame paint boundary.
+                if content is not None and (content.rev, content.value) != (paint.rev, paint.value):
+                    raise RuntimeError("Diff changed in the middle of painting a frame")
+                draws.append(Frame(start, event.at, event.value, paint.rev, paint.value, y,
+                                   content.at if content is not None else start))
             # Key dispatch may paint the previous view outside the frame pump.
             start = paint = y = None
         elif name == "find-start":
@@ -103,7 +110,11 @@ def check_jump(stderr, case, targets, timings):
     if shown is None:
         raise RuntimeError(f"{case} never installed {target}")
     # A provisional rename list is useful, but has no hunks yet.
-    draw = next((d for d in draws if d.rev == target and d.start >= shown and d.lines), None)
+    # A worker completing before the render of an already scheduled
+    # frame can supply its diff. Require installation before the surface
+    # starts painting and count the entire frame through draw completion.
+    draw = next((d for d in draws if d.rev == target and d.start >= click
+                 and d.paint_start >= shown and d.lines), None)
     if draw is None:
         raise RuntimeError(f"{case} never drew the requested hunks for {target}")
     append(timings, "jump_install", shown - click)
@@ -128,9 +139,9 @@ def check_trace(stderr, case, targets, timings):
     if [e.name for e in inputs] != actions:
         raise RuntimeError(f"{case} did not receive the expected input sequence")
 
-    def presented(rev, after, before, text=True, laid_out=0):
+    def presented(rev, after, before, text=True, laid_out=0, installed=0):
         for draw in draws:
-            if (after <= draw.start and laid_out <= draw.at < before
+            if (after <= draw.start and installed <= draw.paint_start and laid_out <= draw.at < before
                     and draw.rev == rev and (draw.lines or not text)):
                 return draw
         raise RuntimeError(f"{case} never painted {rev} between {after} and {before} µs")
@@ -180,9 +191,9 @@ def check_trace(stderr, case, targets, timings):
             if not ready:
                 raise RuntimeError(f"{case} key {i + 1} never installed the requested diff")
             if not stack and key.name == "down":
-                presented(rev, ready.at, end, False)
+                presented(rev, key.at, end, False, installed=ready.at)
                 continue
-            draw = presented(rev, ready.at, end, case not in EXPANDED)
+            draw = presented(rev, key.at, end, case not in EXPANDED, installed=ready.at)
             if stack:
                 append(timings, "burst_last", draw.at - key.at)
             else:

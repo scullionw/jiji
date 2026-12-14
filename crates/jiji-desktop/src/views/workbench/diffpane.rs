@@ -133,6 +133,9 @@ pub(super) struct DiffState {
     pub(super) error: Option<String>,
     /// The fetch outlasted the slow timer.
     slow: bool,
+    /// A completed read may reach the window first, or its waiting task.
+    /// Only the first delivery of the current generation can install it.
+    pending: Option<crate::app::PendingDiff>,
     seq: u64,
     loading: loading::Loading,
     travel: Option<(std::time::Instant, String, bool)>,
@@ -184,6 +187,7 @@ impl DiffState {
             loaded: None,
             error: None,
             slow: false,
+            pending: None,
             seq: 0,
             loading: loading::Loading::default(),
             travel: None,
@@ -428,6 +432,7 @@ impl WorkbenchView {
         let (range, node) = self.subject(cx);
         let Some(node) = node else {
             self.diff.want = None;
+            self.diff.pending = None;
             self.diff.seq += 1;
             self.diff.loading = loading::Loading::default();
             self.diff.error = None;
@@ -465,6 +470,7 @@ impl WorkbenchView {
     fn request_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
         crate::headless::timing("request", &key.id, self.diff.seq as usize + 1);
         self.diff.want = Some(key.clone());
+        self.diff.pending = None;
         self.diff.loading = loading::Loading::default();
         self.diff.seq += 1;
         let seq = self.diff.seq;
@@ -506,21 +512,45 @@ impl WorkbenchView {
             });
         })
         .detach();
+        self.diff.pending = Some(pending.clone());
         cx.spawn(async move |this, cx| {
             let result = pending.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.diff.seq != seq {
-                    return;
-                }
-                this.diff.slow = false;
-                match result {
-                    Ok(prepared) => this.show_diff(key, prepared, cx),
-                    Err(error) => this.diff.error = Some(error.message),
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.deliver_diff(seq, result, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    /// An ordinary render can run before a worker's wakeup reaches
+    /// the main queue. Poll only when already drawing. An empty
+    /// poll schedules no frame and holds no reference to the view.
+    pub(super) fn use_ready_diff(&mut self, cx: &mut Context<Self>) {
+        use futures::FutureExt as _;
+        if let Some(pending) = &self.diff.pending {
+            if let Some(result) = pending.clone().now_or_never() {
+                self.deliver_diff(self.diff.seq, result, cx);
+            }
+        }
+    }
+
+    fn deliver_diff(
+        &mut self,
+        seq: u64,
+        result: crate::host::HostResult<Prepared>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.diff.seq != seq || self.diff.pending.take().is_none() {
+            return;
+        }
+        self.diff.slow = false;
+        match result {
+            Ok(prepared) => {
+                if let Some(key) = self.diff.want.clone() {
+                    self.show_diff(key, prepared, cx);
+                }
+            }
+            Err(error) => self.diff.error = Some(error.message),
+        }
         cx.notify();
     }
 
@@ -2046,5 +2076,53 @@ impl WorkbenchView {
             );
         }
         (pane.child(surface_area).into_any_element(), below)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::CommandError;
+    use futures::{channel::oneshot, FutureExt as _};
+
+    #[gpui::test]
+    fn render_and_the_waiter_can_deliver_the_current_read_only_once(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("diff-ready");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let snapshot = jiji_core::mock::mock_snapshot(std::path::Path::new(&repo));
+        model.update(cx, |model, cx| model.plant_repo(snapshot, cx));
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let (send, recv) = oneshot::channel();
+        let pending = cx
+            .executor()
+            .spawn(async move { recv.await.unwrap() })
+            .shared();
+        let late = || Err(CommandError::new("test", "late result"));
+        let (seq, diff) = view.update(cx, |view, cx| {
+            let (_, diff) = view.diff.loaded.take().unwrap();
+            let seq = view.diff.seq;
+            view.diff.pending = Some(pending);
+            view.deliver_diff(seq - 1, late(), cx);
+            view.use_ready_diff(cx);
+            assert!(view.diff.pending.is_some());
+            assert!(view.diff.error.is_none());
+            assert!(!view.diff.fresh());
+            (seq, diff)
+        });
+        assert!(send.send(Ok(Prepared::new(diff.clone()))).is_ok());
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.use_ready_diff(cx);
+            assert!(view.diff.pending.is_none());
+            assert!(view.diff.fresh());
+            assert!(Arc::ptr_eq(&view.diff.loaded.as_ref().unwrap().1, &diff));
+            view.deliver_diff(seq, late(), cx);
+            assert!(view.diff.error.is_none());
+        });
     }
 }

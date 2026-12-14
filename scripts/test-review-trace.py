@@ -156,6 +156,19 @@ class Trace(unittest.TestCase):
     def test_overlapping_selections_are_allowed(self):
         self.assertEqual(self.stack(skip=15)["burst_last"], [600, 600])
 
+    def test_burst_can_use_a_read_that_arrived_in_render(self):
+        self.stack()
+        rows = [row.split(",")[2:] for row in self.rows]
+        i = len(rows) - 5
+        rows[i], rows[i + 1] = rows[i + 1], rows[i]
+        rows.insert(i + 2, ["paint-start", "c9", "5"])
+        self.rows.clear()
+        for row in rows:
+            self.event(*row)
+        timings = {}
+        BENCH["check_trace"]("\n".join(self.rows), "stack", self.targets, timings)
+        self.assertEqual(timings["burst_last"], [600, 700])
+
     def test_missing_last_frame_cannot_use_a_previous_selection(self):
         with self.assertRaisesRegex(RuntimeError, "never painted c17"):
             self.stack(skip=16)
@@ -188,6 +201,30 @@ class Trace(unittest.TestCase):
         result = {}
         BENCH["check_jump"]("\n".join(self.rows), "rename", ["c0", "c2"], result)
         return result
+
+    def test_a_worker_used_during_render_must_arrive_before_paint(self):
+        for late in (False, True):
+            self.rows.clear()
+            self.draw("c2")
+            self.event("release")
+            self.event("read", "c0")
+            self.event("draw-start")
+            if not late:
+                self.event("shown", "c0")
+            self.event("paint-start", "c0", 5)
+            if late:
+                self.event("shown", "c0")
+            self.event("paint", "c0", 5)
+            self.event("scroll-y", "c0")
+            self.event("draw", "-", 490)
+            result = {}
+            if late:
+                with self.assertRaisesRegex(RuntimeError, "never drew"):
+                    BENCH["check_jump"]("\n".join(self.rows), "wide", ["c0", "c2"], result)
+            else:
+                BENCH["check_jump"]("\n".join(self.rows), "wide", ["c0", "c2"], result)
+                self.assertEqual(result["jump_input"], [700])
+                self.assertEqual(result["jump_draw"], [490])
 
     def test_uncached_jump_waits_for_paired_content(self):
         self.assertEqual(self.jump(), {"jump_install": [200], "jump_draw": [260], "jump_input": [1000]})
