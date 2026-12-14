@@ -1,6 +1,6 @@
 //! What the app asks AppKit for itself, where GPUI has no call: the
-//! standard About panel, the system's Reduce Motion setting, and its spell
-//! checker. Messages go through the Objective-C runtime the process
+//! standard About panel, quit confirmation, the system's Reduce Motion
+//! setting, and its spell checker. Messages go through the Objective-C runtime the process
 //! already links; strings and dictionaries cross as their toll-free bridged
 //! Core Foundation twins. Everything here runs on the main thread.
 
@@ -8,6 +8,11 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use std::ops::Range;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn guard_quit(cx: &gpui::App) -> bool {
+    mac::guard_quit(cx.to_async())
+}
 
 /// The standard About panel: the app's icon, name and version, as every
 /// Mac app's About item shows it.
@@ -236,6 +241,83 @@ mod mac {
 
     fn spell_checker() -> Id {
         shared(c"NSSpellChecker", c"sharedSpellChecker")
+    }
+
+    /// GPUI 0.3.0 only forwards applicationWillTerminate, when it is too
+    /// late to cancel. Add the optional delegate method only if still absent.
+    pub fn guard_quit(cx: gpui::AsyncApp) -> bool {
+        use std::cell::OnceCell;
+        thread_local! {
+            static APP: OnceCell<gpui::AsyncApp> = const { OnceCell::new() };
+        }
+        extern "C" fn should_terminate(_: Id, _: Sel, _: Id) -> usize {
+            // Never unwind through Objective-C. A reentrant quit must not
+            // discard drafts, including while a prompt is being displayed.
+            let allow = std::panic::catch_unwind(|| {
+                APP.with(|app| {
+                    app.get()
+                        .is_some_and(|cx| crate::app::drafts::system_quit(cx, confirm_quit))
+                })
+            })
+            .unwrap_or(false);
+            usize::from(allow) // NSTerminateNow or NSTerminateCancel
+        }
+        extern "C" {
+            fn class_respondsToSelector(class: Id, selector: Sel) -> i8;
+            fn class_addMethod(
+                class: Id,
+                selector: Sel,
+                method: extern "C" fn(Id, Sel, Id) -> usize,
+                types: *const std::ffi::c_char,
+            ) -> i8;
+        }
+        APP.with(|app| {
+            let _ = app.set(cx);
+        });
+        let delegate = class(c"GPUIApplicationDelegate");
+        let method = sel(c"applicationShouldTerminate:");
+        // SAFETY: GPUI's registered class, a static implementation and
+        // the 64-bit NSApplicationTerminateReply (NSUInteger) ABI.
+        unsafe {
+            !delegate.is_null()
+                && class_respondsToSelector(delegate, method) == 0
+                && class_addMethod(delegate, method, should_terminate, c"Q@:@".as_ptr()) != 0
+        }
+    }
+
+    #[cfg(test)]
+    #[gpui::test]
+    fn the_linked_gpui_delegate_accepts_the_quit_guard(cx: &mut gpui::TestAppContext) {
+        assert!(cx.read(super::guard_quit));
+    }
+
+    fn confirm_quit(title: &str, message: &str) -> bool {
+        // SAFETY: A private +new NSAlert on the main thread, balanced by
+        // release. Only the second button authorizes discarding drafts.
+        unsafe {
+            let new: unsafe extern "C" fn(Id, Sel) -> Id = send();
+            let alert = new(class(c"NSAlert"), sel(c"new"));
+            let set: unsafe extern "C" fn(Id, Sel, Id) = send();
+            let button: unsafe extern "C" fn(Id, Sel, Id) -> Id = send();
+            let modal: unsafe extern "C" fn(Id, Sel) -> isize = send();
+            let release: unsafe extern "C" fn(Id, Sel) = send();
+            set(alert, sel(c"setMessageText:"), id(&CFString::new(title)));
+            set(
+                alert,
+                sel(c"setInformativeText:"),
+                id(&CFString::new(message)),
+            );
+            for label in ["Cancel", "Discard and Quit"] {
+                button(
+                    alert,
+                    sel(c"addButtonWithTitle:"),
+                    id(&CFString::new(label)),
+                );
+            }
+            let choice = modal(alert, sel(c"runModal"));
+            release(alert, sel(c"release"));
+            choice == 1001 // NSAlertSecondButtonReturn
+        }
     }
 
     pub fn about_panel(version: &str) {

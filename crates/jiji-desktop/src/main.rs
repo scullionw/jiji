@@ -188,6 +188,10 @@ fn main() {
         ui::tooltip::init(cx);
         shortcuts::bind_all(cx);
         shell::register_app_actions(cx);
+        #[cfg(target_os = "macos")]
+        if !headless && !appkit::guard_quit(cx) {
+            log::warn!("Could not register the AppKit quit guard");
+        }
         headless::timing("menus", "-", 0);
         shell::install_menus(cx);
 

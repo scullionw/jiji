@@ -75,29 +75,7 @@ impl Scope {
             if cx.default_global::<Prompting>().0 {
                 return;
             }
-            let count = edits.0.iter().map(|t| t.files.len()).sum::<usize>();
-            let title = if count == 1 {
-                "Discard an unsaved file edit?".to_owned()
-            } else {
-                format!("Discard {count} unsaved file edits?")
-            };
-            let mut paths = edits
-                .0
-                .iter()
-                .flat_map(|t| t.files.values())
-                .map(|(key, _)| key.path.as_str())
-                .collect::<Vec<_>>();
-            paths.sort_unstable();
-            let mut message =
-                "These edits exist only in Jiji. Changes already saved to disk are unaffected."
-                    .to_owned();
-            for path in paths.iter().take(4) {
-                message.push('\n');
-                message.extend(path.chars().filter(|c| !c.is_control()).take(160));
-            }
-            if count > 4 {
-                message.push_str(&format!("\n… and {} more", count - 4));
-            }
+            let (title, message) = edits.prompt_text();
             let host = match self {
                 Self::All => cx.active_window().unwrap_or(first.window),
                 _ => first.window,
@@ -138,6 +116,33 @@ impl Scope {
 }
 
 impl Edits {
+    fn prompt_text(&self) -> (String, String) {
+        let count = self.0.iter().map(|t| t.files.len()).sum::<usize>();
+        let title = if count == 1 {
+            "Discard an unsaved file edit?".to_owned()
+        } else {
+            format!("Discard {count} unsaved file edits?")
+        };
+        let mut paths = self
+            .0
+            .iter()
+            .flat_map(|t| t.files.values())
+            .map(|(key, _)| key.path.as_str())
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        let mut message =
+            "These edits exist only in Jiji. Changes already saved to disk are unaffected."
+                .to_owned();
+        for path in paths.iter().take(4) {
+            message.push('\n');
+            message.extend(path.chars().filter(|c| !c.is_control()).take(160));
+        }
+        if count > 4 {
+            message.push_str(&format!("\n… and {} more", count - 4));
+        }
+        (title, message)
+    }
+
     fn show_first(&self, cx: &mut App) {
         let Some(tab) = self.0.first() else { return };
         let Some((change, path)) = tab.files.keys().min_by_key(|(change, path)| (path, change))
@@ -163,10 +168,19 @@ impl Edits {
             .update(cx, |_, window, _| window.activate_window());
     }
 
+    fn quit(self, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        {
+            // AppKit will check again on the next turn of the event loop.
+            cx.default_global::<ApprovedQuit>().0 = Some(self);
+        }
+        cx.quit();
+    }
+
     /// An update can take long enough for the user to edit another file.
     pub(super) fn quit_after_install(self, cx: &mut App) {
         if Scope::All.capture(cx) == self {
-            cx.quit();
+            self.quit(cx);
         } else {
             request_quit(cx);
         }
@@ -194,7 +208,41 @@ pub(crate) fn should_close(window: &mut Window, cx: &mut App) -> bool {
 }
 
 pub(crate) fn request_quit(cx: &mut App) {
-    Scope::All.confirm("Discard and Quit", cx, |_, cx| cx.quit());
+    Scope::All.confirm("Discard and Quit", cx, Edits::quit);
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ApprovedQuit(Option<Edits>);
+#[cfg(target_os = "macos")]
+impl Global for ApprovedQuit {}
+
+/// AppKit can request termination directly from the Dock or during logout.
+/// Never hold a GPUI borrow across the nested modal event loop.
+#[cfg(target_os = "macos")]
+pub(crate) fn system_quit(cx: &gpui::AsyncApp, ask: impl FnOnce(&str, &str) -> bool) -> bool {
+    use std::ops::ControlFlow::{Break, Continue};
+    let edits = match cx.update(|cx| {
+        let edits = Scope::All.capture(cx);
+        let approved = cx.default_global::<ApprovedQuit>().0.take();
+        if edits.0.is_empty() || approved.as_ref() == Some(&edits) {
+            return Break(true);
+        }
+        if cx.default_global::<Prompting>().0 {
+            return Break(false);
+        }
+        cx.global_mut::<Prompting>().0 = true;
+        Continue(edits)
+    }) {
+        Break(allow) => return allow,
+        Continue(edits) => edits,
+    };
+    let (title, message) = edits.prompt_text();
+    let discard = ask(&title, &message);
+    cx.update(|cx| {
+        cx.global_mut::<Prompting>().0 = false;
+        discard && edits == Scope::All.capture(cx)
+    })
 }
 
 pub(super) fn before_restart(cx: &mut App, proceed: impl FnOnce(Edits, &mut App) + 'static) {
@@ -284,6 +332,38 @@ mod tests {
         cx.simulate_prompt_answer("Discard and Close");
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.tabs.len()), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn system_quit_honours_only_the_edits_that_were_confirmed(cx: &mut TestAppContext) {
+        let dir = scratch("system-quit");
+        let (model, repo) = install_mock(&dir, cx);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        let _one = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        let app = cx.to_async();
+        assert!(system_quit(&app, |_, _| panic!("no edits")));
+        model.update(cx, |m, _| edit(m, "mine"));
+        assert!(!system_quit(&app, |_, message| {
+            assert!(message.contains("notes.txt"));
+            assert!(!system_quit(&app, |_, _| panic!("already asking")));
+            false
+        }));
+        assert!(!system_quit(&app, |_, _| {
+            model.update(cx, |m, _| edit(m, "new"));
+            true
+        }));
+        assert!(system_quit(&app, |_, _| true));
+        let approve = |cx: &mut App| {
+            let edits = Scope::All.capture(cx);
+            cx.default_global::<ApprovedQuit>().0 = Some(edits);
+        };
+        cx.update(approve);
+        assert!(system_quit(&app, |_, _| panic!("already confirmed")));
+        cx.update(approve);
+        model.update(cx, |m, _| edit(m, "newer"));
+        assert!(!system_quit(&app, |_, _| false));
     }
 
     #[gpui::test]
