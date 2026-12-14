@@ -291,7 +291,38 @@ def check_trace(stderr, case, targets, timings):
             append(timings, key.name + "_input", draw.at - key.at)
 
 
-def frames(app, repo, data, env, timings, targets, hz, traces, jump, hold_ms=0):
+def check_clock(stderr, clock, hz, timings):
+    """Measure actual pump cadence, including idle time and missed ticks."""
+    marker = None
+    last = None
+    drew = False
+    intervals = 0
+    for line in stderr.splitlines():
+        if not line.startswith("JIJI_BENCH,"):
+            continue
+        _, us, event, _, value = line.split(",")
+        if event.startswith("clock-"):
+            if marker is not None or event != f"clock-{clock}" or int(value) != hz:
+                raise RuntimeError(f"Expected one {clock} clock at {hz} Hz")
+            marker = int(us)
+        elif event == "draw-start":
+            drew = True
+        elif event == "tick":
+            at = int(us)
+            if marker is None or at < marker or int(value) < 0 or (last is not None and at <= last):
+                raise RuntimeError("Invalid frame clock trace")
+            append(timings, "tick_late", int(value))
+            if last is not None:
+                append(timings, "tick_interval", at - last)
+                if not drew:
+                    append(timings, "tick_without_draw", at - last)
+                intervals += 1
+            last, drew = at, False
+    if not intervals:
+        raise RuntimeError("No frame clock intervals. Rebuild the headless executable.")
+
+
+def frames(app, repo, data, env, timings, targets, hz, traces, jump, hold_ms=0, clock="periodic"):
     data.mkdir()
     if jump:
         delay = 145
@@ -316,7 +347,7 @@ def frames(app, repo, data, env, timings, targets, hz, traces, jump, hold_ms=0):
             script.extend(["key=shift-enter", "wait=400"])
         script.extend(["key=escape", "wait=250"])
     if hz:
-        env = {**env, "JIJI_FRAME_HZ": str(hz)}
+        env = {**env, "JIJI_FRAME_HZ": str(hz), "JIJI_FRAME_CLOCK": clock}
     command = [str(app)]
     if os.uname().sysname == "Darwin":
         command = ["/usr/bin/time", "-l", *command]
@@ -329,6 +360,8 @@ def frames(app, repo, data, env, timings, targets, hz, traces, jump, hold_ms=0):
         (traces / f"{data.name}.csv").write_text("\n".join(events) + "\n")
     if run.returncode:
         raise RuntimeError(run.stderr[-2000:])
+    if hz:
+        check_clock(run.stderr, clock, hz, timings)
     if jump:
         check_jump(run.stderr, repo.name, targets, timings, hold_ms)
     else:
@@ -341,6 +374,8 @@ def main():
     parser.add_argument("--runs", type=int, default=12, help="warm samples per case")
     parser.add_argument("--fresh", type=int, default=1, help="fresh backends per case")
     parser.add_argument("--hz", type=int, choices=(60, 120), help="pace the headless frame pump")
+    parser.add_argument("--clock", choices=("periodic", "timer"),
+                        help="pace --hz with periodic deadlines (default) or the original executor timer")
     parser.add_argument("--frame-budget", type=float, help="maximum cached draw and scroll p95 in ms")
     parser.add_argument("--input-budget", type=float, help="maximum p95 per scripted interaction in ms")
     parser.add_argument("--packed", action="store_true", help="pack the fixture objects before measurement")
@@ -352,6 +387,9 @@ def main():
     parser.add_argument("--traces", type=Path, help="keep each headless timing trace in a new directory")
     parser.add_argument("--first-budget", type=float, help="optional warm ordinary first hunk p95 in ms")
     args = parser.parse_args()
+    if args.clock and not args.hz:
+        parser.error("--clock requires --hz")
+    clock = args.clock or "periodic"
     cases = args.cases or (JUMP_CASES if args.jump else CASES)
     jump_cases = (*JUMP_CASES, "real")
     if args.jump and (not args.desktop or any(c not in jump_cases for c in cases)):
@@ -413,7 +451,7 @@ def main():
                     process = {}
                     try:
                         frames(target / "jiji-desktop", repo, base / f"{case}-{i}", case_env, process,
-                               measurements["targets"], args.hz, args.traces, args.jump, args.hold_ms)
+                               measurements["targets"], args.hz, args.traces, args.jump, args.hold_ms, clock)
                     except RuntimeError as error:
                         failures.append(f"{case}-{i} failed: {error}")
                         print(failures[-1], flush=True)
@@ -431,6 +469,8 @@ def main():
             summary = {stage: summarize(samples) for stage, samples in timings.items()}
             report[case] = {"frame_hz": args.hz, "jump": args.jump, "packed": args.packed,
                             "summary_ms": summary, "samples_us": measurements, "raw": timings}
+            if args.hz and case != "clean":
+                report[case]["frame_clock"] = clock
             if args.jump:
                 report[case]["hold_ms"] = args.hold_ms
             # With no artificial pause, charge press handling to the

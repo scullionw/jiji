@@ -220,8 +220,17 @@ tiny wide dense beyond single rename minified unicode history real
   `wrap_draw` and `wrap_input` include the matching draw. Background
   search can continue. `peak_MiB` is the macOS process high-water mark
   reported by `time -l`.
-- **Interpretation.** `--hz` paces an offscreen frame pump. The numbers
-  exclude physical input, composition and scanout. The p95 is nearest
+- **Frame clock.** `--hz` requests offscreen draws at a target rate.
+  With the default `--clock periodic` a separate thread wakes the UI on
+  the next deadline after each frame. Missed ticks are skipped. Use
+  `--clock timer` to repeat earlier experiments with the GPUI executor
+  timer. `tick_interval` records the actual spacing between callbacks,
+  including idle callbacks. `tick_without_draw` includes only intervals
+  with no window draw from the pump. `tick_late` measures how far past
+  its scheduled deadline each callback reached the main thread. Every
+  delay remains in the input timings. Older runs lack these three metrics.
+- **Interpretation.** The numbers exclude physical input, composition
+  and scanout. The p95 is nearest
   rank, so it is the slowest sample for groups of fewer than 20. CI
   checks correctness and the 50 ms warm backend budget, and uploads the
   traces. The other budgets are opt-in for comparable hardware.
@@ -333,7 +342,8 @@ eight processes per navigation case, six cached returns per process,
 two wheel events per scrollable case, and 12 separate processes per
 first-click case. The window was 1,280 pt wide at 2× scale. All 240
 window traces passed the content, timing and selection replay checks.
-This build held the button for 60 ms and began reading at release.
+This build used the executor timer, held the button for 60 ms and
+began reading at release.
 The first-click column below measures release through the matching draw.
 
 **Median / p95 in milliseconds.** A dash means inapplicable or no

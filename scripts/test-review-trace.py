@@ -83,6 +83,24 @@ class Trace(unittest.TestCase):
             BENCH["check_trace"]("\n".join(self.rows), "tiny", self.targets, result)
         return result
 
+    def test_clock_reports_real_intervals_and_keeps_late_ticks(self):
+        self.event("clock-periodic", value=120)
+        self.event("tick", value=10)
+        self.draw("c0")
+        self.event("tick", value=17)
+        self.event("tick", value=59000)
+        timings = {}
+        trace = "\n".join(self.rows)
+        BENCH["check_clock"](trace, "periodic", 120, timings)
+        self.assertEqual(timings["tick_interval"], [500, 100])
+        self.assertEqual(timings["tick_without_draw"], [100])
+        self.assertEqual(timings["tick_late"], [10, 17, 59000])
+        for bad in ("", trace.replace("clock-periodic", "clock-timer"),
+                    trace.replace(",120", ",60"), trace.replace(",59000", ",-1"),
+                    "\n".join(self.rows[1:]), trace + "\n" + self.rows[-1]):
+            with self.assertRaises(RuntimeError):
+                BENCH["check_clock"](bad, "periodic", 120, {})
+
     def test_media_needs_two_ready_images_and_text_in_one_frame(self):
         for row, rev in enumerate(["abc", "def"]):
             if row:

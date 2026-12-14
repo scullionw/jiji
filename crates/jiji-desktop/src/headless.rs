@@ -25,6 +25,9 @@ use std::path::Path;
 
 use gpui::{AnyWindowHandle, App, Window};
 
+#[cfg(feature = "headless")]
+mod clock;
+
 /// Whether this build can run headless and take screenshots.
 pub const SUPPORTED: bool = cfg!(feature = "headless");
 
@@ -106,14 +109,7 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
     use gpui::AppContext as _;
     use std::time::Duration;
 
-    // Normal scripted tests use their historical fixed wait. Benchmarks
-    // can also model a periodic display, skipping an overrun's missed ticks.
-    let period = std::env::var("JIJI_FRAME_HZ")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|hz| (24..=240).contains(hz))
-        .map(|hz| Duration::from_nanos(1_000_000_000 / hz as u64));
-
+    let clock = clock::Clock::configured();
     cx.spawn(async move |cx| {
         while let Some(demand) = cx.update(|cx| FrameDemand::of(window, cx)) {
             let tick = std::time::Instant::now();
@@ -141,11 +137,14 @@ pub fn pump_frames(window: AnyWindowHandle, cx: &mut App) {
                     break;
                 }
             }
-            let delay = period.map_or(Duration::from_millis(16), |interval| {
-                let elapsed = tick.elapsed().as_nanos();
-                interval - Duration::from_nanos((elapsed % interval.as_nanos()) as u64)
-            });
-            cx.background_executor().timer(delay).await;
+            if let Some(clock) = &clock {
+                clock.next(tick, cx).await;
+            } else {
+                // Ordinary scripted runs retain their historical fixed wait.
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
         }
     })
     .detach();

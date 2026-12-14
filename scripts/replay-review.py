@@ -37,7 +37,10 @@ def replay(report, traces):
             for i in range(len(files)):
                 path = traces / f"{case}-{i}.csv"
                 expected.add(path)
-                check(path.read_text(), case, samples["targets"], values, **options)
+                trace = path.read_text()
+                if "frame_clock" in row:
+                    BENCH["check_clock"](trace, row["frame_clock"], row["frame_hz"], values)
+                check(trace, case, samples["targets"], values, **options)
             # /usr/bin/time is outside the event stream. Check the number
             # of RSS samples and their arithmetic against the raw JSON.
             if "peak_MiB" in row["raw"]:
