@@ -11398,7 +11398,9 @@ fn landing_goes_by_the_remotes_trunk_when_the_default_trunk_is_a_local_commit() 
         // `lower` sits directly on trunk, so its tree is the squash's.
         // The bare repository needs that tree before it can commit it.
         let lower_tree = git(root, &["rev-parse", &format!("{lower_commit}^{{tree}}")]);
-        let scratch = format!("{lower_commit}:refs/heads/scratch-lower");
+        // Keep the transfer out of refs/heads. A push by URL can also
+        // create a tracking branch, which the next fetch would prune.
+        let scratch = format!("{lower_commit}:refs/jiji-test/scratch-lower");
         git(root, &["push", "--quiet", bare.path().to_str().unwrap(), &scratch]);
         let parent = bare_branch(bare.path(), "main").unwrap();
         let commit = git(
@@ -11417,7 +11419,10 @@ fn landing_goes_by_the_remotes_trunk_when_the_default_trunk_is_a_local_commit() 
             ],
         );
         git(bare.path(), &["update-ref", "refs/heads/main", &commit]);
-        git(bare.path(), &["update-ref", "-d", "refs/heads/scratch-lower"]);
+        git(
+            bare.path(),
+            &["update-ref", "-d", "refs/jiji-test/scratch-lower"],
+        );
         commit
     };
     backend.git_fetch(root, None).unwrap();
