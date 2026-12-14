@@ -154,10 +154,9 @@ const MAX_DIFF_TOTAL_LINES: usize = 20_000;
 /// Per-side cap for inlining image bytes into a diff response; a larger
 /// image still gets an entry with its metadata, just no preview.
 pub const MAX_IMAGE_INLINE_BYTES: usize = 8 << 20;
-/// Total inlined image bytes per change across all files — the image
-/// counterpart of `MAX_DIFF_TOTAL_LINES`, keeping one response (and any
-/// cache holding it) bounded when a change carries many images. Later
-/// images keep their metadata and drop the preview.
+/// Inline bytes across all images in one diff response. A paged reader
+/// defers the next pair that does not fit. Non-paged callers still get
+/// metadata for each withheld side.
 pub const MAX_IMAGE_TOTAL_BYTES: usize = 16 << 20;
 /// Unified-diff context lines, matching jj's default.
 const DIFF_CONTEXT_LINES: usize = 3;

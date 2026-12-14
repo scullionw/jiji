@@ -160,7 +160,9 @@ when combining `--read-only` and `--desktop`.
 
 The diff decodes visible pictures in the background, two sides at a time.
 An inline image can be up to 8 MiB on disk, with a 16 MiB budget for a
-diff page. Jiji checks the pixel count separately. Each side can be up to
+diff page. If a pair would exceed the remaining space, select its path or
+scroll to it. A new page gives the pair its own allowance. Jiji checks
+the pixel count separately. Each side can be up to
 16,384 pixels across or tall, with at most 25,165,824 pixels. The caption
 shows the original oriented dimensions. Display thumbnails are at most
 2,048 pixels on the longer side. macOS uses ImageIO for AVIF and HEIC.

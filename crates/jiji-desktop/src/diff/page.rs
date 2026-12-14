@@ -85,10 +85,21 @@ impl Page {
         // Pairing can itself take a frame or more. Show the requested
         // paired hunk before formatting an entire window of other files.
         let preview = provisional && !expand && jiji_core::reader::initial_end(n, false) < n;
-        let start = if expand || preview {
+        let before = at.saturating_sub(BEFORE).min(n.saturating_sub(WINDOW));
+        // A window stopped by the image budget won't reach this file
+        // by repeating the same reads. Put the selection first.
+        let after_images = !provisional
+            && previous
+                .files
+                .get(at)
+                .is_some_and(|f| matches!(f.content, FileDiffContent::Omitted))
+            && previous.files[before..at]
+                .iter()
+                .any(|f| matches!(f.content, FileDiffContent::Image { .. }));
+        let start = if expand || preview || after_images {
             at
         } else {
-            at.saturating_sub(BEFORE).min(n.saturating_sub(WINDOW))
+            before
         };
         let end = if expand || preview {
             at + 1

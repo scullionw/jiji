@@ -124,6 +124,9 @@ struct DiffBudget {
     file_limit: usize,
     lines: usize,
     images: usize,
+    /// Paged readers can resume at an image instead of permanently
+    /// withholding a side that fits on a fresh page.
+    defer_images: bool,
     context: usize,
     skipped_context: bool,
 }
@@ -190,6 +193,20 @@ fn diff_parts(
         let old_ok = left.mode.is_none() || old_mime.is_some();
         let new_ok = right.mode.is_none() || new_mime.is_some();
         if old_ok && new_ok {
+            if budget.defer_images {
+                // Reserve both sides together before encoding either.
+                // Oversized images are always metadata-only and cost no
+                // inline bytes, even on a fresh page.
+                let needed: usize = [&left, &right]
+                    .iter()
+                    .filter(|part| part.mode.is_some())
+                    .map(|part| part.content.contents.len())
+                    .filter(|&size| size <= MAX_IMAGE_INLINE_BYTES)
+                    .sum();
+                if needed > budget.images {
+                    return Ok(FileDiffContent::Omitted);
+                }
+            }
             return Ok(FileDiffContent::Image {
                 old: old_mime.and_then(|mime| image_side(&left, mime, &mut budget.images)),
                 new: new_mime.and_then(|mime| image_side(&right, mime, &mut budget.images)),

@@ -1923,6 +1923,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn file_jumps_page_in_pictures_after_the_image_budget(cx: &mut TestAppContext) {
+        use jiji_core::snapshot::FileDiffContent;
+        let dir = crate::testing::scratch("paged-images");
+        let model = crate::testing::install(&dir, cx);
+        let repo = crate::testing::jj_repo(&dir, "images");
+        let path = Path::new(&repo);
+        std::fs::write(
+            path.join(".jj/repo/config.toml"),
+            "snapshot.max-new-file-size = \"8MiB\"\n",
+        )
+        .unwrap();
+        for (i, name) in ["a.png", "b.png", "c.png"].iter().enumerate() {
+            let mut bytes = include_bytes!("../../diff/fixtures/clear.png").to_vec();
+            bytes.resize(6 << 20, i as u8);
+            std::fs::write(path.join(name), bytes).unwrap();
+        }
+        let window = cx.add_window(Shell::new);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        cx.run_until_parked();
+        let view = workbench(window, cx);
+        let visible = |cx: &mut TestAppContext| {
+            view.read_with(cx, |v, _| {
+                let diff = v.diff.current().unwrap();
+                assert_eq!(diff.files.len(), 3);
+                diff.files
+                    .iter()
+                    .filter_map(|file| match &file.content {
+                        FileDiffContent::Image {
+                            new: Some(image), ..
+                        } if image.data.is_some() => Some(file.path.clone()),
+                        FileDiffContent::Omitted => None,
+                        _ => panic!("incomplete image on the active page"),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(visible(cx), ["a.png", "b.png"]);
+        view.update(cx, |v, cx| v.jump_to_file(2, cx));
+        cx.run_until_parked();
+        assert_eq!(visible(cx), ["c.png"]);
+        view.update(cx, |v, cx| v.jump_to_file(0, cx));
+        cx.run_until_parked();
+        assert_eq!(visible(cx), ["a.png", "b.png"]);
+    }
+
+    #[gpui::test]
     fn jumping_across_pages_keeps_the_path_index_and_whole_change_counts(cx: &mut TestAppContext) {
         use jiji_core::snapshot::FileDiffContent;
         let dir = crate::testing::scratch("paged-diff");

@@ -540,7 +540,11 @@ impl DiffSession {
     }
 
     pub(in crate::jj) fn full(&self) -> Result<ChangeDiff, BackendError> {
-        self.page(0..self.file_count(), false, &AtomicBool::new(false))
+        self.read_range(
+            0..self.file_count(),
+            DiffBudget::new(false),
+            &AtomicBool::new(false),
+        )
             .map(|diff| diff.expect("a synchronous read cannot be cancelled"))
     }
 
@@ -553,17 +557,32 @@ impl DiffSession {
         cancelled: &AtomicBool,
     ) -> Result<Option<ChangeDiff>, BackendError> {
         let mut budget = DiffBudget::new(expanded);
+        budget.defer_images = true;
+        self.read_range(range, budget, cancelled)
+    }
+
+    fn read_range(
+        &self,
+        range: Range<usize>,
+        mut budget: DiffBudget,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<ChangeDiff>, BackendError> {
         let blobs = Blobs::default();
+        let mut full = false;
         let mut files = Vec::with_capacity(self.file_count());
         for (i, entry) in self.entries.iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
             let meta = entry.metadata();
-            let content = if budget.lines == 0 || !range.contains(&i) {
+            let content = if full || budget.lines == 0 || !range.contains(&i) {
                 FileDiffContent::Omitted
             } else {
-                self.content(entry, &mut budget, &blobs)?
+                let content = self.content(entry, &mut budget, &blobs)?;
+                // Reaching a boundary ends this window. Opening more
+                // blobs past it could cost hundreds of MiB in a gallery.
+                full = matches!(content, FileDiffContent::Omitted);
+                content
             };
             files.push(FileDiff {
                 path: meta.path,
@@ -646,6 +665,7 @@ impl DiffBudget {
                 MAX_DIFF_FILE_BYTES
             },
             images: MAX_IMAGE_TOTAL_BYTES,
+            defer_images: false,
             context: 4 << 20,
             skipped_context: false,
         }

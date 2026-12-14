@@ -476,6 +476,65 @@ fn git_file_pairs_keep_image_metadata_and_skip_oversize_blobs_before_diffing() {
 }
 
 #[test]
+fn an_image_pair_that_only_fits_on_a_new_page_waits_for_both_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let backend = test_backend();
+    build_colocated_repo(root, &backend);
+    write_repo_config(root, "snapshot.max-new-file-size = \"20MiB\"\n");
+    // A pair needs 10 MiB. In a 16 MiB window, only the old side
+    // of the second file would fit alongside the first pair.
+    let images = |bytes| {
+        for name in ["a.png", "b.png"] {
+            let file = std::fs::File::create(root.join(name)).unwrap();
+            file.set_len(bytes).unwrap();
+        }
+    };
+    images(5 << 20);
+    let before = backend.refresh(root).unwrap();
+    backend.new_change(root, &before.working_copy).unwrap();
+    images((5 << 20) + 1);
+    std::fs::File::create(root.join("c.png"))
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    std::fs::write(root.join("d.txt"), "final row\n").unwrap();
+    let reader = pinned(&backend, root);
+    let cancel = AtomicBool::new(false);
+    let paired = |file: &FileDiff| {
+        matches!(&file.content,
+            FileDiffContent::Image { old: Some(old), new: Some(new) }
+            if old.data.is_some() && new.data.is_some()
+        )
+    };
+    let first = reader.page(0..4, false, &cancel).unwrap().unwrap();
+    assert!(paired(&first.files[0]));
+    assert!(first.files[1..]
+        .iter()
+        .all(|file| matches!(file.content, FileDiffContent::Omitted)));
+    drop(first);
+
+    let second = reader.page(1..4, false, &cancel).unwrap().unwrap();
+    assert!(paired(&second.files[1]));
+    // A side over the per-file limit has no retry, even on a fresh page.
+    assert!(
+        matches!(&second.files[2].content, FileDiffContent::Image { new: Some(new), .. }
+        if new.data.is_none() && new.size == 9 << 20)
+    );
+    assert!(matches!(
+        second.files[3].content,
+        FileDiffContent::Text { .. }
+    ));
+    drop(second);
+
+    // A consumer without paging still gets the original metadata.
+    let flat = reader.full().unwrap();
+    assert!(matches!(&flat.files[1].content,
+        FileDiffContent::Image { old: Some(old), new: Some(new) }
+        if old.data.is_some() && new.data.is_none()));
+}
+
+#[test]
 fn cold_and_warm_scans_preserve_the_same_move_across_worker_batches() {
     use crate::moves::Location;
     let dir = tempfile::tempdir().unwrap();
