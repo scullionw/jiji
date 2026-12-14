@@ -1,5 +1,16 @@
 # Large repositories and local review
 
+[Baseline](#baseline-on-13-december-2026) · [How to measure](#running-the-review-benchmark)
+· [Reference results](#reference-results) · [Implementation and verification](#implementation-and-verification-log)
+
+Jiji now reaches the last file in the 1,200-path fixture and counts all
+3,500 additions and 3,500 deletions in the dense 500-file change. On the
+reference machine a cached switch in that case took 10.95 ms median and
+18.13 ms p95 through the matching offscreen draw. The reference run on
+the 37-file Jiji edit took 29.49 / 35.73 ms on a first click. Two cases
+missed a latency target. See the [measurements](#reference-results) before
+quoting numbers or making a frame-rate claim.
+
 ## Baseline on 13 December 2026
 
 Compared Jiji 0.8.1 (`69a27d340`) with [JayJay](https://github.com/hewigovens/jayjay)
@@ -107,8 +118,11 @@ python3 scripts/test-review-trace.py
 python3 scripts/bench-review.py --fresh 8 --runs 32 --desktop 8 --hz 120 \
   --first-budget 50 --input-budget 50 --frame-budget 8.3 \
   --output /tmp/jiji-review.json --traces /tmp/jiji-review-events
-python3 scripts/bench-review.py --no-build --jump --desktop 8 --hz 120 \
-  --input-budget 50 --output /tmp/jiji-jumps.json --traces /tmp/jiji-jump-events
+python3 scripts/bench-review.py --no-build --jump --desktop 12 --hz 120 \
+  --input-budget 50 --fresh 8 --runs 32 \
+  --output /tmp/jiji-jumps.json --traces /tmp/jiji-jump-events
+python3 scripts/bench-review.py --no-build --packed --fresh 8 --runs 32 \
+  --first-budget 50 --output /tmp/jiji-packed.json
 ```
 
 To check an existing run on any machine with Python 3, place its report
@@ -129,7 +143,15 @@ application data. Use `--no-build` only when both binaries are current.
 Add `--packed` for a second run with packed Git objects. It repacks
 the temporary repository and checks that no loose objects remain before
 starting the measurements. Pass `--jump` to measure a first visit. Its
-two small descendant changes are added after the repack.
+two small descendant changes are added after the repack. For the full
+reference run, append the first list to the navigation command
+and use the same list without `clean` for the packed run. Use the shorter
+list for the jump command. Leave out `real` on a shallow checkout.
+
+```text
+tiny wide dense beyond single large rename stack media conflict minified repeated unicode history clean real
+tiny wide dense beyond single rename minified unicode history real
+```
 
 - **Backend.** Times are in milliseconds. Each `fresh` sample opens a
   new backend over the same fixture, with warm OS caches. The last
@@ -292,18 +314,149 @@ matched. The panes rebuild on each frame with accessibility active.
 | 500 × 150 | 6.02 ms | 6.39 ms | 17.30 ms |
 | Images | 5.27 ms | 4.96 ms | 16.27 ms |
 
+### Reference results
+
+Build `ffc009dc` on the same M4 Pro. Each backend report used eight new
+readers and 32 warm reads per fixture, including a second pass over packed
+objects. The desktop used loose objects and fresh profiles. There were
+eight processes per navigation case, six cached returns per process,
+two wheel events per scrollable case, and 12 separate processes per
+first-click case. The window was 1,280 pt wide at 2× scale. All 240
+window traces passed the content, timing and selection replay checks.
+
+**Median / p95 in milliseconds.** A dash means inapplicable or no
+matching paint before navigation. Startup ends at the first text paint.
+The click and cached input columns include the matching draw. The draw
+columns isolate frame work. See [the definitions](#running-the-review-benchmark)
+for preview limits and the synthetic 120 Hz clock.
+
+| Case | Startup to first text | First click | First click draw | Cached input | Cached draw | Scroll draw |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small | 130.1 / 152.1 | 20.72 / 23.33 | 12.38 / 14.56 | 9.10 / 19.73 | 3.69 / 4.45 | — |
+| 500 × 500 | 123.5 / 135.8 | 27.65 / 55.77 | 14.11 / 20.50 | 9.80 / 17.38 | 4.28 / 5.91 | 4.98 / 6.32 |
+| 500 × 150 | 125.9 / 135.7 | 26.74 / 33.19 | 11.24 / 17.53 | 10.95 / 18.13 | 4.40 / 5.75 | 5.39 / 6.16 |
+| 1,200 paths | 126.0 / 136.3 | 26.85 / 33.20 | 11.15 / 19.86 | 11.35 / 18.53 | 4.75 / 5.88 | 4.53 / 5.93 |
+| 6,000 lines | 123.2 / 133.3 | 27.80 / 33.82 | 8.66 / 13.03 | 8.90 / 16.35 | 3.75 / 4.71 | 4.36 / 5.18 |
+| 1.76 MB | — | — | — | 7.02 / 15.55 | 2.49 / 3.50 | — |
+| 200 renames | 131.2 / 136.1 | 32.50 / 44.35 | 4.33 / 5.40 | 11.11 / 18.54 | 5.05 / 6.14 | 5.33 / 6.46 |
+| Held arrows | 116.4 / 131.0 | — | — | — | — | — |
+| Media | 124.8 / 132.9 | — | — | 9.10 / 18.14 | 4.34 / 5.36 | 4.47 / 5.76 |
+| Conflict | 124.1 / 131.4 | — | — | 8.47 / 16.49 | 4.19 / 4.94 | — |
+| Minified | 119.1 / 126.7 | 17.20 / 26.57 | 6.86 / 10.80 | 7.54 / 16.12 | 2.54 / 3.33 | — |
+| 4 MiB repeat | — | — | — | 8.81 / 16.53 | 3.12 / 4.55 | — |
+| Unicode | 122.2 / 139.7 | 34.87 / 45.59 | 16.84 / 24.09 | 6.81 / 14.82 | 2.46 / 3.35 | — |
+| 1,500 commits | 120.7 / 129.3 | 21.78 / 26.95 | 12.82 / 16.14 | 13.76 / 27.06 | 7.45 / 8.73 | — |
+| 37 real files | 129.1 / 139.1 | 29.49 / 35.73 | 14.51 / 23.42 | 12.24 / 17.61 | 6.06 / 7.80 | 6.04 / 6.90 |
+
+- Across 120 first clicks the median was 26.59 ms and p95 was 37.51 ms.
+  **One click exceeded 50 ms.** On the 500 × 500 fixture it took 55.77 ms.
+  The reader finished in 8.49 ms from release. A draw of the previous
+  selection occupied 33.58 ms. On an earlier build (`1ba05829`), Unicode
+  and the 37-file case missed at 51.78 and 63.91 ms. Scheduling and
+  contention vary. First-visit draws still exceed a single 120 Hz frame.
+- Among 672 cached returns, 13 draws took longer than 8.3 ms. History
+  missed the per-case p95 at 8.73 ms. All 112 scrolling draws were
+  within budget. The last key through the matching draw in 16 bursts
+  took 9.07 / 13.58 ms.
+- All 24 launches across the two 500-file fixtures and the 1,200-path
+  fixture painted syntax on the first text frame. First clicks can take
+  longer to color. The slowest first style on the 6,000-line fixture
+  arrived at 62.35 ms. The unparsed minified and Unicode lines have no
+  styling sample. The first real file also had no visible syntax sample.
+- A full refresh of a clean 30,000-file tree took 31.96 / 33.47 ms.
+  The recorded state was ready in 1.04 / 1.34 ms. With 1,500 commits the
+  first 1,000 graph rows took 4.93 / 5.10 ms on the backend. Requesting
+  the larger graph took 6.88 / 7.30 ms.
+
+<details>
+<summary>Backend, counting and peak desktop memory</summary>
+
+Fresh and warm first reads include the first hunk, even for explicit
+large-file previews and the paired renames. Remaining counts run after
+that read. Peak RSS is the median across the navigation processes.
+
+| Case | Fresh first | Packed fresh first | Warm first | Fresh remaining counts | Peak RSS median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 0.97 / 1.59 | 0.97 / 1.11 | <0.01 / 0.01 | <0.01 / <0.01 | 120 MiB |
+| 500 × 500 | 1.59 / 1.93 | 1.60 / 1.79 | 0.19 / 0.22 | 19.11 / 22.46 | 188 MiB |
+| 500 × 150 | 1.54 / 1.87 | 1.45 / 1.64 | 0.20 / 0.23 | 13.55 / 16.75 | 168 MiB |
+| 1,200 paths | 2.00 / 2.35 | 2.06 / 2.27 | 0.45 / 0.47 | 15.71 / 16.65 | 144 MiB |
+| 6,000 lines | 3.21 / 6.36 | 3.05 / 3.16 | 1.99 / 2.12 | <0.01 / <0.01 | 127 MiB |
+| 1.76 MB | 9.81 / 15.90 | 10.68 / 11.70 | 4.31 / 4.55 | <0.01 / <0.01 | 142 MiB |
+| 200 renames | 7.72 / 9.52 | 5.32 / 5.80 | 0.27 / 0.28 | 4.86 / 5.22 | 145 MiB |
+| Held arrows | 1.05 / 3.04 | 0.98 / 1.14 | <0.01 / <0.01 | <0.01 / <0.01 | 121 MiB |
+| Media | 1.95 / 3.06 | 1.12 / 1.26 | 0.27 / 0.32 | <0.01 / <0.01 | 122 MiB |
+| Conflict | 1.39 / 2.60 | 0.96 / 1.06 | 0.15 / 0.20 | <0.01 / <0.01 | 121 MiB |
+| Minified | 1.79 / 2.45 | 1.75 / 2.14 | 0.70 / 0.75 | <0.01 / <0.01 | 117 MiB |
+| 4 MiB repeat | 4.70 / 9.07 | 5.32 / 5.70 | 2.59 / 2.71 | <0.01 / <0.01 | 132 MiB |
+| Unicode | 1.45 / 1.66 | 1.26 / 1.39 | <0.01 / 0.02 | <0.01 / <0.01 | 123 MiB |
+| 1,500 commits | 0.77 / 1.27 | 1.05 / 1.16 | <0.01 / 0.02 | <0.01 / <0.01 | 125 MiB |
+| 37 real files | 7.26 / 7.95 | 4.20 / 4.85 | 0.05 / 0.07 | 5.35 / 6.09 | 171 MiB |
+
+</details>
+
+<details>
+<summary>Highlighting, opening large files, wrapping, resizing and Find</summary>
+
+Grammar builds use the startup run. More than one grammar can compile
+per process. Resize uses a 1,220 × 760 pt window. In the 4 MiB fixture,
+Find counted all 4,194,341 matches and navigated to the last one. At
+`eb9f9356` the larger preview missed the budget with 50.67 ms p95.
+
+| Case | First syntax paint | Grammar build | Click to syntax | Open larger preview | Wrap | Resize | Type in Find |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small | 130.1 / 152.1 | 9.90 / 10.96 | 47.90 / 53.75 | — | — | 8.16 / 10.66 | 14.07 / 17.50 |
+| 500 × 500 | 123.5 / 135.8 | 10.60 / 11.08 | 41.06 / 58.56 | — | — | 10.41 / 12.10 | 20.73 / 23.36 |
+| 500 × 150 | 125.9 / 135.7 | 10.44 / 10.66 | 42.90 / 48.41 | — | — | 9.89 / 11.31 | 27.53 / 30.28 |
+| 1,200 paths | 126.0 / 136.3 | 10.28 / 10.95 | 37.83 / 45.95 | — | — | 9.43 / 11.45 | 23.04 / 24.48 |
+| 6,000 lines | 140.9 / 144.9 | 10.17 / 10.54 | 59.06 / 62.35 | — | — | 11.12 / 18.29 | 18.03 / 20.60 |
+| 1.76 MB | — | 27.18 / 28.71 | — | 27.68 / 32.48 | — | 9.89 / 11.68 | 12.73 / 14.65 |
+| 200 renames | 139.4 / 144.4 | 10.11 / 10.96 | 41.33 / 56.51 | — | — | 10.60 / 12.46 | 21.01 / 22.64 |
+| Held arrows | 116.4 / 131.0 | 9.77 / 10.32 | — | — | — | — | — |
+| Media | 124.8 / 132.9 | 9.77 / 10.05 | — | — | — | 9.05 / 11.67 | 15.38 / 16.59 |
+| Conflict | 124.1 / 131.4 | 9.76 / 9.91 | — | — | — | 9.04 / 10.66 | 15.82 / 17.41 |
+| Minified | — | — | — | — | — | 8.34 / 9.62 | 19.08 / 22.60 |
+| 4 MiB repeat | — | — | — | 20.75 / 25.79 | 12.04 / 14.16 | 8.10 / 10.77 | 11.46 / 16.83 |
+| Unicode | — | — | — | — | 20.26 / 24.69 | 12.89 / 20.35 | 20.92 / 22.66 |
+| 1,500 commits | 120.7 / 129.3 | 9.80 / 10.80 | 40.38 / 47.07 | — | — | 11.86 / 12.89 | 23.06 / 25.98 |
+| 37 real files | — | 3.48 / 10.19 | — | — | — | 9.57 / 12.97 | 36.36 / 39.24 |
+
+</details>
+
+### Two controlled comparisons
+
+**Opening a project.** Five launches per build on each of the small,
+500 × 500, 500 × 150 and 37-file fixtures. The versions alternated on
+the same checkouts, each with a clean app profile. With targeted macOS
+font lookup and an early read of the working-copy diff (`5b4a9482` to
+`1ba05829`), time from main to the first paint went from 250.37 / 297.59
+to 192.06 / 276.20 ms. Font selection went from 32.55 / 35.86 to
+2.82 / 3.57 ms. In all 20 launches of the second build, the view found
+the diff ready, reducing request to installation start from 26.53 / 41.36
+to 0.02 / 0.02 ms. Compare builds within this run. The separate reference
+run above had different startup times.
+
+**Millions of short lines.** Four launches per build in alternating
+order. A new file with 4 MiB of newline bytes followed by a final line
+without a terminator had 4,194,305 lines. The explicit preview stopped
+at 100,000 while counts covered the file. Building only the requested
+rows (`1ba05829` to `c109c9f1`) brought median click to prepared page
+from 39.91 to 17.20 ms. Click to text paint fell from 55.78 to 34.58 ms
+and median peak RSS from 320.7 to 161.8 MiB.
+
 ### Memory during a long image review
 
 On the same M4 Pro, three new processes per build walked 48 revisions
 at 200 ms per key. Each PNG was unique and expanded to 6 MiB of RGBA.
 The first revision was ready before navigation. All 141 key presses per
-build led to a paint containing both sides and the expected text diff.
+build led to a paint containing both sides and text for the selected
+revision.
 
 | Build | Median peak RSS | Maximum peak RSS | Key to both images median / p95 |
 | --- | ---: | ---: | ---: |
 | `fa50dc47` | 505.4 MiB | 508.9 MiB | 31.0 / 40.3 ms |
 | `e3736472`, release pictures leaving the viewport | 168.1 MiB | 169.2 MiB | 29.5 / 37.7 ms |
-| With [decoder limits](local-review.md#image-diffs) | 161.8 MiB | 162.1 MiB | 28.2 / 36.4 ms |
+| `b3026f80`, [decoder limits](local-review.md#image-diffs) | 161.8 MiB | 162.1 MiB | 28.2 / 36.4 ms |
 
 GPUI retained each decoded image after the diff itself had been evicted.
 Jiji now releases pixels and atlas entries after the last surface showing
