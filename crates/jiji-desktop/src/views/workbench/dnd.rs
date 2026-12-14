@@ -267,6 +267,7 @@ impl WorkbenchView {
     }
 
     fn reset_drag(&mut self, cx: &mut Context<Self>) {
+        self.cancel_click();
         let was_active = self.drag.active;
         self.drag.pressed = None;
         self.drag.payload = Payload::Change;
@@ -296,6 +297,7 @@ impl WorkbenchView {
         // next movement shows the button is up: cancel rather than guess
         // at a drop that already happened elsewhere.
         if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.cancel_click();
             if self.drag.active || self.drag.pressed.is_some() {
                 self.reset_drag(cx);
             }
@@ -307,6 +309,7 @@ impl WorkbenchView {
             if travel < THRESHOLD {
                 return;
             }
+            self.cancel_click();
             self.drag.source = id;
             self.drag.active = true;
             self.drag.gesture = gesture(event.modifiers);
@@ -334,6 +337,7 @@ impl WorkbenchView {
 
     pub(super) fn drop_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.drag.active {
+            self.finish_click(window, cx);
             self.drag.pressed = None;
             return;
         }

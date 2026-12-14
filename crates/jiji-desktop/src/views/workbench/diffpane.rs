@@ -125,6 +125,14 @@ impl TreeViewport {
     }
 }
 
+/// A press can become a drag instead of a selection. Until release the
+/// continuation must stay separate from the visible comparison.
+struct Press {
+    key: DiffKey,
+    preview: DiffRead,
+    loading: loading::Loading,
+}
+
 pub(super) struct DiffState {
     /// The comparison the selection asks for.
     want: Option<DiffKey>,
@@ -137,6 +145,7 @@ pub(super) struct DiffState {
     /// Only the first delivery of the current generation can install it.
     pending: Option<crate::app::PendingDiff>,
     seq: u64,
+    press: Option<Press>,
     loading: loading::Loading,
     travel: Option<(std::time::Instant, String, bool)>,
     pub(super) layout: DiffLayout,
@@ -189,6 +198,7 @@ impl DiffState {
             slow: false,
             pending: None,
             seq: 0,
+            press: None,
             loading: loading::Loading::default(),
             travel: None,
             ignore_whitespace: false,
@@ -471,7 +481,6 @@ impl WorkbenchView {
         crate::headless::timing("request", &key.id, self.diff.seq as usize + 1);
         self.diff.want = Some(key.clone());
         self.diff.pending = None;
-        self.diff.loading = loading::Loading::default();
         self.diff.seq += 1;
         let seq = self.diff.seq;
         self.diff.error = None;
@@ -479,6 +488,13 @@ impl WorkbenchView {
         let read = self
             .app
             .update(cx, |model, cx| model.fetch_diff(key.clone(), cx));
+        let press = self
+            .diff
+            .press
+            .take()
+            .filter(|press| press.key == key && press.preview.same_read(&read));
+        let started = press.is_some();
+        self.diff.loading = press.map(|p| p.loading).unwrap_or_default();
         let pending = match read {
             // Read and laid out before: on screen in this same frame.
             DiffRead::Ready(prepared) => {
@@ -488,8 +504,10 @@ impl WorkbenchView {
             }
             DiffRead::Pending(pending) => pending,
         };
-        if !self.diff.rapid(cx) {
-            self.diff.loading.begin_pairing(pending.clone(), cx);
+        if !started && !self.diff.rapid(cx) {
+            self.diff
+                .loading
+                .begin_pairing(DiffRead::Pending(pending.clone()), cx);
         }
         let stale = self
             .diff
@@ -641,7 +659,8 @@ impl WorkbenchView {
     /// A click starts with a press but commits on release. Use that time
     /// for a read-only preview on local repositories. A drag, a cancelled
     /// click or a new operation can leave only a keyed entry in the LRU.
-    pub(super) fn prepare_click(&self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn prepare_click(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.diff.press = None;
         let app = self.app.read(cx);
         if app.on_remote()
             || app.ui().selected_node.as_deref() == Some(id)
@@ -651,11 +670,37 @@ impl WorkbenchView {
             return;
         }
         let key = self.next_diff(id);
-        self.app.update(cx, |model, cx| {
-            if let DiffRead::Ready(prepared) = model.fetch_diff(key, cx) {
-                prepared.highlighting(cx.background_executor());
+        let preview = self
+            .app
+            .update(cx, |model, cx| model.fetch_diff(key.clone(), cx));
+        if let DiffRead::Ready(prepared) = &preview {
+            prepared.highlighting(cx.background_executor());
+            if !prepared
+                .page()
+                .is_some_and(|page| page.reader.renames_pending())
+            {
+                return;
             }
+        }
+        let mut loading = loading::Loading::default();
+        loading.begin_pairing(preview.clone(), cx);
+        self.diff.press = Some(Press {
+            key,
+            preview,
+            loading,
         });
+    }
+
+    pub(super) fn cancel_click(&mut self) {
+        self.diff.press = None;
+    }
+
+    /// GPUI delivers mouse up and click in the same dispatch. Leave the
+    /// continuation available for that click, then retire a missed drop.
+    pub(super) fn finish_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff.press.is_some() {
+            cx.defer_in(window, |this, _, _| this.cancel_click());
+        }
     }
 
     /// Warm the cache for the selections one arrow-key step away, so
@@ -2111,6 +2156,37 @@ mod tests {
     use super::*;
     use crate::host::CommandError;
     use futures::{channel::oneshot, FutureExt as _};
+
+    #[gpui::test]
+    fn starting_a_drag_retires_the_early_preview(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+
+        let dir = crate::testing::scratch("diff-press-drag");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let from = cx.debug_bounds("graph-row-mvkortsq").unwrap().center();
+        let to = cx.debug_bounds("graph-row-lwnouzpy").unwrap().center();
+        let none = Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, Left, none);
+        assert!(view.read_with(&cx, |v, _| v.diff.press.is_some()));
+        cx.simulate_mouse_move(to, Left, none);
+        assert!(view.read_with(&cx, |v, _| v.drag.active && v.diff.press.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(to, Left, none);
+        cx.run_until_parked();
+        model.read_with(&cx, |m, _| {
+            assert_eq!(m.ui().selected_node.as_deref(), Some("ktpqsmxw"));
+            assert!(m.ui().last_mutation.is_none());
+        });
+    }
 
     #[gpui::test]
     fn render_and_the_waiter_can_deliver_the_current_read_only_once(cx: &mut gpui::TestAppContext) {

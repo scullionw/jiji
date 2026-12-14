@@ -104,11 +104,30 @@ impl DiffKey {
 pub type PendingDiff = Shared<Task<HostResult<Prepared>>>;
 
 /// What asking for a diff gets.
+#[derive(Clone)]
 pub enum DiffRead {
     /// Read and laid out already: it can go on screen now.
     Ready(Prepared),
     /// On its way, by this request or one before it.
     Pending(PendingDiff),
+}
+
+impl DiffRead {
+    /// Work started before a click can be reused only for the original
+    /// preview. A diff with the same key may have been replaced by a page.
+    pub fn same_read(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pending(a), Self::Pending(b)) => a.ptr_eq(b),
+            (Self::Ready(a), Self::Ready(b)) => Arc::ptr_eq(a.doc(), b.doc()),
+            (Self::Pending(task), Self::Ready(doc)) | (Self::Ready(doc), Self::Pending(task)) => {
+                task.peek().is_some_and(|result| {
+                    result
+                        .as_ref()
+                        .is_ok_and(|done| Arc::ptr_eq(done.doc(), doc.doc()))
+                })
+            }
+        }
+    }
 }
 
 /// Diffs are cached per repo operation, laid out: re-selecting a change
@@ -363,6 +382,10 @@ mod tests {
         model.update(cx, |model, cx| model.prefetch_diff(key.clone(), cx));
         let prefetching = model.read_with(cx, |model, _| model.diffs.inflight[&key].clone());
         let selected = model.update(cx, |model, cx| model.fetch_diff(key.clone(), cx));
+        let preview = DiffRead::Pending(prefetching.clone());
+        let replacement = DiffRead::Ready(prepared(&key.id));
+        assert!(preview.same_read(&selected));
+        assert!(!preview.same_read(&replacement));
         let DiffRead::Pending(selected) = selected else {
             panic!("nothing has landed yet");
         };
@@ -385,6 +408,10 @@ mod tests {
         // Back to it later: the same laid-out document, at once, with the
         // colours its first showing gave it.
         let again = model.update(cx, |model, cx| model.fetch_diff(key.clone(), cx));
+        assert!(preview.same_read(&again));
+        assert!(again.same_read(&DiffRead::Ready(shown.clone())));
+        assert!(!again.same_read(&replacement));
+        assert!(!preview.same_read(&replacement));
         let DiffRead::Ready(again) = again else {
             panic!("the cache has it");
         };

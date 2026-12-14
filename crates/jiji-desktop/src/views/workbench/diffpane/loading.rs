@@ -46,18 +46,23 @@ pub(super) struct Loading {
 }
 
 impl Loading {
-    /// A click on an uncached revision already has a background read.
-    /// Chain rename matching to it so a frame drawing the draft or the
+    /// Chain rename matching to the preview so a frame drawing the draft or the
     /// previous selection cannot delay the first paired hunk. The work
     /// belongs to this selection, never to its neighbor or the shared LRU.
-    pub(super) fn begin_pairing(&mut self, pending: crate::app::PendingDiff, cx: &gpui::App) {
+    pub(super) fn begin_pairing(&mut self, read: DiffRead, cx: &gpui::App) {
         let cancel = Cancel::default();
         let stop = cancel.0.clone();
         let work = cx
             .background_executor()
             .spawn_with_priority(gpui::Priority::High, async move {
-                let Ok(prepared) = pending.await else {
-                    return Ok(None);
+                let prepared = match read {
+                    DiffRead::Ready(prepared) => prepared,
+                    DiffRead::Pending(pending) => {
+                        let Ok(prepared) = pending.await else {
+                            return Ok(None);
+                        };
+                        prepared
+                    }
                 };
                 let Some(page) = prepared.page().filter(|p| p.reader.renames_pending()) else {
                     return Ok(None);
@@ -440,7 +445,7 @@ mod tests {
         let (_temp, draft) = crate::diff::page::tests::rename_preview();
         let pending = cx.executor().spawn(async move { Ok(draft) }).shared();
         let mut loading = Loading::default();
-        cx.update(|cx| loading.begin_pairing(pending.clone(), cx));
+        cx.update(|cx| loading.begin_pairing(DiffRead::Pending(pending.clone()), cx));
         let cancelled = loading.early.as_ref().unwrap().0 .0.clone();
         assert!(!cancelled.load(Ordering::Relaxed));
         // Leave while both the draft and its continuation are queued.
@@ -450,7 +455,7 @@ mod tests {
         // Return to the same selection. The worker can finish before
         // the UI installs its draft, even after dropping the first job.
         let mut loading = Loading::default();
-        cx.update(|cx| loading.begin_pairing(pending.clone(), cx));
+        cx.update(|cx| loading.begin_pairing(DiffRead::Pending(pending.clone()), cx));
         cx.run_until_parked();
         let draft = pending.peek().unwrap().as_ref().unwrap();
         loading.install(draft.page().cloned());
@@ -463,5 +468,13 @@ mod tests {
             Some("a/000")
         );
         assert_eq!(draft.diff().files.len(), 220);
+
+        // A later press can arrive with the provisional document cached.
+        let mut cached = Loading::default();
+        cx.update(|cx| cached.begin_pairing(DiffRead::Ready(draft.clone()), cx));
+        cx.run_until_parked();
+        let (_cancel, task) = cached.early.take().unwrap();
+        let (paired, _) = task.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(paired.diff().files.len(), 110);
     }
 }
