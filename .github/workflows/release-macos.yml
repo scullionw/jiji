@@ -24,12 +24,15 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: linux-x86_64
+            rust_target: x86_64-unknown-linux-musl
             suffix: ""
           - os: ubuntu-22.04-arm
             target: linux-aarch64
+            rust_target: aarch64-unknown-linux-musl
             suffix: ""
           - os: windows-2025
             target: windows-x86_64
+            rust_target: x86_64-pc-windows-msvc
             suffix: ".exe"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -38,6 +41,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
       - name: Build and check the native helper
         shell: bash
         env:
@@ -45,9 +50,20 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: symbols
           SUFFIX: ${{ matrix.suffix }}
           TARGET: ${{ matrix.target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
-          cargo build --locked --release -p jiji-core --bin jiji-ssh
-          SOURCE="target/release/jiji-ssh$SUFFIX"
+          if [[ "$TARGET" == linux-* ]]; then
+            export RUSTFLAGS="-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes"
+          fi
+          cargo build --locked --release -p jiji-core --bin jiji-ssh --target "$RUST_TARGET"
+          SOURCE="target/$RUST_TARGET/release/jiji-ssh$SUFFIX"
+          if [[ "$TARGET" == linux-* ]]; then
+            headers=$(readelf -l -d "$SOURCE")
+            if grep -Eq 'INTERP|NEEDED' <<< "$headers"; then
+              echo "Expected a statically linked Linux helper" >&2
+              exit 1
+            fi
+          fi
           test "$("$SOURCE" --version)" = "jiji-ssh ${GITHUB_REF_NAME#app-v}"
           cp "$SOURCE" "jiji-ssh-$TARGET$SUFFIX"
       - uses: actions/upload-artifact@v4

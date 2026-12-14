@@ -42,10 +42,11 @@ because `jiji` is missing, choose **Find matching helper…**. Check the
 detected host and digest, then choose **Install and browse**. The signed
 client contains the SHA-256 values for its own release. It downloads only
 the selected host binary from that release. The release workflow builds
-for Linux x86-64 and ARM64, Windows x64, and Apple Silicon. It builds the
-Linux helpers on Ubuntu 22.04. Hosts need compatible runtimes, an
-[SFTP subsystem](https://man.openbsd.org/sftp) and `sha256sum`, `shasum`
-or Windows PowerShell. The desktop skips release downloads when offline.
+for Linux x86-64 and ARM64, Windows x64, and Apple Silicon. The Linux
+helpers link musl statically and need no system glibc. Hosts need an
+[SFTP subsystem](https://man.openbsd.org/sftp) and either `sh` with
+`sha256sum` or `shasum`, or Windows PowerShell. The login shell can be fish
+or tcsh. The desktop skips release downloads when offline.
 
 For a source build or another platform, build the helper **for the host**
 and use a trusted digest. The client accepts a standalone `jiji-ssh` or the

@@ -17,6 +17,8 @@ in the bundle, `jiji-describe`, handles Apple Intelligence requests.
 
 Helper builds use native [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 Linux x86-64, Linux ARM64 and Windows x64 jobs have read-only permissions.
+The Linux jobs target musl and reject binaries with a dynamic loader or
+shared library dependencies. Each runner executes its helper before upload.
 The Mac job signs and notarizes the Apple Silicon helper. Keep the exact
 uploaded bytes for the lifetime of that release. A replacement helper needs
 a new build of the signed client. Alphas and development builds support
