@@ -121,7 +121,8 @@ background and waits for you to click "Restart to update".
 
 - The signed stable download is for macOS on Apple Silicon.
   [Linux and Windows beta builds](docs/platforms.md) include both the
-  desktop and the CLI.
+  desktop and the CLI. Linux has a portable archive and an
+  [Ubuntu package](docs/platforms.md#install-on-ubuntu) for x86-64 and ARM64.
 - Intel Macs can run [0.5.0](https://github.com/scullionw/jiji/releases/tag/app-v0.5.0),
   the last build made for them.
 - Supported on the current macOS release and the one before it. Older

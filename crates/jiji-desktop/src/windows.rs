@@ -11,6 +11,8 @@ pub fn options(saved: Option<WindowState>, focus: bool, headless: bool, cx: &App
         &placement::screens(cx),
     );
     WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some(jiji_forge::prefs::APP_ID.to_owned()),
         window_bounds: Some(placed.bounds),
         display_id: placed.display,
         window_min_size: Some(placement::MIN_SIZE),

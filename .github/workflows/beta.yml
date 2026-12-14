@@ -24,12 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_INCREMENTAL: "0"
       JIJI_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +47,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers \
-            xauth xvfb fonts-dejavu-core
+            xauth xvfb fonts-dejavu-core dpkg-dev desktop-file-utils
       - name: Check both the desktop and the optional test driver
         run: cargo check --locked --workspace --all-targets --features headless
       - name: Linux workspace tests
@@ -60,13 +62,33 @@ jobs:
           cargo test --locked -p jiji-desktop shortcuts::tests
       - name: Build the native pair
         run: cargo build --release --locked -p jiji-cli -p jiji-desktop
-      - name: Exercise the shipping window and CLI together under X11
+      - name: Assemble the Windows portable beta and checksum
+        if: runner.os == 'Windows'
+        run: python scripts/package-beta.py
+      - name: Check both Linux packages and exercise the packaged pair under X11
         if: runner.os == 'Linux'
         run: |
-          xvfb-run -a python3 scripts/test-control.py --windowed
-          xvfb-run -a python3 scripts/test-windows.py --windowed
-      - name: Assemble portable beta and checksum
-        run: python scripts/package-beta.py
+          python3 scripts/package-beta.py --deb --revision "$GITHUB_RUN_NUMBER"
+          debroot="$RUNNER_TEMP/deb"
+          mkdir -p "$debroot" "$RUNNER_TEMP/portable"
+          (
+            cd target/beta
+            sha256sum -c ./*.sha256
+            set -- ./jiji_*_*.deb
+            test "$#" = 1
+            deb="$1"
+            test "$(dpkg-deb -f "$deb" Architecture)" = "$(dpkg --print-architecture)"
+            apt-get --simulate install "$deb"
+            dpkg-deb -x "$deb" "$debroot"
+            tar xzf ./*.tar.gz -C "$RUNNER_TEMP/portable" --strip-components=1
+          )
+          desktop="$debroot/usr/bin/jiji-desktop"
+          desktop-file-validate "$debroot/usr/share/applications/com.lauf.jiji.desktop"
+          for binary in jiji jiji-desktop; do
+            cmp "$debroot/usr/bin/$binary" "$RUNNER_TEMP/portable/bin/$binary"
+          done
+          xvfb-run -a python3 scripts/test-control.py "$desktop" --windowed
+          xvfb-run -a python3 scripts/test-windows.py "$desktop" --windowed
       - uses: actions/upload-artifact@v4
         with:
           name: jiji-beta-${{ runner.os }}-${{ runner.arch }}

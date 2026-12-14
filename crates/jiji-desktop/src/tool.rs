@@ -111,6 +111,8 @@ pub fn run(request: Tool) -> i32 {
         theme::set_theme(Theme::named(theme::DEFAULT_LIGHT, crate::mono_font(cx)), cx);
         let placed = placement::restore(None, &placement::screens(cx));
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(jiji_forge::prefs::APP_ID.to_owned()),
             window_bounds: Some(placed.bounds),
             display_id: placed.display,
             window_min_size: Some(placement::MIN_SIZE),

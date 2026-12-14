@@ -20,15 +20,45 @@ DejaVu fonts and Git is recommended. A Wayland compositor must provide
 an input seat. For a minimal session with X11 available, launch with
 `env -u WAYLAND_DISPLAY jiji-desktop` to choose X11.
 
+### Install on Ubuntu
+
+The Linux runs of the [desktop beta workflow](../.github/workflows/beta.yml)
+build on [Ubuntu 24.04 for x86-64 and ARM64](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Download the artifact for your architecture from a trusted run and
+unzip it to a new folder. In that folder, check the hashes, then choose
+the package for your machine. A checksum detects a damaged download.
+These builds have no publisher signature.
+
+```sh
+sha256sum -c ./*.sha256
+sudo apt install ./jiji_*_"$(dpkg --print-architecture)".deb
+```
+
+This installs `jiji` and `jiji-desktop` in `/usr/bin` and adds Jiji to
+the desktop application menu. The package has no maintainer scripts.
+Use `sudo apt remove jiji` to uninstall it. Local profiles and repositories
+remain in place. For a trial without administrator access, unpack the
+portable archive instead. Both formats contain the same two programs.
+
+### Build and package
+
 On Ubuntu 24.04, install the development packages if building from source.
 
 ```sh
 sudo apt-get install build-essential pkg-config git libfontconfig1-dev libfreetype-dev \
   libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libvulkan1 \
-  mesa-vulkan-drivers fonts-dejavu-core
+  mesa-vulkan-drivers fonts-dejavu-core dpkg-dev
 cargo build --release --locked -p jiji-cli -p jiji-desktop
-python3 scripts/package-beta.py
+python3 scripts/package-beta.py --deb
 ```
+
+Packaging runs as a normal user. The `--deb` option reads linked library
+requirements with [dpkg-shlibdeps](https://manpages.debian.org/trixie/dpkg-dev/dpkg-shlibdeps.1.en.html)
+and builds the package with [dpkg-deb](https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html).
+The build number defaults to zero. The workflow uses its run number.
+Leave out `--deb` to build just the portable archive under `target/beta`.
+
+### Portable Linux archive
 
 Verify the archive in its download folder with
 `sha256sum -c Jiji_beta_linux_x86_64.tar.gz.sha256` (adjust the
@@ -62,7 +92,8 @@ python scripts/package-beta.py
   `JIJI_DATA_DIR` overrides the profile location.
 - [Jujutsu configuration](https://docs.jj-vcs.dev/latest/config/) stays
   separate. The native Windows location is `%APPDATA%\jj`.
-- Update by replacing the extracted pair together. Automatic updates,
+- Update by installing a newer package or replacing the extracted pair
+  together. Automatic updates,
   the launcher installer, AppKit spelling, Apple Intelligence, and
   ImageIO previews for AVIF and HEIC are Mac features. Editor and terminal
   detection on other systems looks for executables on PATH.
