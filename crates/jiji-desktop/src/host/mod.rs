@@ -236,7 +236,23 @@ impl Host {
                 Reload::Expand(_) => extra.saturating_add(1000),
                 _ => extra,
             };
-            let snapshot = read(view, requested)?;
+            let (snapshot, requested) = match read(view, requested) {
+                // A bookmark in an active lens can disappear during a write.
+                // Only a new, explicit view selection should report it as invalid.
+                Err(BackendError::RevsetInvalid(err))
+                    if !matches!(cause, Reload::View(_)) && *view != SnapshotView::Workstreams =>
+                {
+                    log::warn!("Graph view is no longer available, showing Workstreams: {err}");
+                    let snapshot = self.backend_for(path).graph_snapshot(
+                        Path::new(path),
+                        Some(&SnapshotView::Workstreams),
+                        0,
+                        false,
+                    )?;
+                    (snapshot, 0)
+                }
+                result => (result?, requested),
+            };
             let mut sessions = self.sessions();
             // A newer selection invalidates even a read that saw the same
             // snapshot, for example switching back to the original view.
@@ -710,6 +726,53 @@ mod tests {
         std::fs::create_dir(root.join(".jj")).unwrap();
         let gone = root.join("deleted-repo");
         assert_eq!(resolve_open_path(&display(&gone)), display(&gone));
+    }
+
+    #[test]
+    fn losing_a_bookmark_in_the_active_lens_does_not_fail_a_completed_write() {
+        let dir = scratch("missing-view");
+        let path = crate::testing::jj_repo(&dir, "workspace");
+        let root = Path::new(&path);
+        let backend = jiji_core::JjBackend::default();
+        let id = backend.open(root).unwrap().working_copy;
+        backend.create_bookmark(root, "temporary", &id).unwrap();
+        std::fs::write(
+            root.join(".jj/repo/config.toml"),
+            "revsets.log = 'temporary'",
+        )
+        .unwrap();
+        let (host, _events) = Host::with_backend(
+            Box::new(backend),
+            Box::new(forge::Offline),
+            dir.to_path_buf(),
+        );
+        let snapshot = host.open_repo(&path).unwrap();
+        assert_eq!(snapshot.view, SnapshotView::Configured);
+        let path = &snapshot.repo_path;
+        host.mutate(path, |backend, root| {
+            backend.delete_bookmark(root, "temporary")
+        })
+        .unwrap();
+        assert_eq!(
+            host.snapshot_for(path).unwrap().view,
+            SnapshotView::Workstreams
+        );
+        let error = host
+            .set_snapshot_view(path, SnapshotView::Configured, host.request_view(path))
+            .unwrap_err();
+        assert_eq!(error.code, "revset_invalid");
+        host.mutate(path, |backend, root| {
+            backend.create_bookmark(root, "temporary", &id)
+        })
+        .unwrap();
+        host.set_snapshot_view(path, SnapshotView::Configured, host.request_view(path))
+            .unwrap();
+        host.backend.delete_bookmark(root, "temporary").unwrap();
+        host.auto_refresh(path, None);
+        assert_eq!(
+            host.snapshot_for(path).unwrap().view,
+            SnapshotView::Workstreams
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@
 Click the graph title to change the view. On first open Jiji uses a
 configured `revsets.log` when one is available, falling back to
 **Workstreams**. Your explicit choice is remembered per repository.
+If a bookmark in the active view disappears, the graph switches to
+**Workstreams** so refreshes and edits can continue.
 Choose **jj log** to follow the setting again. The working copy stays
 pinned. Publishing and stack actions continue to use the workstream graph.
 
