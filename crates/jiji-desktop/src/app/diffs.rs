@@ -12,7 +12,15 @@ use jiji_core::snapshot::RepoSnapshot;
 
 use super::AppModel;
 use crate::diff::model::Prepared;
+use crate::diff::page::Page;
 use crate::host::{CommandError, Host, HostResult};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadKind {
+    Selected,
+    Neighbor,
+    Restore,
+}
 
 /// Which diff: a repo at one operation, a change, and what it is measured
 /// from (`None` is its parent).
@@ -29,7 +37,11 @@ impl DiffKey {
     /// Match the exact subject selected on the first open. A hidden
     /// or divergent working copy opens to the overview instead.
     pub(super) fn working_copy(snapshot: &RepoSnapshot) -> Option<Self> {
-        super::find_node(snapshot, &snapshot.working_copy)?;
+        Self::parent(snapshot, &snapshot.working_copy)
+    }
+
+    fn parent(snapshot: &RepoSnapshot, id: &str) -> Option<Self> {
+        super::find_node(snapshot, id)?;
         let head = snapshot
             .operations
             .iter()
@@ -38,7 +50,7 @@ impl DiffKey {
         Some(Self {
             repo: snapshot.repo_path.clone(),
             op: head.id.clone(),
-            id: snapshot.working_copy.clone(),
+            id: id.to_owned(),
             from: None,
             ignore_whitespace: false,
         })
@@ -48,11 +60,16 @@ impl DiffKey {
         &self,
         host: Arc<Host>,
         executor: &BackgroundExecutor,
-        priority: Priority,
+        kind: ReadKind,
     ) -> PendingDiff {
         crate::headless::timing("read", &self.id, 0);
         let read = self.clone();
-        let highlight = (priority == Priority::High).then(|| executor.clone());
+        let priority = match kind {
+            ReadKind::Selected => Priority::High,
+            ReadKind::Neighbor => Priority::Medium,
+            ReadKind::Restore => Priority::Low,
+        };
+        let highlight = (kind != ReadKind::Neighbor).then(|| executor.clone());
         executor
             .spawn_with_priority(priority, async move {
                 crate::headless::timing("worker", &read.id, 0);
@@ -72,7 +89,7 @@ impl DiffKey {
                             crate::diff::highlight::warm(path, executor);
                         }
                     }
-                    let first = crate::diff::page::Page::first(reader)?;
+                    let first = Page::first(reader)?;
                     // The window may still be handling input. Start styling
                     // the requested preview in parallel. Speculative neighbor
                     // reads at normal priority still stop at layout.
@@ -166,6 +183,37 @@ impl DiffCache {
         self.entries.iter().any(|(cached, _)| cached == key)
     }
 
+    fn bytes(&self) -> usize {
+        self.entries.iter().map(|(_, p)| p.estimated_bytes()).sum()
+    }
+
+    /// Restore in order of distance from the active tab. Later restores
+    /// must not evict the active page or an already prepared neighbor.
+    pub(super) fn room_for_restore(&self, bytes: usize) -> bool {
+        self.entries.len() < MAX_CACHED_DIFFS && self.bytes() + bytes <= MAX_CACHED_BYTES
+    }
+
+    fn insert_restored(&mut self, key: DiffKey, prepared: Prepared) -> bool {
+        if !self.room_for_restore(prepared.estimated_bytes()) {
+            return false;
+        }
+        self.entries.insert(0, (key, prepared));
+        true
+    }
+
+    fn extend_restored(&mut self, key: &DiffKey, first: &Prepared, next: Prepared) {
+        let room = MAX_CACHED_BYTES - self.bytes();
+        let Some((_, cached)) = self.entries.iter_mut().find(|(k, _)| k == key) else {
+            return;
+        };
+        // A foreground read may have already advanced or evicted this page.
+        if Arc::ptr_eq(cached.doc(), first.doc())
+            && next.estimated_bytes() <= room + cached.estimated_bytes()
+        {
+            *cached = next;
+        }
+    }
+
     pub(crate) fn insert(&mut self, key: DiffKey, prepared: Prepared) {
         self.insert_with_budget(key, prepared, MAX_CACHED_BYTES);
     }
@@ -177,12 +225,7 @@ impl DiffCache {
             return;
         }
         self.entries.retain(|(cached, _)| *cached != key);
-        let mut total = bytes
-            + self
-                .entries
-                .iter()
-                .map(|(_, p)| p.estimated_bytes())
-                .sum::<usize>();
+        let mut total = bytes + self.bytes();
         while self.entries.len() >= MAX_CACHED_DIFFS || total > limit {
             total -= self.entries.remove(0).1.estimated_bytes();
         }
@@ -191,6 +234,38 @@ impl DiffCache {
 }
 
 impl AppModel {
+    /// Start the local read on press. A watcher may have advanced the
+    /// operation or the selection may have fallen out of the cache.
+    /// Release still chooses the tab and looks up its then-current key.
+    pub fn prepare_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        if id == self.active_id || tab.ui.section != super::Section::Workbench {
+            return;
+        }
+        let Some(snapshot) = &tab.snapshot else {
+            return;
+        };
+        if jiji_core::remote::is_remote(&snapshot.repo_path) {
+            return;
+        }
+        // Switching back clears a range and opens the selection against
+        // its parent. Never open a dormant repo or refresh it on press.
+        let key = if tab.seen {
+            tab.ui
+                .selected_node
+                .as_deref()
+                .and_then(|node| DiffKey::parent(snapshot, node))
+        } else {
+            DiffKey::working_copy(snapshot)
+        };
+        let Some(key) = key else { return };
+        if let DiffRead::Ready(prepared) = self.fetch_diff(key, cx) {
+            prepared.highlighting(cx.background_executor());
+        }
+    }
+
     /// One diff, from the cache when it has it, else from the read in
     /// flight for it or a new one.
     pub fn fetch_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) -> DiffRead {
@@ -205,7 +280,7 @@ impl AppModel {
                         return DiffRead::Ready(prepared);
                     }
                 }
-                DiffRead::Pending(self.read_diff(key, Priority::High, cx))
+                DiffRead::Pending(self.read_diff(key, ReadKind::Selected, cx))
             }
         }
     }
@@ -214,51 +289,72 @@ impl AppModel {
     pub fn prefetch_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
         if !self.diffs.contains(&key) {
             // Nobody waits on it: the read lands in the cache by itself.
-            drop(self.read_diff(key, Priority::Medium, cx));
+            drop(self.read_diff(key, ReadKind::Neighbor, cx));
         }
     }
 
     /// The backend read and the layout, both off the UI thread, started
     /// once however many ask; the result lands in the cache.
-    fn read_diff(
-        &mut self,
-        key: DiffKey,
-        priority: Priority,
-        cx: &mut Context<Self>,
-    ) -> PendingDiff {
+    fn read_diff(&mut self, key: DiffKey, kind: ReadKind, cx: &mut Context<Self>) -> PendingDiff {
         if let Some(pending) = self.diffs.inflight.get(&key) {
             return pending.clone();
         }
-        let pending = key.read(self.host.clone(), cx.background_executor(), priority);
-        self.track_diff(key, pending.clone(), cx);
+        let pending = key.read(self.host.clone(), cx.background_executor(), kind);
+        self.track_diff(key, pending.clone(), kind, cx).detach();
         pending
     }
 
-    /// An early read can race the recorded preview, or the snapshot
-    /// event of a restored tab. Keep whichever got to the cache first.
+    /// An early read can race a recorded preview. Keep whichever got
+    /// to the cache first.
     pub(super) fn track_diff(
         &mut self,
         key: DiffKey,
         pending: PendingDiff,
+        kind: ReadKind,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Task<()> {
         if self.diffs.contains(&key) || self.diffs.inflight.contains_key(&key) {
-            return;
+            return Task::ready(());
         }
         self.diffs.inflight.insert(key.clone(), pending.clone());
         cx.spawn(async move |this, cx| {
             let read = pending.await;
-            let _ = this.update(cx, |this, _| {
+            let Ok(Some(first)) = this.update(cx, |this, _| {
                 this.diffs.inflight.remove(&key);
-                if let Ok(prepared) = read {
-                    // A fast follow-up page may already have replaced the preview.
-                    if !this.diffs.contains(&key) {
-                        this.diffs.insert(key, prepared);
-                    }
+                let prepared = read.ok()?;
+                // A fast follow-up page may already have replaced the preview.
+                if this.diffs.contains(&key) {
+                    return None;
                 }
+                if kind != ReadKind::Restore || this.tab().path.as_ref() == Some(&key.repo) {
+                    this.diffs.insert(key.clone(), prepared);
+                    return None;
+                }
+                this.diffs
+                    .insert_restored(key.clone(), prepared.clone())
+                    .then_some(prepared)
+            }) else {
+                return;
+            };
+
+            // Make the first hunk available immediately. If it is short,
+            // warm the visible files below it without holding up a switch.
+            let preview = first.clone();
+            let Some(next) = cx
+                .background_executor()
+                .spawn_with_priority(
+                    Priority::Low,
+                    async move { Page::restore_viewport(&preview) },
+                )
+                .await
+            else {
+                return;
+            };
+            next.highlighting(cx.background_executor());
+            let _ = this.update(cx, |this, _| {
+                this.diffs.extend_restored(&key, &first, next);
             });
         })
-        .detach();
     }
 }
 
@@ -306,7 +402,8 @@ mod tests {
             .shared();
         model.update(cx, |m, cx| {
             m.plant_repo(snapshot, cx);
-            m.track_diff(old.clone(), pending.clone(), cx);
+            m.track_diff(old.clone(), pending.clone(), super::ReadKind::Selected, cx)
+                .detach();
         });
         let window = cx.add_window(Shell::new);
         cx.run_until_parked();
@@ -350,11 +447,13 @@ mod tests {
         snapshot.operations.reverse();
         assert_eq!(DiffKey::working_copy(&snapshot).unwrap(), key);
         let host = model.read_with(cx, |model, _| model.host.clone());
-        let pending = key.read(host, &cx.executor(), gpui::Priority::High);
+        let pending = key.read(host, &cx.executor(), super::ReadKind::Selected);
         cx.run_until_parked();
 
         model.update(cx, |model, cx| {
-            model.track_diff(key.clone(), pending.clone(), cx);
+            model
+                .track_diff(key.clone(), pending.clone(), super::ReadKind::Selected, cx)
+                .detach();
             let DiffRead::Ready(opened) = model.fetch_diff(key.clone(), cx) else {
                 panic!("a completed worker should not cost another frame");
             };
@@ -495,6 +594,25 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_tab_cannot_evict_a_visited_diff_or_replace_a_newer_page() {
+        let mut cache = DiffCache::default();
+        let at = |id: &str| key("/repo", "op", None, id);
+        let first = prepared("first");
+        let current = prepared("current");
+        cache.insert(at("a"), current.clone());
+        assert!(cache.insert_restored(at("b"), first.clone()));
+        cache.insert(at("b"), current.clone());
+        cache.extend_restored(&at("b"), &first, prepared("late"));
+        assert!(same(&cache.get(&at("b")).unwrap(), &current));
+        for i in 2..MAX_CACHED_DIFFS {
+            assert!(cache.insert_restored(at(&i.to_string()), prepared("other")));
+        }
+        assert!(!cache.insert_restored(at("extra"), prepared("extra")));
+        cache.insert(at("visited"), prepared("visited"));
+        assert!(same(&cache.get(&at("a")).unwrap(), &current));
+    }
+
+    #[test]
     fn past_its_cap_the_cache_lets_go_of_what_was_used_longest_ago() {
         let mut cache = DiffCache::default();
         let at = |id: &str| key("/repo", "op", None, id);
@@ -528,6 +646,50 @@ mod tests {
     fn mock_key(repo: &str, from: Option<&str>, id: &str) -> DiffKey {
         let snapshot = jiji_core::mock::mock_snapshot(Path::new(repo));
         key(repo, &snapshot.operations[0].id, from, id)
+    }
+
+    #[gpui::test]
+    fn a_tab_press_prepares_its_selection_without_activating_it(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, VisualTestContext};
+
+        let dir = crate::testing::scratch("diff-tab-press");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        let key = mock_key(&repo, None, "mvkortsq");
+        let window = cx.add_window(crate::shell::Shell::new);
+        model.update(cx, |m, cx| m.open_repo_at(repo.clone(), cx));
+        cx.run_until_parked();
+        model.update(cx, |m, cx| {
+            m.select_node(Some(key.id.clone()), cx);
+            m.new_tab(cx);
+        });
+        cx.run_until_parked();
+        // The comparison could have fallen out of the LRU or the
+        // background watcher could have published a new operation.
+        model.update(cx, |m, _| m.diffs = DiffCache::default());
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let tab = cx.debug_bounds("repo-tab-1").unwrap().center();
+        let none = Modifiers::none();
+        cx.simulate_mouse_move(tab, None, none);
+        cx.simulate_mouse_down(tab, Left, none);
+        cx.run_until_parked();
+        let preview = model.update(&mut cx, |m, _| {
+            assert!(m.repo_path().is_none());
+            m.diffs.get(&key).expect("the selected change is ready")
+        });
+        let outside = tab + gpui::point(gpui::px(0.), gpui::px(60.));
+        cx.simulate_mouse_move(outside, Some(Left), none);
+        cx.simulate_mouse_up(outside, Left, none);
+        cx.run_until_parked();
+        assert!(model.read_with(&cx, |m, _| m.repo_path().is_none()));
+        cx.simulate_mouse_move(tab, None, none);
+        cx.simulate_mouse_down(tab, Left, none);
+        cx.simulate_mouse_up(tab, Left, none);
+        cx.run_until_parked();
+        model.update(&mut cx, |m, _| {
+            assert_eq!(m.repo_path(), Some(repo));
+            assert_eq!(m.ui().selected_node.as_ref(), Some(&key.id));
+            assert!(same(&preview, &m.diffs.get(&key).unwrap()));
+        });
     }
 
     #[gpui::test]

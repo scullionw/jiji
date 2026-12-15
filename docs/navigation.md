@@ -42,8 +42,12 @@ recent projects, pinned entries and local review notes are shared. The
 overview includes permanent local checkouts open in other windows.
 
 Quit with the windows open to restore their local tabs and positions on
-the next launch. Closing one window while another is open removes the
-closed window from the saved session. A running auto-land watch belongs
+the next launch. Each window opens its active repository first. Jiji
+then opens the other local tabs one at a time, starting with the nearest
+tabs. It checks each working copy and starts watching it for changes.
+
+Closing one window while another is open removes the closed window
+from the saved session. A running auto-land watch belongs
 to its window. Closing that window stops the watch after the current
 round. Check the saved job before resuming. Demos, empty tabs and SSH
 sessions are temporary. Desktop control and the MCP navigation tools

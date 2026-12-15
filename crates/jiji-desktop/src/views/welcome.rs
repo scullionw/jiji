@@ -195,7 +195,16 @@ impl Render for WelcomeView {
         // for that itself, so the pane's height is stated.
         let pane_height = f32::from(window.viewport_size().height) - TITLEBAR_H - STATUSBAR_H - 2.;
         let model = self.app.read(cx);
-        if let Some(recorded) = &model.tab().opening_preview {
+        let tab = model.tab();
+        let opening = tab.opening.is_some();
+        let recorded = tab.opening_preview.as_deref();
+        // A restored tab already names its repository. Keep the same
+        // opening view while checking it, without flashing the welcome
+        // screen and recent repositories for a frame.
+        if recorded.is_some() || (opening && tab.path.is_some() && model.ui().error.is_none()) {
+            let name = recorded
+                .map(|s| s.repo_name.clone())
+                .unwrap_or_else(|| crate::app::tab_label(tab.name.as_deref(), tab.path.as_deref()));
             // Keep this distinct from the active graph. The working copy
             // and Git refs may both have moved since the recorded operation.
             let mut preview = v_flex()
@@ -209,7 +218,7 @@ impl Render for WelcomeView {
                     div()
                         .text_size(px(TEXT_L))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(recorded.repo_name.clone()),
+                        .child(name),
                 )
                 .child(
                     div()
@@ -217,8 +226,15 @@ impl Render for WelcomeView {
                         .status("Checking working copy")
                         .pb(px(10.))
                         .text_color(t.text2)
-                        .child("Last recorded changes · Checking working copy…"),
+                        .child(if recorded.is_some() {
+                            "Last recorded changes · Checking working copy…"
+                        } else {
+                            "Checking working copy…"
+                        }),
                 );
+            let Some(recorded) = recorded else {
+                return preview;
+            };
             for node in recorded.nodes.iter().take(22) {
                 let selected = node.id == recorded.working_copy;
                 let title = node
@@ -254,7 +270,6 @@ impl Render for WelcomeView {
             }
             return preview;
         }
-        let opening = model.tab().opening.is_some();
         let error = model.ui().error.as_ref().map(|e| e.message.clone());
         let recents = model.recent_repos.clone();
         let cli = &model.cli;

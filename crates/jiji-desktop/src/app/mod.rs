@@ -529,8 +529,7 @@ impl AppModel {
         self.apply_theme(cx);
         self.autoland.jobs = self.host.autoland_state();
 
-        // Restore the previous session's tabs. The active one opens right
-        // away; background tabs load lazily on first activation.
+        // Only local repositories are restored across launches.
         let persisted = self.store.tabs();
         for repo in &persisted.repos {
             if jiji_core::remote::is_remote(&repo.path) {
@@ -543,9 +542,7 @@ impl AppModel {
         }
         let active = persisted.active.min(self.tabs.len() - 1);
         self.active_id = self.tabs[active].id;
-        if let Some(path) = self.tabs[active].path.clone() {
-            self.open_repo_into(self.active_id, path, cx);
-        }
+        self.restore_tabs(active, cx);
 
         self.sync_cli_status(cx);
         self.sync_integrations(cx);
@@ -668,8 +665,8 @@ impl AppModel {
     // ── Snapshots ──
 
     /// Route a published snapshot to its repo's tab; the active tab also
-    /// puts it on screen. A tab's first snapshot is its open moment — land
-    /// on the working copy's diff, not an overview. Snapshots for repos no
+    /// puts it on screen. A tab's first visit lands on the current working
+    /// copy, even if it changed since the restore. Snapshots for repos no
     /// tab holds (a just-closed tab's late publish) are dropped.
     pub fn apply_snapshot(&mut self, snapshot: Arc<RepoSnapshot>, cx: &mut Context<Self>) {
         let active_id = self.active_id;
@@ -696,7 +693,7 @@ impl AppModel {
         tab.name = Some(snapshot.repo_name.clone());
         tab.snapshot = Some(snapshot);
         let is_active = tab.id == active_id;
-        if first || !tab.seen {
+        if is_active && (first || !tab.seen) {
             Self::select_working_copy(tab);
         }
         Self::settle_selection(tab);

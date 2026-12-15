@@ -388,7 +388,9 @@ impl Host {
                 _watcher: watcher,
             },
         );
-        self.emit(HostEvent::Snapshot(snapshot.clone()));
+        // The opener delivers the first snapshot with its in-flight diff.
+        // A separate event can get there first on a restored tab (which
+        // already has a path) and start the same read twice.
         Ok(snapshot)
     }
 
@@ -698,6 +700,24 @@ mod tests {
 
     fn display(path: &Path) -> String {
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn only_subsequent_snapshots_arrive_as_events() {
+        let dir = scratch("open-events");
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let (host, mut events) = Host::with_backend(
+            Box::new(MockBackend::default()),
+            Box::new(forge::Offline),
+            dir.to_path_buf(),
+        );
+        let first = host.open_repo(&display(&dir)).unwrap();
+        assert!(events.try_recv().is_err());
+        let next = host.refresh_snapshot(&first.repo_path).unwrap();
+        let Ok(HostEvent::Snapshot(published)) = events.try_recv() else {
+            panic!("the re-sync should publish its snapshot");
+        };
+        assert!(Arc::ptr_eq(&published, &next));
     }
 
     #[test]

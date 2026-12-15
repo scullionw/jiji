@@ -285,9 +285,10 @@ impl TextInput {
     /// Underline misspellings through the system's spell checker, and
     /// offer its guesses on a right-click, as the user's spelling settings
     /// have it. Prose fields only: names, revsets and keys are not words.
-    pub fn spell_checked(mut self) -> Self {
-        self.spelling = spelling::system().map(Spelling::new);
-        self
+    pub fn enable_spell_check(&mut self) {
+        if self.spelling.is_none() {
+            self.spelling = spelling::system().map(Spelling::new);
+        }
     }
 
     /// Shows bullets instead of the text (tokens, license keys).
@@ -1645,7 +1646,9 @@ mod tests {
         let dir = crate::testing::scratch("spelling");
         let model = crate::testing::install(&dir, cx);
         let (input, cx) = cx.add_window_view(|window, cx| {
-            TextInput::new(window, cx).multiline(4, 12).spell_checked()
+            let mut input = TextInput::new(window, cx).multiline(4, 12);
+            input.enable_spell_check();
+            input
         });
         cx.update(|window, cx| {
             let focus = input.read(cx).focus.clone();

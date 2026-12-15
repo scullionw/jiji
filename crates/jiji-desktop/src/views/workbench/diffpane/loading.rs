@@ -237,6 +237,8 @@ impl WorkbenchView {
         }
         let keep = self.keep_picked_files(&old);
         let expansion = self.surface.read(cx).expansion().clone();
+        let filling_preview =
+            page.preview && !page.reader.renames_pending() && index == 0 && !expand;
         let (request, work) = self
             .diff
             .loading
@@ -273,6 +275,15 @@ impl WorkbenchView {
         self.diff.loading.request = Some(request);
         cx.spawn(async move |this, cx| {
             let result = work.await;
+            // The visible preview may already have syntax colors. Keep
+            // it in place until the replacement's first hunks do too.
+            if filling_preview && !token.load(Ordering::Relaxed) {
+                if let Ok(Some((page, _))) = &result {
+                    if let Some(first) = page.highlighting(cx.background_executor()).first() {
+                        first.clone().await;
+                    }
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 if token.load(Ordering::Relaxed) || this.diff.want.as_ref() != Some(&key) {
                     return;
@@ -465,6 +476,12 @@ impl WorkbenchView {
         let expanding = self.diff.loading.expanding();
         let expanded =
             page.expanded == Some(at) && self.diff.loading.request.is_none() && self.diff.fresh();
+        // Filling in neighboring files should not briefly take a row
+        // away from a diff the reader can already see.
+        let loading_file = self.diff.loading.request.is_some()
+            && (matches!(file.content, FileDiffContent::Omitted)
+                || page.expanded == Some(at)
+                || expand);
         let search = self
             .diff
             .find_open
@@ -474,7 +491,7 @@ impl WorkbenchView {
             "Matching renamed files…"
         } else if expanding {
             "Loading a larger preview…"
-        } else if self.diff.loading.request.is_some() {
+        } else if loading_file {
             "Loading file changes…"
         } else if offer {
             "Open a larger, read-only preview."
@@ -565,6 +582,42 @@ mod tests {
             paired.diff().files[93].content,
             FileDiffContent::Text { .. }
         ));
+    }
+
+    #[gpui::test]
+    fn filling_in_other_files_does_not_resize_the_visible_diff(cx: &mut gpui::TestAppContext) {
+        use crate::testing::{install, jj_repo, scratch};
+        use jiji_core::RepoBackend as _;
+        use std::path::Path;
+
+        let dir = scratch("page-status");
+        let path = jj_repo(&dir, "repo");
+        let root = Path::new(&path);
+        for i in 0..12 {
+            std::fs::write(root.join(format!("{i}.txt")), "hello\n").unwrap();
+        }
+        let snapshot = jiji_core::JjBackend::default().refresh(root).unwrap();
+        let model = install(&dir, cx);
+        model.update(cx, |m, cx| m.plant_repo(snapshot, cx));
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        let view = window
+            .update(cx, |shell, _, _| shell.section::<WorkbenchView>())
+            .unwrap()
+            .unwrap();
+        view.update(cx, |v, cx| {
+            // Revisit the cached first hunk before the rest of its page is ready.
+            let key = v.diff.want.clone().unwrap();
+            let first = Page::first(v.diff.loading.reader().unwrap()).unwrap();
+            v.show_diff(key, first, cx);
+            assert!(v.diff.loading.request.is_some());
+            let diff = v.diff.current().unwrap().clone();
+            assert!(v.page_status(&diff, cx).is_none());
+            // A jump to an unloaded file still needs progress feedback.
+            v.diff.active_file = 11;
+            v.ensure_file(11, cx);
+            assert!(v.page_status(&diff, cx).is_some());
+        });
     }
 
     #[gpui::test]

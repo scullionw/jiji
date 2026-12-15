@@ -361,6 +361,12 @@ impl Shell {
                         el.aria_selected(true)
                             .child(icon(IconName::Check, 14., t.accent))
                     })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.app.update(cx, |m, cx| m.prepare_tab(id, cx));
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.tab_strip.menu.close(window, cx);
                         this.tab_strip.scroll.scroll_to_item(index);
@@ -393,6 +399,7 @@ impl Shell {
                 });
             let mut tab = h_flex()
                 .id(("tab", id))
+                .debug_selector(move || format!("repo-tab-{id}"))
                 .role(Role::Tab)
                 .aria_label(name_text.clone())
                 .aria_selected(active)
@@ -419,6 +426,12 @@ impl Shell {
                 .cursor_pointer()
                 .aria_description(hint.clone())
                 .tooltip(tooltip(hint))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.app.update(cx, |m, cx| m.prepare_tab(id, cx));
+                    }),
+                )
                 .on_click(move |_, _, cx| app.update(cx, |m, cx| m.activate_tab(id, cx)))
                 .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                     middle_app.update(cx, |m, cx| m.close_tab(id, cx));
@@ -452,6 +465,7 @@ impl Shell {
                 .group_hover(group, |style| style.opacity(1.))
                 .hover(|style| style.bg(t.bg_hover))
                 .debug_selector(move || format!("tab-close-{id}"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .tooltip(tooltip(format!(
                     "Close tab ({})",
                     crate::shortcuts::display(cx, "⌘W")

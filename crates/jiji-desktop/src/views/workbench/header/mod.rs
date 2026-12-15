@@ -175,7 +175,6 @@ impl HeaderState {
             editor: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .multiline(4, 12)
-                    .spell_checked()
                     .placeholder("Summary line")
                     .label("Description")
             }),
@@ -642,6 +641,9 @@ impl WorkbenchView {
         self.header.error = None;
         self.header.more.close(window, cx);
         self.header.editor.update(cx, |input, cx| {
+            // Even closing an unused spelling document can initialize
+            // AppKit's checker on the main thread during a tab switch.
+            input.enable_spell_check();
             input.set_text(text, cx);
             input.set_rows(None, cx);
             input.set_disabled(false, cx);
@@ -1942,7 +1944,15 @@ mod tests {
 
     #[gpui::test]
     fn only_the_describe_editor_is_spell_checked(cx: &mut TestAppContext) {
-        let (_model, window, _dir) = editing("spell-checked", cx);
+        let dir = crate::testing::scratch("spell-checked");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+        let window = cx.add_window(Shell::new);
+        cx.run_until_parked();
+        workbench_do(window, cx, |view, _, cx| {
+            assert!(!view.header.editor.read(cx).is_spell_checked());
+        });
+        open_editor(&model, cx);
         window
             .update(cx, |shell, _, cx| {
                 let workbench = shell

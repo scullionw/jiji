@@ -24,9 +24,23 @@ impl Page {
     /// Preloads for neighboring changes stop here. In a file-heavy change
     /// the first header and hunk are useful before the rest of the page.
     pub fn first(reader: Arc<dyn Reader>) -> Result<Prepared, BackendError> {
-        let count = reader.file_count();
         let end = reader.preview_end();
-        let preview = reader.renames_pending() || end < count;
+        Self::initial(reader, end)
+    }
+
+    /// A background tab with a short first hunk might show unloaded
+    /// files below it. Fill a screenful, leaving a full page for activation.
+    pub fn restore_viewport(first: &Prepared) -> Option<Prepared> {
+        let page = first.page()?;
+        if !page.preview || page.reader.renames_pending() || first.doc().lines.len() >= 96 {
+            return None;
+        }
+        let end = page.reader.file_count().min(16);
+        Self::initial(page.reader.clone(), end).ok()
+    }
+
+    fn initial(reader: Arc<dyn Reader>, end: usize) -> Result<Prepared, BackendError> {
+        let preview = reader.renames_pending() || end < reader.file_count();
         let diff = reader
             .page(0..end, false, &AtomicBool::new(false))?
             .expect("the initial shared read is never cancelled");

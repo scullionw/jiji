@@ -1139,12 +1139,11 @@ impl Render for WorkbenchView {
                 .w(px(width))
                 .flex_shrink_0()
                 .h_full()
-                .child(
-                    div().flex_1().min_h_0().child(
-                        self.graph
-                            .element(gpui::StyleRefinement::default().size_full(), window),
-                    ),
-                )
+                .child(div().flex_1().min_h_0().child(self.graph.element(
+                    gpui::StyleRefinement::default().size_full(),
+                    window,
+                    true,
+                )))
                 .children(files.map(|(_, panel)| panel));
             root =
                 root.child(navigation).child({

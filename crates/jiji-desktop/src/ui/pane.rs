@@ -28,10 +28,10 @@ impl<T: 'static> Pane<T> {
     }
 
     /// Provide the same definite bounds as the root of the rendered view.
-    pub fn element(&self, size: StyleRefinement, window: &Window) -> AnyElement {
+    pub fn element(&self, size: StyleRefinement, window: &Window, reuse: bool) -> AnyElement {
         // GPUI 0.3 replays hitboxes and tab stops but the accessibility
         // nodes must be built on each frame when the adapter is active.
-        if window.is_a11y_active() {
+        if !reuse || window.is_a11y_active() {
             self.0.clone().into_any_element()
         } else {
             self.0

@@ -281,6 +281,7 @@ fn menus(full_screen: bool) -> Vec<gpui::Menu> {
 
 pub struct Shell {
     title: crate::ui::Pane<Self>,
+    window_title: String,
     sidebar: crate::ui::Pane<Self>,
     status: crate::ui::Pane<Self>,
     app: Entity<AppModel>,
@@ -396,6 +397,7 @@ impl Shell {
         ];
         let mut this = Self {
             title: crate::ui::Pane::new(cx, |s, w, cx| s.render_topbar(w, cx).into_any_element()),
+            window_title: String::new(),
             sidebar: crate::ui::Pane::new(cx, |s, _, cx| {
                 s.render_rail(cx)
                     .map(IntoElement::into_any_element)
@@ -459,7 +461,10 @@ impl Shell {
         let overlay = model.overlay;
         let registering = model.registration_open;
         let menu_seq = model.menu.as_ref().map(|menu| menu.seq);
-        window.set_window_title(&title);
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
 
         let changing_view = self.content.as_ref().map(|(built, _)| *built) != Some(key);
         if changing_view || overlay.is_some() {
@@ -801,6 +806,17 @@ impl Render for Shell {
             "-",
             f32::from(window.viewport_size().width).round() as usize,
         );
+        // A second input (notably key-up) can force GPUI to draw before
+        // it delivers Navigation. Never render the outgoing view with
+        // the incoming tab's selection, or replay the old tab strip.
+        let key = self.app.read(cx).view_key();
+        let current = self
+            .content
+            .as_ref()
+            .is_some_and(|(built, _)| *built == key);
+        if !current {
+            self.sync(window, cx);
+        }
         let t = theme(cx);
         let content = self.content.as_ref().map(|(_, view)| view.clone());
         let repo_open = self.app.read(cx).repo_path().is_some();
@@ -923,6 +939,7 @@ impl Render for Shell {
                         .w_full()
                         .h(px(crate::theme::TITLEBAR_H)),
                     window,
+                    current,
                 ),
             )
             .child(
@@ -935,6 +952,7 @@ impl Render for Shell {
                         self.sidebar.element(
                             gpui::StyleRefinement::default().w(px(RAIL_W)).h_full(),
                             window,
+                            current,
                         )
                     }))
                     .child(
@@ -954,6 +972,7 @@ impl Render for Shell {
                         .w_full()
                         .h(px(crate::theme::STATUSBAR_H)),
                     window,
+                    current,
                 ),
             )
             .children(self.overlay.as_ref().map(|(_, view)| view.clone()))
@@ -1006,6 +1025,44 @@ mod tests {
         let two = cx.add_window(move |w, cx| Shell::for_model(other, w, cx));
         cx.run_until_parked();
         (second, two)
+    }
+
+    #[gpui::test]
+    fn tab_shortcuts_show_the_destination_diff_on_the_first_draw(cx: &mut TestAppContext) {
+        use crate::views::workbench::WorkbenchView;
+        use gpui::{AppContext as _, InputEvent as _, KeyUpEvent, Keystroke};
+
+        let dir = crate::testing::scratch("tab-first-draw");
+        let model = crate::testing::install(&dir, cx);
+        let window = cx.add_window(Shell::new);
+        for name in ["alpha", "beta"] {
+            let repo = crate::testing::jj_repo(&dir, name);
+            std::fs::write(Path::new(&repo).join(name), "hello\n").unwrap();
+            model.update(cx, |m, cx| m.open_repo_at(repo, cx));
+            cx.run_until_parked();
+        }
+
+        for (key, name) in [("ctrl-tab", "alpha"), ("ctrl-shift-tab", "beta")] {
+            cx.update_window(window.into(), |root, window, cx| {
+                // GPUI can draw for key-up before it delivers the model's
+                // navigation event. Check that frame, before running tasks.
+                let keystroke = Keystroke::parse(key).unwrap();
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+                let shell = root.downcast::<Shell>().unwrap();
+                let view = shell.read(cx).section::<WorkbenchView>().unwrap();
+                let snapshot = model.read(cx).snapshot().unwrap();
+                assert_eq!(snapshot.repo_name, name);
+                assert_eq!(
+                    view.read(cx)
+                        .visible_path(&snapshot.repo_path, &snapshot.working_copy, cx)
+                        .as_deref(),
+                    Some(name),
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

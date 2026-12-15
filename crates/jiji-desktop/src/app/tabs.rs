@@ -4,11 +4,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, PromptLevel};
+use gpui::{AppContext as _, Context, Priority, PromptLevel, Task};
 use jiji_core::remote::is_remote;
 use jiji_core::snapshot::{RepoSnapshot, SnapshotView};
 
-use super::{AppEvent, AppModel, ClosedTab, Section, MAX_CLOSED};
+use super::{diffs::ReadKind, AppEvent, AppModel, ClosedTab, Section, MAX_CLOSED};
 use crate::host::HostResult;
 
 /// The tab strip's label: the repo's name, its path's last segment while
@@ -87,6 +87,54 @@ pub fn tab_titles(tabs: &[(u64, Option<&str>, Option<&str>)]) -> Vec<(u64, TabTi
 }
 
 impl AppModel {
+    /// Give the visible repo a head start. Then restore its neighbors
+    /// one at a time, so the first switch can use a live graph and diff
+    /// without making a launch scan every working copy at once.
+    pub(super) fn restore_tabs(&mut self, active: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.tabs[active].path.clone() else {
+            return;
+        };
+        let first = self.open_repo_into(self.active_id, path, cx);
+        let count = self.tabs.len();
+        if count == 1 {
+            first.detach();
+            return;
+        }
+        let mut queue: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .map(|(i, tab)| {
+                let distance = i.abs_diff(active);
+                (distance.min(count - distance), tab.id)
+            })
+            .collect();
+        queue.sort_unstable();
+        cx.spawn(async move |this, cx| {
+            first.await;
+            for (_, id) in queue {
+                let Ok(next) = this.update(cx, |m, cx| m.restore_tab(id, cx)) else {
+                    break;
+                };
+                if let Some(next) = next {
+                    next.await;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn restore_tab(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Task<()>> {
+        self.window?;
+        let tab = self.tab_by_id(id)?;
+        if tab.snapshot.is_some() || tab.opening.is_some() || tab.ui.error.is_some() {
+            return None;
+        }
+        let path = tab.path.clone()?;
+        Some(self.open_repo_into(id, path, cx))
+    }
+
     pub(super) fn switch_to_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.active_id == id || !self.tabs.iter().any(|tab| tab.id == id) {
             return;
@@ -115,6 +163,11 @@ impl AppModel {
         let Some(tab) = self.tab_by_id(id) else {
             return;
         };
+        // A restored tab already has a path while its first open runs.
+        // Cycling back to it must not launch a second scan.
+        if tab.opening.is_some() {
+            return;
+        }
         let Some(path) = tab.path.clone() else {
             return;
         };
@@ -124,7 +177,7 @@ impl AppModel {
             })
             .detach();
         } else {
-            self.open_repo_into(id, path, cx);
+            self.open_repo_into(id, path, cx).detach();
         }
     }
 
@@ -276,7 +329,9 @@ impl AppModel {
             return;
         };
         let next = (ix as isize + delta).rem_euclid(count) as usize;
-        self.activate_tab(self.tabs[next].id, cx);
+        let id = self.tabs[next].id;
+        self.prepare_tab(id, cx);
+        self.activate_tab(id, cx);
     }
 
     pub fn open_review(&mut self, path: &str, commit: String, cx: &mut Context<Self>) {
@@ -375,47 +430,68 @@ impl AppModel {
             self.switch_to_tab(id, cx);
             id
         };
-        self.open_repo_into(id, path, cx);
+        self.open_repo_into(id, path, cx).detach();
     }
 
     /// Open `path` into a tab. The tab can lose the screen, or close,
     /// while the open is in flight: everything after the open names the
     /// opened repo explicitly instead of trusting whichever tab is active
     /// by then.
-    pub(super) fn open_repo_into(&mut self, tab_id: u64, path: String, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tab_by_id(tab_id) {
-            tab.opening = Some(path.clone());
-            tab.ui.opening_commit = None;
-            tab.opening_preview = None;
-            tab.ui.error = None;
+    fn open_repo_into(&mut self, tab_id: u64, path: String, cx: &mut Context<Self>) -> Task<()> {
+        let Some(tab) = self.tab_by_id(tab_id) else {
+            return Task::ready(());
+        };
+        let restored = tab.path.is_some();
+        tab.opening = Some(path.clone());
+        tab.ui.opening_commit = None;
+        tab.opening_preview = None;
+        tab.ui.error = None;
+        let background = restored && self.active_id != tab_id;
+        if !background {
+            cx.notify();
         }
-        cx.notify();
         let view = if self.is_demo(&path) {
             Some(SnapshotView::default())
         } else {
             self.store.preferred_view(&path)
         };
-        if !is_remote(&path) {
+        if !background && !is_remote(&path) {
             self.preview_slow_open(tab_id, path.clone(), view.clone(), cx);
         }
-        // During launch the main thread can still be constructing the
-        // window when the graph arrives. Start the visible read on the
-        // worker without holding up publication of the graph.
-        let launching = self.window.is_none() && self.active_id == tab_id && !is_remote(&path);
-        let opened = self.bg(cx, {
+        // On launch or a restored tab's first activation, the main thread
+        // can still be building the window or handling the switch. Start
+        // the first diff on the worker without holding up the graph.
+        let prepare = (restored || self.window.is_none())
+            && !is_remote(&path)
+            && (!background || self.diffs.room_for_restore(0));
+        let (kind, priority) = if background {
+            (ReadKind::Restore, Priority::Low)
+        } else {
+            (ReadKind::Selected, Priority::Medium)
+        };
+        let host = self.host.clone();
+        let executor = cx.background_executor().clone();
+        let opened = cx.background_executor().spawn_with_priority(priority, {
             let path = path.clone();
-            let executor = cx.background_executor().clone();
-            move |host| {
+            async move {
                 crate::headless::timing("open", "-", tab_id as usize);
-                let result = host.open_repo_with(&path, view.as_ref());
+                // A missing workspace should never open its parent repo.
+                let result = if background && !std::path::Path::new(&path).join(".jj").is_dir() {
+                    Err(crate::host::CommandError::new(
+                        "missing",
+                        "Workspace unavailable",
+                    ))
+                } else {
+                    host.open_repo_with(&path, view.as_ref())
+                };
                 crate::headless::timing("opened", "-", tab_id as usize);
-                let preview = if launching {
+                let preview = if prepare {
                     result
                         .as_deref()
                         .ok()
                         .and_then(super::DiffKey::working_copy)
                         .map(|key| {
-                            let read = key.read(host.clone(), &executor, gpui::Priority::High);
+                            let read = key.read(host.clone(), &executor, kind);
                             (key, read)
                         })
                 } else {
@@ -426,19 +502,27 @@ impl AppModel {
         });
         cx.spawn(async move |this, cx| {
             let (result, preview) = opened.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some((key, read)) = preview {
-                    if this.active_id == tab_id && this.tab().opening.as_ref() == Some(&path) {
-                        this.track_diff(key, read, cx);
-                    }
-                }
+            let tracked = this.update(cx, |this, cx| {
+                // Several folders can open together. Keep the work we
+                // started even if a sibling now has the screen.
+                let tracked = preview
+                    .filter(|_| {
+                        this.tab_by_id(tab_id)
+                            .is_some_and(|tab| tab.opening.as_ref() == Some(&path))
+                    })
+                    .map(|(key, read)| this.track_diff(key, read, kind, cx));
                 if result.is_err() && is_remote(&path) {
                     this.bg(cx, move |host| host.close_repo(&path)).detach();
                 }
-                this.finish_open(tab_id, result, cx)
+                this.finish_open(tab_id, result, cx);
+                tracked
             });
+            // Let the restore queue wait for the diff as well as the
+            // graph. Foreground callers detach this task.
+            if let Ok(Some(read)) = tracked {
+                read.await;
+            }
         })
-        .detach();
     }
 
     /// Start the real refresh first. Only pay for the parallel recorded
@@ -509,7 +593,10 @@ impl AppModel {
         result: HostResult<Arc<RepoSnapshot>>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.tab_by_id(tab_id) {
+        let active = self.active_id == tab_id;
+        let tab = self.tab_by_id(tab_id);
+        let background = !active && tab.as_ref().is_some_and(|tab| tab.path.is_some());
+        if let Some(tab) = tab {
             tab.opening_preview = None;
         }
         let snapshot = match result {
@@ -518,6 +605,12 @@ impl AppModel {
                 let Some(tab) = self.tab_by_id(tab_id) else {
                     return;
                 };
+                // Retry on activation, when a setup prompt or an error
+                // belongs to the tab the user is looking at.
+                if background {
+                    tab.opening = None;
+                    return;
+                }
                 tab.ui.error = Some(error.clone());
                 if error.code == "git_repo_without_jj" {
                     if let Some(root) = error.path.clone() {
@@ -568,6 +661,10 @@ impl AppModel {
             tab.ui.section = Section::Workbench;
         }
         self.apply_snapshot(snapshot.clone(), cx);
+        if background {
+            // No change to the active tab, the saved order or Recents.
+            return;
+        }
         self.persist_tabs();
         if is_remote(&repo_path) {
             if let Some(c) = self.host.remote.get(&repo_path) {
@@ -664,7 +761,7 @@ impl AppModel {
             };
             let result = init.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(root) => this.open_repo_into(tab_id, root, cx),
+                Ok(root) => this.open_repo_into(tab_id, root, cx).detach(),
                 Err(error) => {
                     if let Some(tab) = this.tab_by_id(tab_id) {
                         tab.opening = None;
@@ -823,6 +920,125 @@ mod tests {
         assert_eq!(model.read_with(cx, |m, _| m.repo_path()), Some(demo));
     }
 
+    fn saved_tabs(dir: &std::path::Path, paths: &[&String], active: usize) {
+        use crate::store::{PersistedRepo, PersistedTabs, Store};
+        let repos = paths
+            .iter()
+            .map(|path| PersistedRepo {
+                path: (*path).clone(),
+                name: String::new(),
+            })
+            .collect();
+        Store::at(dir.join("data")).set_tabs(&PersistedTabs { repos, active });
+    }
+
+    #[gpui::test]
+    fn restore_skips_closed_tabs_and_leaves_errors_for_activation(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-restore-closed");
+        let current = jj_repo(&dir, "current");
+        let closed = jj_repo(&dir, "closed");
+        let plain = git_repo(&dir, "plain");
+        let missing = dir.join("missing").to_string_lossy().into_owned();
+        saved_tabs(&dir, &[&current, &closed, &plain, &missing], 0);
+        let model = install(&dir, cx);
+        cx.add_window(crate::shell::Shell::new);
+        model.update(cx, |m, cx| m.close_tab(m.tabs[1].id, cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        model.update(cx, |m, cx| {
+            assert!(m.host.snapshot_for(&closed).is_none());
+            assert_eq!(m.repo_path(), Some(current));
+            assert_eq!(headed(m), [None, None, None]);
+            assert!(m.tabs.iter().all(|tab| tab.ui.error.is_none()));
+            m.open_repo_at(missing, cx);
+        });
+        cx.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.ui().error.is_some()));
+        model.update(cx, |m, cx| m.open_repo_at(plain, cx));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+    }
+
+    #[gpui::test]
+    fn restored_tabs_are_ready_without_stealing_focus_or_recency(cx: &mut TestAppContext) {
+        use std::path::Path;
+        let dir = scratch("tabs-restore");
+        let alpha = jj_repo(&dir, "alpha");
+        let beta = jj_repo(&dir, "beta");
+        for i in 0..12 {
+            std::fs::write(Path::new(&alpha).join(format!("{i}.txt")), "hello\n").unwrap();
+        }
+        saved_tabs(&dir, &[&alpha, &beta], 1);
+        let model = install(&dir, cx);
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.tab().opening.as_ref(), Some(&beta));
+            assert!(m.tabs[0].opening.is_none());
+        });
+        let window = cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        model.update(cx, |m, _| {
+            assert!(m.snapshot().is_some());
+            let snapshot = m.tabs[0].snapshot.as_deref().expect("background graph");
+            let key = crate::app::DiffKey::working_copy(snapshot).unwrap();
+            let prepared = m.diffs.get(&key).unwrap();
+            assert!(matches!(
+                prepared.diff().files[1].content,
+                jiji_core::snapshot::FileDiffContent::Text { .. }
+            ));
+            assert_eq!(m.repo_path(), Some(beta.clone()));
+            assert_eq!(m.store.tabs().active, 1);
+            assert_eq!(m.recent_repos.len(), 1);
+            assert_eq!(m.recent_repos[0].path, beta);
+        });
+        crate::testing::press(window.into(), "ctrl-tab", cx);
+        assert_eq!(model.read_with(cx, |m, _| m.repo_path()), Some(alpha));
+    }
+
+    #[gpui::test]
+    fn a_first_visit_follows_the_latest_working_copy_then_keeps_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = scratch("tabs-first-visit");
+        let (model, path) = crate::testing::install_mock(&dir, cx);
+        let mut snapshot = jiji_core::mock::mock_snapshot(std::path::Path::new(&path));
+        model.update(cx, |m, cx| {
+            let home = m.active_id;
+            let id = m.create_tab(Some(path), None);
+            m.apply_snapshot(Arc::new(snapshot.clone()), cx);
+            // A watcher sees a new working copy before the first visit.
+            let old = std::mem::replace(&mut snapshot.working_copy, "mvkortsq".into());
+            m.apply_snapshot(Arc::new(snapshot.clone()), cx);
+            m.switch_to_tab(id, cx);
+            assert_eq!(m.ui().selected_node.as_deref(), Some("mvkortsq"));
+            m.select_node(Some(old.clone()), cx);
+            m.switch_to_tab(home, cx);
+            m.apply_snapshot(Arc::new(snapshot), cx);
+            m.switch_to_tab(id, cx);
+            assert_eq!(m.ui().selected_node.as_ref(), Some(&old));
+        });
+    }
+
+    #[gpui::test]
+    fn cycling_back_to_a_restored_tab_keeps_the_pending_open(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-opening");
+        let (model, repo) = crate::testing::install_mock(&dir, cx);
+        model.update(cx, |m, cx| {
+            let id = m.create_tab(Some(repo.clone()), None);
+            m.open_review(&repo, "target".into(), cx);
+            assert_eq!(m.active_id, id);
+            assert!(m.tab().opening.is_some());
+            m.cycle_tab(1, cx);
+            m.cycle_tab(1, cx);
+            // Starting over would also clear the requested review target.
+            assert_eq!(m.active_id, id);
+            assert_eq!(
+                m.ui().opening_commit.as_ref().map(|(id, _)| id.as_str()),
+                Some("target")
+            );
+        });
+    }
+
     #[gpui::test]
     fn folders_opened_together_get_a_tab_each(cx: &mut TestAppContext) {
         let dir = scratch("tabs-together");
@@ -837,13 +1053,20 @@ mod tests {
         });
 
         cx.run_until_parked();
-        model.read_with(cx, |model, _| {
+        model.update(cx, |model, _| {
             assert_eq!(shown(model), [Some(alpha.clone()), Some(beta.clone())]);
             assert_eq!(headed(model), [None, None]);
             // The last one asked for has the screen.
             assert_eq!(model.tab().path, Some(beta.clone()));
             assert_eq!(model.store.tabs().repos.len(), 2);
             assert_eq!(model.recent_repos.len(), 2);
+            // Both launch reads started before the window opened. The
+            // first tab should not need another read when we switch back.
+            for tab in &model.tabs {
+                let key =
+                    crate::app::DiffKey::working_copy(tab.snapshot.as_ref().unwrap()).unwrap();
+                assert!(model.diffs.get(&key).is_some());
+            }
         });
     }
 
