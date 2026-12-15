@@ -1,19 +1,32 @@
 # Linux and Windows alphas
 
 Linux and Windows are **alpha only**. The [rolling prerelease](https://github.com/scullionw/jiji/releases/tag/alpha)
-contains the native desktop and the `jiji` CLI. Both are unsigned and
-update manually. Start with **Try Demo** or a disposable checkout.
+contains the native desktop and the `jiji` CLI. Install updates manually.
+Start with **Try Demo** or a disposable checkout.
 
-Download one package and its matching SHA-256 file. A checksum detects
-an incomplete or damaged download. It does not authenticate the publisher.
+Download the package and signature from the same row. Keep them together.
 
-| System | Download | SHA-256 |
-| --- | --- | --- |
-| Ubuntu 24.04 x86-64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
-| Ubuntu 24.04 ARM64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
-| Linux x86-64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.sha256) |
-| Linux ARM64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.sha256) |
-| Windows x64 | [Portable ZIP](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.sha256) |
+| System | Download | Signature | SHA-256 |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 x86-64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
+| Ubuntu 24.04 ARM64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
+| Linux x86-64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.sha256) |
+| Linux ARM64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.sha256) |
+| Windows x64 | [Portable ZIP](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.sha256) |
+
+## Verify a download
+
+The commands below use [Minisign](https://jedisct1.github.io/minisign/)
+to verify the whole package with [Jiji’s release key](jiji-release.pub)
+(`368D6BB7A205446E`). The Mac updater has the same public key built in.
+On Ubuntu, run `sudo apt install minisign`. On Windows, put the x86-64
+`minisign.exe` on your PATH.
+
+Run the commands in the download directory. If verification fails, stop.
+The rolling alpha may have changed between downloads. Get a fresh pair
+and verify again. The optional SHA-256 files help diagnose download errors.
+
+## First launch
 
 Keep the executables together. Open the desktop directly or run `jiji .`
 in a checkout. Ctrl+K opens the command palette. Type **demo** for a
@@ -31,11 +44,10 @@ are available, launch with `env -u WAYLAND_DISPLAY jiji-desktop`.
 
 ### Install on Ubuntu
 
-Run these commands in the directory with the package and checksum.
-
 ```sh
 package="jiji_alpha_$(dpkg --print-architecture).deb"
-sha256sum -c "$package.sha256" && sudo apt install "./$package"
+minisign -Vm "$package" -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ &&
+  sudo apt install "./$package"
 ```
 
 This installs `jiji` and `jiji-desktop` in `/usr/bin` and adds Jiji to
@@ -50,8 +62,9 @@ formats contain the same two programs.
 
 ```sh
 folder="Jiji_alpha_linux_$(uname -m)"
-sha256sum -c "$folder.tar.gz.sha256" && tar -xzf "$folder.tar.gz"
-"./$folder/bin/jiji-desktop"
+minisign -Vm "$folder.tar.gz" -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ &&
+  tar -xzf "$folder.tar.gz" &&
+  "./$folder/bin/jiji-desktop"
 ```
 
 Add the extracted `bin` directory to PATH. For desktop integration, copy
@@ -63,20 +76,25 @@ available to the login session.
 Use x64 Windows 11 or a recent Windows 10 build with Direct3D 11 and
 Git for Windows on PATH. The ZIP includes the C runtime. Keep checkouts
 close to the drive root if Windows long paths are disabled.
-In PowerShell, verify the download before extracting the entire folder.
+
+The ZIP has a Minisign signature. The executables inside lack Authenticode
+signatures, so Windows may show “Unknown publisher”.
+
+Verify the ZIP in PowerShell before extracting it into a fresh directory.
 
 ```powershell
-$zip = "Jiji_alpha_windows_x86_64.zip"
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256").Split(" ")[0]) {
-    throw "Download checksum failed"
+& {
+    $ErrorActionPreference = "Stop"
+    $zip = "Jiji_alpha_windows_x86_64.zip"
+    minisign.exe -Vm $zip -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ
+    if ($LASTEXITCODE -ne 0) { throw "ZIP signature verification failed" }
+    Expand-Archive $zip -DestinationPath .
+    .\Jiji_alpha_windows_x86_64\jiji-desktop.exe
 }
-Expand-Archive $zip -DestinationPath .
-.\Jiji_alpha_windows_x86_64\jiji-desktop.exe
 ```
 
-Windows may warn about the unsigned executable. Add the extracted
-directory to PATH for `jiji.exe`. To upgrade a portable installation,
-quit Jiji and replace the whole folder with a freshly extracted copy.
+Add the extracted directory to PATH for `jiji.exe`. To upgrade, quit Jiji
+and replace the whole folder with a freshly verified copy.
 
 ## Build from source
 

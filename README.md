@@ -122,9 +122,10 @@ background and wait for you to click "Restart to update".
 
 - The signed stable download is for macOS on Apple Silicon.
 - [Linux and Windows builds](docs/platforms.md) are **alpha only**.
-  They include the desktop and CLI in unsigned packages. Choose a ZIP
-  for Windows x64 or a portable archive or Ubuntu package for Linux
-  x86-64 or ARM64. Install updates manually.
+  Choose a ZIP for Windows x64 or a portable archive or Ubuntu package
+  for Linux x86-64 or ARM64. Each includes the desktop and CLI.
+  [Verify the Minisign signature](docs/platforms.md#verify-a-download)
+  before installing. Updates are manual.
 - Intel Macs can run [0.5.0](https://github.com/scullionw/jiji/releases/tag/app-v0.5.0),
   the last build made for them.
 - Supported on the current macOS release and the one before it. Older
