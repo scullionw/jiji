@@ -1,7 +1,8 @@
 # Releasing Jiji
 
 Stable desktop releases are for Apple Silicon Macs. The [alpha channel](#alpha-builds)
-also carries unsigned [Linux and Windows packages](docs/platforms.md).
+also carries [Linux and Windows packages](docs/platforms.md) with detached
+Minisign signatures.
 Only the Mac app has an automatic updater.
 
 ## Stable macOS releases
@@ -109,7 +110,7 @@ copies on Settings → App updates → Alpha also take stable releases
 newer than their alpha. A copy switched back to Stable stays on its
 alpha until the next newer release.
 
-Linux and Windows packages are unsigned and updated manually. To
+Linux and Windows users verify and install updates manually. To
 build and test those packages without publishing, run
 `gh workflow run desktop-alpha.yml --ref main`. The [native jobs](.github/workflows/desktop-alpha.yml)
 have read-only permissions. They run the workspace tests on all three
@@ -140,11 +141,29 @@ Every alpha replaces the files of one release, tagged `alpha` and always a pre-r
 | `Jiji_alpha_linux_{x86_64,aarch64}.tar.gz` | Portable Linux desktop and CLI. |
 | `jiji_alpha_{amd64,arm64}.deb` | Ubuntu 24.04 packages with the same binaries. A version such as `0.7.1~alpha.12` sorts before `0.7.1`. |
 | `*.sha256` | A separate checksum for each Linux and Windows download. |
+| `*.minisig` | A detached signature for each of those five downloads. |
+
+After all platforms pass, a [read-only job](.github/workflows/sign-desktop-alpha.yml)
+checks the native packages and signs them with the Jiji release key.
+Only the signing step in that job receives the private key. It uses the
+same Tauri signer as the updater. Decoding the outer base64 layer gives
+standard Minisign signatures. Verify them with [the public key](docs/jiji-release.pub).
+The workflow checks all five on Ubuntu and the ZIP again on Windows.
+The ZIP signature covers the package. The executables have no Authenticode
+signatures.
 
 The publisher [checks the full set](scripts/verify-alpha.sh) against the
 Mac manifest before uploading. The manifest only contains the signed Mac
 update. Stable tag builds skip the Linux and Windows desktop jobs.
 The stable SSH helper builds are independent of the desktop packages.
+
+To recover missing signatures while the original build artifacts still
+exist, run `gh workflow run sign-desktop-alpha.yml --ref main -f run_id=RUN_ID`.
+Use the successful `release-macos` run for the current packages. Recovery
+checks the commit against main's history and each file against the public
+prerelease digest. It produces a `jiji-alpha-signatures` artifact without
+changing the release. Verify the signatures against current downloads
+before uploading any missing `.minisig` files.
 
 GitHub never makes a pre-release the latest release, and no alpha file has a release file's name, so copies on Stable and the download link never see an alpha. Keep the Alpha release a pre-release, and keep the repository's immutable releases off: each alpha replaces the release's files.
 

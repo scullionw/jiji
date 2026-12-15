@@ -156,7 +156,7 @@ jobs:
               echo
               echo "Built from main at $GITHUB_SHA. On macOS, choose Alpha in Settings → App updates."
               echo
-              echo "Linux and Windows downloads are unsigned alphas. Each includes the desktop and CLI. [Installation and checksums](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/platforms.md)."
+              echo "Linux and Windows are alpha only. Each package includes the desktop and CLI. [Verify the Minisign signature before installing](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/platforms.md). The Windows executables have no Authenticode signature."
             } >> "$NOTES"
           else
             # A tag without its own changelog section is a release mistake.
@@ -360,13 +360,25 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  # Build in parallel. No runner gets publication credentials for Linux
-  # or Windows, and a failed build leaves the previous alpha in place.
-  publish-alpha:
+  # Keep the release key off the Linux and Windows builders and the publisher.
+  sign-desktop-alpha:
     needs: [desktop-alpha, release-macos]
     if: >-
       !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       needs.desktop-alpha.result == 'success' && needs.release-macos.result == 'success'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/sign-desktop-alpha.yml
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  publish-alpha:
+    needs: sign-desktop-alpha
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.sign-desktop-alpha.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -374,13 +386,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: jiji-alpha-*
           path: dist
           merge-multiple: true
       - name: Check the complete alpha before changing any downloads
-        run: scripts/verify-alpha.sh dist
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          scripts/verify-alpha.sh dist > "$RUNNER_TEMP/packages"
       # The Mac archive goes up before the manifest that names it. Remove
       # only superseded Mac archives after the new manifest is live.
       - name: Publish all platforms to the rolling prerelease
@@ -390,14 +405,17 @@ jobs:
         run: |
           VERSION="$(jq -er .version alpha.json)"
           ARCHIVE="Jiji_${VERSION}_darwin_aarch64.app.tar.gz"
+          packages=()
+          while read -r file; do
+            packages+=("$file" "$file.sha256" "$file.minisig")
+          done < "$RUNNER_TEMP/packages"
           gh release view alpha > /dev/null 2>&1 ||
             gh release create alpha --prerelease --target "$GITHUB_SHA" \
               --title "Jiji $VERSION" --notes-file notes.md
           test "$(gh release view alpha --json isPrerelease --jq .isPrerelease)" = true
           OLD="$(gh release view alpha --json assets --jq '.assets[].name')"
           gh release upload alpha "$ARCHIVE" --clobber
-          gh release upload alpha Jiji_alpha_linux_*.tar.gz jiji_alpha_*.deb \
-            Jiji_alpha_windows_x86_64.zip ./*.sha256 --clobber
+          gh release upload alpha "${packages[@]}" --clobber
           gh release upload alpha alpha.json Jiji_alpha_darwin_aarch64.dmg --clobber
           gh release edit alpha --prerelease --title "Jiji $VERSION" --notes-file notes.md
           for NAME in $OLD; do
