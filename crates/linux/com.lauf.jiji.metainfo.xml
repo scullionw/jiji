@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.lauf.jiji</id>
+  <name>Jiji</name>
+  <summary>Review diffs and manage stacks of changes in Jujutsu repositories</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-FSL-1.1-MIT</project_license>
+  <developer id="com.jijiworkbench">
+    <name>William Scullion</name>
+  </developer>
+  <description>
+    <p>Jiji shows the Jujutsu change graph alongside the selected diff.
+       Split changes by line, review a stack and publish pull requests.
+       The included jiji command works with the same repositories and review notes.</p>
+  </description>
+  <launchable type="desktop-id">com.lauf.jiji.desktop</launchable>
+  <provides>
+    <binary>jiji</binary>
+    <binary>jiji-desktop</binary>
+  </provides>
+  <url type="homepage">https://jijiworkbench.com/</url>
+  <url type="bugtracker">https://github.com/scullionw/jiji/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/scullionw/jiji/main/docs/images/workbench-light.png</image>
+      <caption>The change graph and a side-by-side diff</caption>
+    </screenshot>
+  </screenshots>
+</component>

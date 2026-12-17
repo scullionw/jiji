@@ -114,8 +114,13 @@ Linux and Windows users verify and install updates manually. To
 build and test those packages without publishing, run
 `gh workflow run desktop-alpha.yml --ref main`. The [native jobs](.github/workflows/desktop-alpha.yml)
 have read-only permissions. They run the workspace tests on all three
-runners, then exercise the extracted Windows ZIP and both Linux
-architectures under X11 (installed package) and Wayland (portable archive).
+runners. On Windows, the job builds [Setup](crates/windows/jiji.iss) with a
+checksum-pinned Inno Setup 7 compiler. It installs twice, checks Start,
+Installed apps and PATH, compares the programs with the ZIP, exercises
+the installed app and CLI, then checks removal and profile preservation.
+On both Linux architectures the job tests the installed Ubuntu package
+under X11, the portable archive under Wayland and the RPM in a clean
+Fedora container.
 Pull requests build a local `alpha.0` that cannot pass the publish check.
 
 ```bash
@@ -137,25 +142,31 @@ Every alpha replaces the files of one release, tagged `alpha` and always a pre-r
 | `alpha.json` | The alpha feed, in `latest.json`'s form, read by copies on Alpha. |
 | `Jiji_<version>_darwin_aarch64.app.tar.gz` | The update archive it names. The run deletes the older ones. |
 | `Jiji_alpha_darwin_aarch64.dmg` | The current alpha as a download: `https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_darwin_aarch64.dmg`. |
-| `Jiji_alpha_windows_x86_64.zip` | Windows x64 desktop and CLI. |
-| `Jiji_alpha_linux_{x86_64,aarch64}.tar.gz` | Portable Linux desktop and CLI. |
+| `Jiji_alpha_windows_x86_64-setup.exe` | Windows x64 per-user installer. Keep the AppId stable for in-place upgrades. |
 | `jiji_alpha_{amd64,arm64}.deb` | Ubuntu 24.04 packages with the same binaries. A version such as `0.7.1~alpha.12` sorts before `0.7.1`. |
+| `jiji_alpha_{x86_64,aarch64}.rpm` | Fedora 44 packages. The RPM version uses the same tilde convention. |
+| `Jiji_alpha_windows_x86_64.zip` | Optional portable Windows desktop and CLI. |
+| `Jiji_alpha_linux_{x86_64,aarch64}.tar.gz` | Optional portable Linux desktop and CLI. |
 | `*.sha256` | A separate checksum for each Linux and Windows download. |
-| `*.minisig` | A detached signature for each of those five downloads. |
+| `*.minisig` | A detached signature for each of those eight downloads. |
 
 After all platforms pass, a [read-only job](.github/workflows/sign-desktop-alpha.yml)
 checks the native packages and signs them with the Jiji release key.
 Only the signing step in that job receives the private key. It uses the
 same Tauri signer as the updater. Decoding the outer base64 layer gives
 standard Minisign signatures. Verify them with [the public key](docs/jiji-release.pub).
-The workflow checks all five on Ubuntu and the ZIP again on Windows.
-The ZIP signature covers the package. The executables have no Authenticode
-signatures.
+The workflow checks all eight on Ubuntu and both Windows downloads again
+on Windows. Each signature covers the whole download. The Windows installer
+and executables have no Authenticode signatures.
 
 The publisher [checks the full set](scripts/verify-alpha.sh) against the
 Mac manifest before uploading. The manifest only contains the signed Mac
 update. Stable tag builds skip the Linux and Windows desktop jobs.
 The stable SSH helper builds are independent of the desktop packages.
+
+Publish the alpha before deploying new download links on jijiworkbench.com.
+In the separate `jiji-site` checkout, run `bun run build` and
+`bun run check:downloads --live` against the published assets first.
 
 To recover missing signatures while the original build artifacts still
 exist, run `gh workflow run sign-desktop-alpha.yml --ref main -f run_id=RUN_ID`.

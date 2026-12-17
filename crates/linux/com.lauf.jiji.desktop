@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Jiji
+GenericName=Jujutsu workbench
+Comment=Review diffs and manage stacks of changes in Jujutsu repositories
+Exec=jiji-desktop %f
+Icon=com.lauf.jiji
+StartupWMClass=com.lauf.jiji
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=jj;Jujutsu;Git;diff;version control;

@@ -52,8 +52,10 @@
   the branch alone cannot identify the request.
 - Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) for the
   stable Mac release. [Linux and Windows](docs/platforms.md) are available
-  on the alpha channel only. Get the desktop and CLI in a Windows x64
-  ZIP, or a Linux archive or Ubuntu package for x86-64 or ARM64.
+  on the alpha channel only. Windows x64 Setup installs the desktop
+  and CLI for your account, adds Jiji to Start and offers a desktop
+  shortcut. Ubuntu and Fedora packages for x86-64 and ARM64 add Jiji
+  to the applications menu. Portable archives remain available.
   Each download has a detached Minisign signature and a SHA-256 checksum.
 
 ## 0.8.1 - 2026-12-12

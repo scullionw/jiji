@@ -8,36 +8,43 @@ key="$root/docs/jiji-release.pub"
 sed -n 's/^const PUBKEY: \&str = "\(.*\)";/\1/p' "$root/crates/jiji-desktop/src/host/update.rs" |
   base64 --decode | cmp - "$key"
 cd "$1"
-windows=Jiji_alpha_windows_x86_64
-case "${2:-}" in
-  --for-signing)
-    build="$(unzip -p "$windows.zip" "$windows/VERSION" | tr -d '\r')"
-    version="${build#jiji }"
-    ;;
-  '') version="$(jq -er '.version' alpha.json)" ;;
-  *) exit 2 ;;
-esac
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[1-9][0-9]*$ ]]
-
 packages=()
 verify() {
   [[ -f "$1" && -s "$1" && ! -L "$1" && -f "$1.sha256" && ! -L "$1.sha256" ]]
   test "$(sha256sum "$1")" = "$(cat "$1.sha256")"
   packages+=("$1")
 }
+windows=Jiji_alpha_windows_x86_64
+setup="$windows-setup.exe"
+verify "$setup"
+build="$(exiftool -s3 -EXE:ProductVersion "$setup")"
+case "${2:-}" in
+  --for-signing) version="$build" ;;
+  '') version="$(jq -er '.version' alpha.json)" ;;
+  *) exit 2 ;;
+esac
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[1-9][0-9]*$ ]]
+test "$build" = "$version"
+test "$(exiftool -s3 -EXE:MachineType# "$setup")" = "$((0x8664))"
+test "$(exiftool -s3 -EXE:FileDescription "$setup")" = "Jiji Setup"
+verify "$windows.zip"
+test "$(unzip -p "$windows.zip" "$windows/VERSION" | tr -d '\r')" = "jiji $version"
 for arch in amd64 arm64; do
   deb="jiji_alpha_$arch.deb"
   verify "$deb"
+  test "$(dpkg-deb -f "$deb" Package)" = jiji
   test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
   test "$(dpkg-deb -f "$deb" Version)" = "${version/-alpha./~alpha.}"
 done
 for arch in x86_64 aarch64; do
+  rpm="jiji_alpha_$arch.rpm"
+  verify "$rpm"
+  test "$(rpm -qp --qf '%{NAME} %{ARCH} %{VERSION}-%{RELEASE}' "$rpm")" = \
+    "jiji $arch ${version/-alpha./~alpha.}-1"
   base="Jiji_alpha_linux_$arch"
   verify "$base.tar.gz"
   test "$(tar -xOzf "$base.tar.gz" "$base/VERSION")" = "jiji $version"
 done
-verify "$windows.zip"
-test "$(unzip -p "$windows.zip" "$windows/VERSION" | tr -d '\r')" = "jiji $version"
 
 if [[ "${2:-}" == --for-signing ]]; then
   printf '%s\n' "${packages[@]}"

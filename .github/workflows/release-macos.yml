@@ -156,7 +156,7 @@ jobs:
               echo
               echo "Built from main at $GITHUB_SHA. On macOS, choose Alpha in Settings → App updates."
               echo
-              echo "Linux and Windows are alpha only. Each package includes the desktop and CLI. [Verify the Minisign signature before installing](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/platforms.md). The Windows executables have no Authenticode signature."
+              echo "Linux and Windows are alpha only. Each package includes the desktop and CLI. [Verify the Minisign signature before installing](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/platforms.md). Windows may show “Unknown publisher” because the installer and programs lack Authenticode signatures."
             } >> "$NOTES"
           else
             # A tag without its own changelog section is a release mistake.
@@ -394,7 +394,7 @@ jobs:
       - name: Check the complete alpha before changing any downloads
         run: |
           sudo apt-get update
-          sudo apt-get install -y minisign
+          sudo apt-get install -y libimage-exiftool-perl rpm minisign
           scripts/verify-alpha.sh dist > "$RUNNER_TEMP/packages"
       # The Mac archive goes up before the manifest that names it. Remove
       # only superseded Mac archives after the new manifest is live.
@@ -409,15 +409,26 @@ jobs:
           while read -r file; do
             packages+=("$file" "$file.sha256" "$file.minisig")
           done < "$RUNNER_TEMP/packages"
+          # Put installation choices above the changelog on GitHub. Keep
+          # download links out of the Mac updater's copy of the notes.
+          downloads="https://github.com/$GITHUB_REPOSITORY/releases/download/alpha"
+          guide="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/platforms.md"
+          {
+            echo "**[Windows x64 installer]($downloads/Jiji_alpha_windows_x86_64-setup.exe)** · **[Ubuntu and Fedora packages]($guide#downloads)** · **[Apple Silicon DMG]($downloads/Jiji_alpha_darwin_aarch64.dmg)**"
+            echo
+            echo "[Installation guide and signatures]($guide) · [Verify downloads]($guide#verify-a-download)"
+            echo
+            cat notes.md
+          } > release.md
           gh release view alpha > /dev/null 2>&1 ||
             gh release create alpha --prerelease --target "$GITHUB_SHA" \
-              --title "Jiji $VERSION" --notes-file notes.md
+              --title "Jiji $VERSION" --notes-file release.md
           test "$(gh release view alpha --json isPrerelease --jq .isPrerelease)" = true
           OLD="$(gh release view alpha --json assets --jq '.assets[].name')"
           gh release upload alpha "$ARCHIVE" --clobber
           gh release upload alpha "${packages[@]}" --clobber
           gh release upload alpha alpha.json Jiji_alpha_darwin_aarch64.dmg --clobber
-          gh release edit alpha --prerelease --title "Jiji $VERSION" --notes-file notes.md
+          gh release edit alpha --prerelease --title "Jiji $VERSION" --notes-file release.md
           for NAME in $OLD; do
             case "$NAME" in
               *.app.tar.gz)

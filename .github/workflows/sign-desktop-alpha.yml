@@ -52,7 +52,11 @@ jobs:
           pattern: jiji-alpha-*-*
           merge-multiple: true
           path: dist
-      - name: Validate packages and stage only the five expected files
+      - name: Install package inspection tools and Minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libimage-exiftool-perl rpm minisign
+      - name: Validate packages and stage only the expected downloads
         env:
           BUILD: ${{ inputs.run_id }}
         run: |
@@ -68,11 +72,9 @@ jobs:
             fi
             mv "dist/$file" signing/
           done < "$RUNNER_TEMP/packages"
-      - name: Install Minisign and the pinned standalone Tauri signer
+      - name: Install the pinned standalone Tauri signer
         working-directory: ${{ runner.temp }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
           curl -fLsS --retry 3 -o tauri.tgz \
             https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.10.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz
           echo 'ac869c0ecd657bf5fa9ae9bcc6664b1994b478abea512b3023c2e0d86e735833  tauri.tgz' | sha256sum -c -
@@ -117,7 +119,7 @@ jobs:
         with:
           name: jiji-alpha-signatures
           path: dist
-      - name: Check the ZIP using the Windows build of Minisign
+      - name: Check the installer and ZIP using the Windows build of Minisign
         working-directory: dist
         run: |
           Invoke-WebRequest https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-win64.zip -OutFile minisign.zip
@@ -126,4 +128,7 @@ jobs:
           }
           Expand-Archive minisign.zip -DestinationPath .
           $key = (Get-Content ../docs/jiji-release.pub)[1]
-          & .\minisign-win64\x86_64\minisign.exe -Vm Jiji_alpha_windows_x86_64.zip -P $key
+          foreach ($package in 'Jiji_alpha_windows_x86_64-setup.exe', 'Jiji_alpha_windows_x86_64.zip') {
+            & .\minisign-win64\x86_64\minisign.exe -Vm $package -P $key
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

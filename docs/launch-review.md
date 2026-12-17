@@ -1436,9 +1436,9 @@ a synthetic Codex CLI request and found no shell or file tools.
 - Repeat the benchmark on the release candidate. Keep the medians, tails
   and misses. Include a real display measurement before claiming a frame
   rate or physical input latency.
-- Test a native Windows build, including the renderer, keyboard, SSH
-  helper and portable ZIP. Confirm package installation and removal on
-  both Ubuntu architectures.
+- Test a native Windows build, including Setup, the renderer, keyboard,
+  SSH helper and portable ZIP. Confirm package installation and removal
+  on both architectures of Ubuntu and Fedora.
 - Exercise authentication, protected branches, request updates, checks
   and recovery on authorized disposable projects for each provider.
 - Follow the [Mac release steps](../RELEASING.md) to sign, notarize,

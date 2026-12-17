@@ -121,11 +121,12 @@ On macOS, download the DMG above. New versions download in the
 background and wait for you to click "Restart to update".
 
 - The signed stable download is for macOS on Apple Silicon.
-- [Linux and Windows builds](docs/platforms.md) are **alpha only**.
-  Choose a ZIP for Windows x64 or a portable archive or Ubuntu package
-  for Linux x86-64 or ARM64. Each includes the desktop and CLI.
-  [Verify the Minisign signature](docs/platforms.md#verify-a-download)
-  before installing. Updates are manual.
+- Windows and Linux are **alpha only**. Run [Windows x64 Setup](docs/platforms.md#windows)
+  to install Jiji for your account and launch it from Start. On
+  [Ubuntu or Fedora](docs/platforms.md#linux), install the package for
+  x86-64 or ARM64 and open Jiji from the applications menu.
+  [Get the installer and verify its signature](docs/platforms.md).
+  Both the desktop and CLI are included. Updates are manual.
 - Intel Macs can run [0.5.0](https://github.com/scullionw/jiji/releases/tag/app-v0.5.0),
   the last build made for them.
 - Supported on the current macOS release and the one before it. Older
@@ -149,8 +150,9 @@ brew install --cask scullionw/jiji/jiji
 ### Command line
 
 On macOS, choose **Install jiji command-line tools** in the command
-palette. Linux and Windows packages already include `jiji`. To build
-just the CLI from source, run
+palette. The Ubuntu and Fedora packages put `jiji` in `/usr/bin`.
+Windows Setup adds it to your PATH by default. Open a new terminal
+after installation. To build just the CLI from source, run
 
 ```bash
 cargo install --path crates/jiji-cli --locked

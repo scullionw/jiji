@@ -111,6 +111,8 @@ fn application() -> gpui::Application {
     let app = {
         let platform = gpui_platform_windows::WindowsPlatform::new(false)
             .expect("failed to initialize Windows platform");
+        // Match the installed shortcuts so pinned and running windows group together.
+        gpui::Platform::set_app_identity(&platform, store::APP_ID, "Jiji");
         gpui::Application::with_platform(std::rc::Rc::new(platform))
     };
     #[cfg(not(windows))]
