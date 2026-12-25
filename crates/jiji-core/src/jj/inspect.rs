@@ -61,6 +61,15 @@ pub(super) fn version(
     path: &str,
 ) -> Result<Version, BackendError> {
     let commit = revision(workspace, repo, rev)?;
+    version_at(workspace, repo, &commit, path)
+}
+
+fn version_at(
+    workspace: &Workspace,
+    repo: &Arc<ReadonlyRepo>,
+    commit: &Commit,
+    path: &str,
+) -> Result<Version, BackendError> {
     let file = checked(path)?;
     let tree = commit.tree();
     let entry = tree.path_value(file).block_on().map_err(snapshot_err)?;
@@ -118,7 +127,7 @@ pub(super) fn version(
     result.editable = (wc || result.conflict)
         && result.bytes.len() <= MAX_DIFF_FILE_BYTES
         && result.text().is_some()
-        && check_mutable(workspace, repo.as_ref(), &commit, rev).is_ok()
+        && check_mutable(workspace, repo.as_ref(), commit, &result.key.commit_id).is_ok()
         && resolve_change_commit_for_mutation(repo, &result.key.commit_id).is_ok();
     Ok(result)
 }
@@ -232,7 +241,9 @@ pub(super) fn save(
         return Err(BackendError::StalePreview);
     }
     check_mutable(workspace, repo.as_ref(), &commit, &key.commit_id)?;
-    let original = version(workspace, repo, &key.commit_id, &key.path)?;
+    // This is a pinned object. Parsing its ID as a revision again could
+    // resolve a bookmark or tag instead of the commit checked above.
+    let original = version_at(workspace, repo, &commit, &key.path)?;
     if !original.editable || text.contains('\0') || text.len() > MAX_DIFF_FILE_BYTES {
         return Err(mutation_err(
             "Edit a working-copy text file or a mutable text conflict up to 1 MiB",

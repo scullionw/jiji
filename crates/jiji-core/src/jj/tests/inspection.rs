@@ -17,7 +17,9 @@ fn file_reads_prefer_names_to_id_prefixes_and_keep_explicit_ids_pinned() {
         .unwrap()
         .commit_id;
     backend.create_bookmark(path, change, &first).unwrap();
-    let tag = crate::tags::Action::Create { revision: first };
+    let tag = crate::tags::Action::Create {
+        revision: first.clone(),
+    };
     backend
         .update_tag(
             path,
@@ -34,6 +36,19 @@ fn file_reads_prefer_names_to_id_prefixes_and_keep_explicit_ids_pinned() {
         assert_eq!(list.revisions.len(), 1);
         assert_eq!(list.revisions[0].title, "first change");
     }
+
+    // The editor pins the full commit id. A bookmark matching that id must
+    // not redirect the save's editability and original-content checks.
+    let pinned = backend.file_version(path, "@", "file.txt").unwrap();
+    backend
+        .create_bookmark(path, &pinned.key.commit_id, &first)
+        .unwrap();
+    let shadow = backend
+        .file_version(path, &pinned.key.commit_id, "file.txt")
+        .unwrap();
+    assert_eq!(shadow.bytes, b"one\n");
+    backend.edit_file(path, &pinned.key, "three\n").unwrap();
+    assert_eq!(std::fs::read(path.join("file.txt")).unwrap(), b"three\n");
 }
 
 #[test]
