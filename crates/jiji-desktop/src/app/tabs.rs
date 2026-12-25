@@ -212,7 +212,7 @@ impl AppModel {
         }
         self.preparing_demo = true;
         cx.notify();
-        let job = self.bg(cx, |_| jiji_core::jj::DemoRepo::create());
+        let job = self.bg(cx, |host| host.create_demo());
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {

@@ -25,7 +25,7 @@ pub mod update;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use jiji_core::snapshot::{MutationOutcome, SnapshotView};
@@ -118,6 +118,9 @@ struct RepoSession {
 
 pub struct Host {
     backend: Box<dyn RepoBackend>,
+    /// One Metro checkout per window. Keep its settings and caches
+    /// separate from the user's repositories for the whole session.
+    demo: OnceLock<(PathBuf, Box<JjBackend>)>,
     pub remote: jiji_core::remote::Hub,
     /// Sessions keyed by the canonical repo path (`snapshot.repo_path`).
     sessions: Mutex<HashMap<String, RepoSession>>,
@@ -164,6 +167,7 @@ impl Host {
         let (events, receiver) = unbounded();
         let host = Arc::new_cyclic(|this| Self {
             backend,
+            demo: OnceLock::new(),
             remote: Default::default(),
             sessions: Mutex::new(HashMap::new()),
             events,
@@ -179,7 +183,21 @@ impl Host {
         self.backend.as_ref()
     }
 
+    pub fn create_demo(&self) -> Result<jiji_core::jj::DemoRepo, BackendError> {
+        let demo = jiji_core::jj::DemoRepo::create()?;
+        let backend = JjBackend::with_user_config(jiji_core::UserConfigSource::None);
+        self.demo
+            .set((demo.path().to_owned(), Box::new(backend)))
+            .map_err(|_| BackendError::MutationFailed("Metro is already open".into()))?;
+        Ok(demo)
+    }
+
     pub fn backend_for(&self, path: impl AsRef<Path>) -> &dyn RepoBackend {
+        if let Some((root, backend)) = self.demo.get() {
+            if root == path.as_ref() {
+                return backend.as_ref();
+            }
+        }
         if path
             .as_ref()
             .to_str()
@@ -305,7 +323,7 @@ impl Host {
         }
         let host = self.this.clone();
         let repo_path = path.to_owned();
-        self.backend
+        self.backend_for(path)
             .watch(
                 Path::new(path),
                 Box::new(move |head| {
@@ -332,7 +350,7 @@ impl Host {
             return;
         }
         if let Err(err) = self.reload(path, Reload::Watcher, |view, extra| {
-            self.backend
+            self.backend_for(path)
                 .graph_snapshot(Path::new(path), Some(view), extra, true)
         }) {
             log::warn!("auto-refresh failed: {err}");
@@ -699,6 +717,36 @@ mod tests {
 
     fn display(path: &Path) -> String {
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn metro_works_with_a_broken_user_config_without_bypassing_it_for_other_repos() {
+        let dir = scratch("demo-settings");
+        let config = dir.join("broken.toml");
+        std::fs::write(&config, "user.name = [").unwrap();
+        let user = JjBackend::with_user_config(jiji_core::UserConfigSource::Paths(vec![config]));
+        let (host, _events) =
+            Host::with_backend(Box::new(user), Box::new(forge::Offline), dir.to_path_buf());
+        let demo = host.create_demo().unwrap();
+        let root = display(demo.path());
+        let first = host.open_repo(&root).unwrap();
+        host.mutate(&root, |backend, path| {
+            backend.describe(path, &first.working_copy, "Update the timetable")
+        })
+        .unwrap();
+        std::fs::write(demo.path().join("new.txt"), "new stop").unwrap();
+        let before = host.snapshot_for(&root).unwrap();
+        host.auto_refresh(&root, None);
+        let after = host.snapshot_for(&root).unwrap();
+        assert_ne!(before.operations[0].id, after.operations[0].id);
+        host.close_repo(&root);
+        host.open_repo(&root).unwrap();
+        // Even another identical Metro fixture must use the normal backend.
+        let other = jiji_core::jj::DemoRepo::create().unwrap();
+        assert!(matches!(
+            host.backend_for(other.path()).open(other.path()),
+            Err(BackendError::ConfigInvalid(_))
+        ));
     }
 
     #[test]

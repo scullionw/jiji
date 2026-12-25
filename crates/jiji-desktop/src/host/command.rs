@@ -27,7 +27,7 @@ impl Host {
             return Err(error("This command requires a local jj repository.".into()));
         }
         let _lock = self.workflow_lock(path)?;
-        let head = self.backend.open(root)?;
+        let head = self.backend_for(root).open(root)?;
         if head.repo_path != path || head.operations.first().is_none_or(|op| op.id != expected) {
             let _ = self.load_and_publish(path);
             return Err(error(
