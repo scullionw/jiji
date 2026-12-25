@@ -6,7 +6,7 @@ use gpui::{
     FontWeight, Hsla, PathBuilder, Pixels, Point, Render, Role, ScrollHandle, Window,
 };
 
-use crate::app::{app, AppModel};
+use crate::app::{app, AppModel, Section};
 use crate::logic::palette::cli_notice;
 use crate::store::RecentRepo;
 use crate::theme::{
@@ -58,6 +58,108 @@ impl WelcomeView {
             app,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// Keep both offline paths visible even after a failed open. With
+    /// recents, move the explanations into tooltips to leave the list room.
+    fn examples(
+        &self,
+        first_visit: bool,
+        opening: bool,
+        cx: &gpui::App,
+    ) -> (gpui::AnyElement, gpui::AnyElement) {
+        let t = theme(cx);
+        let model = self.app.read(cx);
+        let demo = if model.preparing_demo {
+            "Preparing…"
+        } else if model.demo.is_some() {
+            "Resume Demo"
+        } else {
+            "Try Demo"
+        };
+        let example = |id: &'static str,
+                       section: Section,
+                       label: &'static str,
+                       detail: &'static str,
+                       disabled: bool,
+                       action: fn(&mut AppModel, &mut Context<AppModel>)| {
+            let app = self.app.clone();
+            let run = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                app.update(cx, action);
+            };
+            if !first_visit {
+                return btn(id, label)
+                    .ghost()
+                    .icon(section.glyph())
+                    .tooltip(detail)
+                    .disabled(disabled)
+                    .on_click(run)
+                    .into_any_element();
+            }
+            let hue = section.hue(&t);
+            h_flex()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_description(detail)
+                .gap(px(12.))
+                .p(px(12.))
+                .rounded(px(RADIUS_M))
+                .when_else(
+                    disabled,
+                    |row| row.opacity(0.5).a11y(|node| node.set_disabled()),
+                    |row| {
+                        row.tabbable(cx)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(t.bg_hover))
+                            .on_click(run)
+                    },
+                )
+                .child(
+                    h_flex()
+                        .size(px(30.))
+                        .justify_center()
+                        .rounded(px(RADIUS_M))
+                        .bg(Theme::blend(hue, 0.1, t.bg1))
+                        .child(icon(section.glyph(), 17., hue)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(2.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_S))
+                                .text_color(t.text2)
+                                .child(detail),
+                        ),
+                )
+                .child(icon(IconName::ArrowRight, 15., t.text3))
+                .into_any_element()
+        };
+        let hands_on = example(
+            "open-demo",
+            Section::Workbench,
+            demo,
+            if model.demo.is_some() {
+                "Continue where you left off. Metro disappears when you close this window."
+            } else {
+                "Split a change and undo it in Metro, a temporary jj repository."
+            },
+            opening || model.preparing_demo,
+            AppModel::try_demo,
+        );
+        let walkthrough = example(
+            "welcome-walk",
+            Section::Publish,
+            "Walk through landing a stack",
+            "Follow two simulated pull requests from a failing check to a merge on main.",
+            opening,
+            AppModel::show_walkthrough,
+        );
+        (hands_on, walkthrough)
     }
 }
 
@@ -292,8 +394,6 @@ impl Render for WelcomeView {
         };
 
         let open_app = self.app.clone();
-        let demo_app = self.app.clone();
-        let walkthrough = self.app.clone();
         let clone_app = self.app.clone();
         let remote_app = self.app.clone();
         let actions = h_flex()
@@ -335,20 +435,15 @@ impl Render for WelcomeView {
             .child(
                 btn("open-remote", "SSH…")
                     .large()
+                    .icon(IconName::Terminal)
                     .disabled(opening)
                     .tooltip("Open a remote repository over SSH")
                     .on_click(move |_, _, cx| remote_app.update(cx, |m, cx| m.show_remote(cx))),
-            )
-            .child(
-                btn("open-demo", if model.preparing_demo { "Preparing…" } else if model.demo.is_some() { "Resume Demo" } else { "Try Demo" })
-                    .large()
-                    .icon(IconName::Workbench)
-                    .disabled(opening || model.preparing_demo)
-                    .tooltip("Try splitting and undoing changes in a temporary repository. It disappears when you quit.")
-                    .on_click(move |_, _, cx| demo_app.update(cx, |m, cx| m.try_demo(cx))),
             );
+        let first_visit = recents.is_empty();
+        let (hands_on, walkthrough) = self.examples(first_visit, opening, cx);
         // Leave the recent list close to the top on shorter windows.
-        let compact = !recents.is_empty() && (recents.len() >= 4 || pane_height < 670.);
+        let compact = !first_visit && (recents.len() >= 4 || pane_height < 670.);
         let wordmark = div()
             .id("welcome-title")
             .role(Role::Heading)
@@ -375,53 +470,71 @@ impl Render for WelcomeView {
                     div()
                         .text_size(px(TEXT_L))
                         .text_color(t.text2)
-                        .child("A workbench for Jujutsu repositories"),
+                        .child("Split, review and land changes with Jujutsu"),
                 )
                 .child(actions.mt(px(18.)))
         };
+        let hint = h_flex()
+            .gap(px(6.))
+            .when(!compact, |el| el.justify_center())
+            .text_size(px(TEXT_S))
+            .text_color(t.text3)
+            .child("Drop a Git or jj folder here to open it.");
+        let mut intro = v_flex()
+            .id("welcome-intro")
+            .relative()
+            .gap(px(12.))
+            .child(intro);
+        let examples = if first_visit {
+            intro = intro.child(hint);
+            Some(
+                v_flex()
+                    .id("welcome-examples")
+                    .relative()
+                    .border_t_1()
+                    .border_color(t.border2)
+                    .pt(px(8.))
+                    .child(hands_on)
+                    .child(walkthrough),
+            )
+        } else {
+            intro = intro.child(
+                hint.child(div().flex_1())
+                    .child(hands_on)
+                    .child(walkthrough),
+            );
+            None
+        };
+        if let Some(error) = error {
+            intro = intro.child(
+                div()
+                    .id("welcome-error")
+                    .alert(error.clone())
+                    .text_size(px(TEXT_S))
+                    .text_color(t.danger)
+                    .child(wrapped(error)),
+            );
+        }
         let intro_focus = FocusRow::new("welcome-intro", window, cx);
         let mut stage = v_flex()
             .w(px(672.))
             .max_w_full()
-            .gap(px(24.))
+            .gap(px(20.))
             .px(px(24.))
-            .pt(px(32.))
-            .pb(px(if compact { 32. } else { 68. }))
-            .child(intro_focus.row(
-                v_flex()
-                    .id("welcome-intro")
-                    .relative()
-                    .gap(px(14.))
-                    .child(intro)
-                    .child(match error {
-                        Some(error) => div()
-                            .id("welcome-error")
-                            .alert(error.clone())
-                            .text_size(px(TEXT_S))
-                            .text_color(t.danger)
-                            .child(wrapped(error)),
-                        None => h_flex()
-                            .id("welcome-hint")
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .when(!compact, |el| el.justify_center())
-                            .text_size(px(TEXT_S))
-                            .text_color(t.text3)
-                            .child("Drop a Git or jj folder here.")
-                            .child(btn("welcome-walk", "Walk through landing a stack")
-                                .icon(IconName::Publish)
-                                .ghost()
-                                .small()
-                                .disabled(opening)
-                                .tooltip("Publish, fix a failing check and auto-land in a disposable local repo with simulated pull requests")
-                                .on_click(move |_, _, cx| walkthrough.update(cx, |m, cx| m.show_walkthrough(cx)))),
-                    }),
-                &self.scroll,
-                window,
-                cx,
-            ));
+            .pt(px(24.))
+            .pb(px(if pane_height < 670. || compact {
+                24.
+            } else {
+                52.
+            }))
+            .child(intro_focus.row(intro, &self.scroll, window, cx));
 
-        if !recents.is_empty() {
+        if let Some(examples) = examples {
+            let focus = FocusRow::new("welcome-examples", window, cx);
+            stage = stage.child(focus.row(examples, &self.scroll, window, cx));
+        }
+
+        if !first_visit {
             // A plain list: rows reach a little past the column on both
             // sides, so their text keeps the column's edge.
             let mut list = v_flex().mx(px(-10.));

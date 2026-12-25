@@ -294,10 +294,18 @@ impl Shell {
             .as_ref()
             .is_some_and(|s| model.is_demo(&s.repo_path))
         {
-            bar = bar.child(dot(t.accent, 6.)).child(msg(format!(
-                "Demo disappears on quit. Press {} to split out the time format fix, then undo.",
-                crate::shortcuts::display(cx, "X")
-            )));
+            let app = self.app.clone();
+            bar = bar
+                .child(dot(t.accent, 6.))
+                .child(msg("Metro demo edits last until this window closes.".into()))
+                .child(
+                    crate::ui::btn("demo-walk", "Walk through landing a stack")
+                        .icon(IconName::Publish)
+                        .small()
+                        .ghost()
+                        .tooltip("Open the offline walkthrough in a separate temporary repository")
+                        .on_click(move |_, _, cx| app.update(cx, |m, cx| m.show_walkthrough(cx))),
+                );
         } else if let Some(op) = snapshot.as_ref().and_then(|s| {
             // Every look at the repo snapshots the working copy, so the
             // newest operation is nearly always that; the line names the
