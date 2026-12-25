@@ -571,8 +571,6 @@ impl DiffSurface {
         });
         self.shaped.switch(&self.doc, &doc);
         self.relayout(cx, |s| s.doc = doc);
-        self.selection = None;
-        self.drag = Drag::None;
         self.tip = None;
         self.refreshed_matches(cx);
         if let Some((file, anchor)) = self.requested_anchor.take() {
@@ -688,6 +686,16 @@ impl DiffSurface {
     }
 
     fn refold(&mut self, cx: &App) {
+        // A selection stores byte offsets by display row. After folding,
+        // adding review controls or swapping layouts, those offsets can
+        // land inside a different line's UTF-8 characters.
+        self.selection = None;
+        self.drag = Drag::None;
+        self.pulled_at = None;
+        self.remeasure(cx);
+    }
+
+    fn remeasure(&mut self, cx: &App) {
         self.reading_y = None;
         self.ruler = None;
         self.wrap_widths = None;
@@ -730,7 +738,6 @@ impl DiffSurface {
         }
         let mode_changed = picks.is_some() != self.picks.is_some();
         if mode_changed {
-            self.selection = None;
             self.relayout(cx, |s| s.picks = picks);
         } else {
             self.picks = picks;
@@ -749,7 +756,8 @@ impl DiffSurface {
         self.metrics = None;
         self.pan.fill(None);
         self.shaped.clear();
-        self.refold(cx);
+        // Zoom and wrapping preserve row identity and text selection.
+        self.remeasure(cx);
         self.scroll_y = self.layout().tops[row];
         self.reading_y = reading.map(|row| self.layout().tops[row]);
         cx.notify();
@@ -864,7 +872,6 @@ impl DiffSurface {
             return;
         };
         *slot = !*slot;
-        self.selection = None;
         let was_above = self.layout().file_top(file) < self.scroll_y;
         self.refold(cx);
         if was_above {
@@ -1237,7 +1244,6 @@ impl DiffSurface {
             return;
         }
         self.relayout(cx, |s| s.split = split);
-        self.selection = None;
         cx.notify();
     }
 
@@ -1326,6 +1332,9 @@ impl DiffSurface {
     ) {
         window.focus(&self.focus, cx);
         self.drop_tip(cx);
+        if self.layout().rows.is_empty() {
+            return;
+        }
         let Some(geo) = self.geo else { return };
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
         if let Some(file) = self.header_at(x, y) {
@@ -3347,6 +3356,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selection_cannot_move_onto_another_line_after_unfolding(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("diff-shift-selection");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        let doc = Prepared::new(Arc::new(diff_of(&[
+            ("a", None, &["target", "é"]),
+            ("b", None, &["xy"]),
+        ])));
+        surface.update(cx, |s, cx| {
+            s.set_doc(&doc, false, cx);
+            for find in [false, true] {
+                s.toggle_file(0, cx);
+                let row = s.layout().row_of_line(1, 2).unwrap();
+                s.selection = Some(Selection {
+                    anchor: Pos { row, col: 0 },
+                    head: Pos { row, col: 1 },
+                    side: Side::Right,
+                });
+                assert_eq!(s.selected_text().as_deref(), Some("x"));
+                if find {
+                    s.set_find("target", cx);
+                    s.reveal_match(cx);
+                } else {
+                    s.scroll_to_file(0, cx);
+                }
+                // The old row now holds é. Its first byte alone is invalid.
+                assert_eq!(s.selected_text(), None);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_an_empty_diff_does_not_start_a_selection(cx: &mut gpui::TestAppContext) {
+        let dir = crate::testing::scratch("diff-empty-click");
+        let _model = crate::testing::install(&dir, cx);
+        let (surface, cx) = cx.add_window_view(|_, cx| DiffSurface::new(false, cx));
+        cx.run_until_parked();
+        cx.simulate_click(point(px(100.), px(100.)), gpui::Modifiers::none());
+        surface.read_with(cx, |s, _| assert!(s.selection.is_none()));
+    }
+
+    #[gpui::test]
     fn find_survives_a_shorter_page_and_switching_changes(cx: &mut gpui::TestAppContext) {
         let dir = crate::testing::scratch("find-switch");
         let _model = crate::testing::install(&dir, cx);
@@ -3771,6 +3822,7 @@ mod tests {
             assert_eq!(s.selected_text().unwrap(), format!("{long}\nshort"));
             s.set_text_layout(false, CODE_SIZE, cx);
             assert!(s.layout().breaks(0).is_empty());
+            assert_eq!(s.selected_text().unwrap(), format!("{long}\nshort"));
         });
     }
 
