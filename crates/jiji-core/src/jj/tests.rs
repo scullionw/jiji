@@ -6514,10 +6514,16 @@ fn colocated_recovery_keeps_a_committed_link_if_checkout_fails() {
         target.store_view(),
         repo.view().store_view(),
     ));
-    // Move the working copy behind the transaction's back.
-    let empty = repo.store().root_commit().block_on();
-    workspace
-        .check_out(repo.op_id().clone(), None, &empty)
+    // A long filename fits in a Git tree but cannot be materialized on
+    // disk. Fail during checkout, after committing the workspace link.
+    let id = tx.repo().view().get_wc_commit_id(DEFAULT).unwrap();
+    let wc = repo.store().get_commit(id).unwrap();
+    let tree = file_tree(repo.store(), &[(&"x".repeat(4096), "too long")]);
+    tx.repo_mut()
+        .rewrite_commit(&wc)
+        .block_on()
+        .set_tree(tree)
+        .write()
         .block_on()
         .unwrap();
     let result =

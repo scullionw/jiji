@@ -48,6 +48,61 @@ fn same_tree_does_not_permit_rewinding_a_newer_working_copy() {
 }
 
 #[test]
+fn a_prepared_checkout_cannot_export_or_publish_over_a_newer_operation() {
+    let (dir, backend, change) = repo_with_edits();
+    let root = dir.path();
+    let (mut workspace, repo) = backend.load_repo_at_head(root).unwrap();
+    let wc = resolve_change_commit_for_mutation(&repo, &change).unwrap();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut()
+        .check_out(DEFAULT.to_owned(), &wc)
+        .block_on()
+        .unwrap();
+
+    // A terminal command advances the operation without changing any files.
+    // A checkout that only checks tree equality would still succeed.
+    backend.describe(root, &change, "from terminal").unwrap();
+    let (_, current) = backend.load_repo_at_head(root).unwrap();
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let result = finish_mutation(&mut workspace, &repo, tx, "new empty commit".into());
+    assert!(matches!(result, Err(BackendError::StalePreview)));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        current.op_heads_store().get_op_heads().block_on().unwrap(),
+        [current.op_id().clone()]
+    );
+    let wc = backend.load_workspace(root).unwrap();
+    assert_eq!(wc.working_copy().operation_id(), current.op_id());
+}
+
+#[test]
+fn a_moved_checkout_is_refused_before_commit_even_if_the_operation_matches() {
+    let (dir, backend, change) = repo_with_edits();
+    let root = dir.path();
+    let (mut workspace, repo) = backend.load_repo_at_head(root).unwrap();
+    let wc = resolve_change_commit_for_mutation(&repo, &change).unwrap();
+    let mut tx = repo.start_transaction();
+    tx.repo_mut()
+        .check_out(DEFAULT.to_owned(), &wc)
+        .block_on()
+        .unwrap();
+    let empty = repo.store().root_commit().block_on();
+    workspace
+        .check_out(repo.op_id().clone(), None, &empty)
+        .block_on()
+        .unwrap();
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let result = finish_mutation(&mut workspace, &repo, tx, "new empty commit".into());
+    assert!(matches!(result, Err(BackendError::StalePreview)));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+    assert!(!root.join("file.txt").exists());
+    assert_eq!(
+        repo.op_heads_store().get_op_heads().block_on().unwrap(),
+        [repo.op_id().clone()]
+    );
+}
+
+#[test]
 fn losing_the_race_at_publication_discards_the_prepared_operation() {
     let (dir, backend, _) = repo_with_edits();
     let (_, repo) = backend.load_repo_at_head(dir.path()).unwrap();

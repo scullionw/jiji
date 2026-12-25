@@ -4455,59 +4455,70 @@ fn finish_mutation_by(
     let ws_name = workspace.workspace_name().to_owned();
     let old_wc_id = repo.view().get_wc_commit_id(&ws_name).cloned();
     let new_wc_id = tx.repo().view().get_wc_commit_id(&ws_name).cloned();
-    let wc_moved = new_wc_id.is_some() && old_wc_id != new_wc_id;
+    // Each operation names its workspace, as the CLI's do, so that undo and
+    // redo in another workspace refuse it.
+    tx.set_workspace_name(by);
+    let write = |mut tx: Transaction| {
+        if git::get_git_backend(repo.store()).is_ok() {
+            let stats = git::export_refs(tx.repo_mut()).map_err(mutation_err)?;
+            if !stats.failed_bookmarks.is_empty() {
+                tracing::warn!(
+                    failed = stats.failed_bookmarks.len(),
+                    "some git refs failed to export"
+                );
+            }
+        }
+        tx.write(op_description)
+            .block_on()
+            .map_err(|err| mutation_err(error_chain(&err)))
+    };
+    let Some(new_id) = new_wc_id.filter(|id| old_wc_id.as_ref() != Some(id)) else {
+        // Push and other ref-only operations may already have changed the
+        // remote. Keep recording their results even if jj needs to reconcile.
+        let new_repo = write(tx)?
+            .publish()
+            .block_on()
+            .map_err(|err| mutation_err(error_chain(&err)))?;
+        committed();
+        return Ok(new_repo);
+    };
+
     let old_wc = old_wc_id
         .map(|id| repo.store().get_commit(&id))
         .transpose()
         .map_err(mutation_err)?;
-
-    if git::get_git_backend(repo.store()).is_ok() {
-        // In a colocated repo git HEAD tracks the working copy's parent;
-        // leaving it behind would make plain git see a stale checkout.
-        if is_colocated(workspace, repo.store()) && wc_moved {
-            let new_wc = tx
-                .repo()
-                .store()
-                .get_commit(new_wc_id.as_ref().expect("wc_moved implies a working copy"))
-                .map_err(mutation_err)?;
-            pollster::block_on(git::reset_head(
-                tx.repo_mut(),
-                &ws_name,
-                workspace.workspace_root(),
-                (old_wc.as_ref(), &new_wc),
-            ))
-            .map_err(mutation_err)?;
-        }
-        let stats = git::export_refs(tx.repo_mut()).map_err(mutation_err)?;
-        if !stats.failed_bookmarks.is_empty() {
-            tracing::warn!(failed = stats.failed_bookmarks.len(), "some git refs failed to export");
-        }
-    }
-
-    // Each operation names its workspace, as the CLI's do, so that undo and
-    // redo in another workspace refuse it.
-    tx.set_workspace_name(by);
-    let new_repo = pollster::block_on(tx.commit(op_description))
-        .map_err(|err| mutation_err(error_chain(&err)))?;
-    committed();
-
-    if wc_moved {
-        let new_wc_id = new_repo
-            .view()
-            .get_wc_commit_id(&ws_name)
-            .expect("working copy still present after commit")
-            .clone();
-        let new_commit = new_repo.store().get_commit(&new_wc_id).map_err(mutation_err)?;
-        // Passing the old tree makes the checkout refuse to proceed if some
-        // other client moved the working copy underneath us.
-        let old_tree = old_wc.map(|commit| commit.tree());
-        pollster::block_on(workspace.check_out(
-            new_repo.op_id().clone(),
-            old_tree.as_ref(),
-            &new_commit,
-        ))
+    let new_wc = repo.store().get_commit(&new_id).map_err(mutation_err)?;
+    let colocated =
+        is_colocated(workspace, repo.store()).then(|| workspace.workspace_root().to_owned());
+    // Take the locks in snapshot order. Hold the checkout lock through
+    // finish so a newer operation cannot slip in with an identical tree.
+    let mut locked = workspace
+        .start_working_copy_mutation()
+        .block_on()
         .map_err(mutation_err)?;
+    if let Some(old) = &old_wc {
+        if old.tree().tree_ids_and_labels() != locked.locked_wc().old_tree().tree_ids_and_labels() {
+            return Err(BackendError::StalePreview);
+        }
     }
+    let new_repo = sync::publish_current(repo, || {
+        if let Some(root) = colocated {
+            git::reset_head(tx.repo_mut(), &ws_name, &root, (old_wc.as_ref(), &new_wc))
+                .block_on()
+                .map_err(mutation_err)?;
+        }
+        write(tx)
+    })?;
+    committed();
+    locked
+        .locked_wc()
+        .check_out(&new_wc)
+        .block_on()
+        .map_err(mutation_err)?;
+    locked
+        .finish(new_repo.op_id().clone())
+        .block_on()
+        .map_err(mutation_err)?;
     Ok(new_repo)
 }
 

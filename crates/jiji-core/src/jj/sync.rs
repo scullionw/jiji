@@ -1,6 +1,7 @@
 //! Synchronizing the checkout with another jj process. RepoWriteLock
 //! serializes Jiji's own writers, but the CLI cannot see that lock.
 use super::*;
+use jj_lib::transaction::UnpublishedOperation;
 
 /// Don't turn the observation of another writer's work into an independent
 /// branch of the operation log. The next watcher event carries its new head.
@@ -26,14 +27,21 @@ pub(super) fn publish(
     tx: Transaction,
     description: &str,
 ) -> Result<Arc<ReadonlyRepo>, BackendError> {
-    let next = tx
-        .write(description)
-        .block_on()
-        .map_err(mutation_err)?
-        .leave_unpublished();
+    let next = tx.write(description).block_on().map_err(mutation_err)?;
+    publish_current(repo, || Ok(next))
+}
+
+/// A checkout must verify the operation *before* exporting Git HEAD or
+/// updating the index. Run those writes under the same operation lock as
+/// publication. A snapshot with no such side effects can prepare first.
+pub(super) fn publish_current(
+    repo: &ReadonlyRepo,
+    prepare: impl FnOnce() -> Result<UnpublishedOperation, BackendError>,
+) -> Result<Arc<ReadonlyRepo>, BackendError> {
     let heads = repo.op_heads_store();
     let _lock = heads.lock().block_on().map_err(mutation_err)?;
     require_current(repo)?;
+    let next = prepare()?.leave_unpublished();
     heads
         .update_op_heads(next.operation().parent_ids(), next.op_id())
         .block_on()
