@@ -1203,12 +1203,12 @@ fn file_model(file: &FileDiff) -> FileModel {
 /// across, and the unpaired stretches between anchors pack side by side.
 /// A block with no pairs degenerates to positional packing.
 fn split_rows(lines: &[Numbered], out: &mut Layout) {
-    // (cell, index in hunk, pair)
-    let mut removed: Vec<(Cell, usize, Option<u32>)> = Vec::new();
+    // Pair targets and added indices are both relative to the hunk.
+    let mut removed: Vec<(Cell, Option<u32>)> = Vec::new();
     let mut added: Vec<(Cell, usize)> = Vec::new();
 
     fn flush(
-        removed: &mut Vec<(Cell, usize, Option<u32>)>,
+        removed: &mut Vec<(Cell, Option<u32>)>,
         added: &mut Vec<(Cell, usize)>,
         out: &mut Layout,
     ) {
@@ -1223,14 +1223,20 @@ fn split_rows(lines: &[Numbered], out: &mut Layout) {
             *i = end_i;
             *j = end_j;
         };
-        for r in 0..removed.len() {
-            let Some(pair) = removed[r].2 else { continue };
-            let Some(a) = added.iter().position(|(_, index)| *index == pair as usize) else {
+        for (r, &(_, pair)) in removed.iter().enumerate() {
+            let Some(pair) = pair else { continue };
+            // Pairs are monotonic. Search only the unconsumed suffix so
+            // a large replacement visits each added line just once.
+            // A truncated hunk can have many pairs past its last line.
+            let pair = pair as usize;
+            if added.last().is_none_or(|&(_, last)| pair > last) {
+                continue;
+            }
+            let Some(offset) = added[j..].iter().position(|&(_, index)| index >= pair) else {
                 continue;
             };
-            // Pairs are monotonic by construction; skip any link a truncated
-            // hunk left dangling rather than misalign.
-            if r < i || a < j {
+            let a = j + offset;
+            if added[a].1 != pair {
                 continue;
             }
             pack(&mut i, &mut j, r, a, out);
@@ -1253,7 +1259,7 @@ fn split_rows(lines: &[Numbered], out: &mut Layout) {
             kind: line.kind,
         };
         match line.kind {
-            Kind::Removed => removed.push((cell(line.old_no), index, line.pair)),
+            Kind::Removed => removed.push((cell(line.old_no), line.pair)),
             Kind::Added => added.push((cell(line.new_no), index)),
             Kind::Context => {
                 flush(&mut removed, &mut added, out);
@@ -1884,6 +1890,35 @@ mod tests {
                 (some("b"), some("mid")),
                 (some("c"), some("c2")),
                 (None, some("tail")),
+            ]
+        );
+    }
+
+    #[test]
+    fn dangling_or_reused_pairs_leave_the_next_alignment_intact() {
+        use DiffLineKind::*;
+        let doc = doc(vec![hunk(
+            1,
+            1,
+            vec![
+                line(Removed, "r0", Some(5)),
+                line(Removed, "r1", Some(4)), // already packed
+                line(Removed, "r2", Some(7)),
+                line(Removed, "r3", Some(8)), // truncated
+                line(Added, "a0", None),
+                line(Added, "a1", Some(0)),
+                line(Added, "a2", None),
+                line(Added, "a3", Some(2)),
+            ],
+        )]);
+        assert_eq!(
+            split_texts(&doc),
+            [
+                (None, some("a0")),
+                (some("r0"), some("a1")),
+                (some("r1"), some("a2")),
+                (some("r2"), some("a3")),
+                (some("r3"), None),
             ]
         );
     }
