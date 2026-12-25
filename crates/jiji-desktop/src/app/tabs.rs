@@ -420,7 +420,12 @@ impl AppModel {
             .find(|tab| tab.path.as_deref() == Some(&path) || tab.opening.as_deref() == Some(&path))
             .map(|tab| tab.id);
         if let Some(existing) = existing {
-            self.activate_tab(existing, cx);
+            if self.active_id == existing && self.snapshot().is_none() {
+                // Retrying a failed restore from Recents is not a tab switch.
+                self.ensure_tab_loaded(existing, cx);
+            } else {
+                self.activate_tab(existing, cx);
+            }
             return;
         }
         let id = if self.tab().is_free() {
@@ -475,7 +480,7 @@ impl AppModel {
             let path = path.clone();
             async move {
                 crate::headless::timing("open", "-", tab_id as usize);
-                // A missing workspace should never open its parent repo.
+                // Leave plain Git setup and errors for an explicit visit.
                 let result = if background && !std::path::Path::new(&path).join(".jj").is_dir() {
                     Err(crate::host::CommandError::new(
                         "missing",
@@ -548,9 +553,8 @@ impl AppModel {
             let dir = path.clone();
             let Ok(preview) = cx
                 .background_spawn(async move {
-                    let root = crate::host::resolve_open_path(&dir);
-                    host.backend_for(&root)
-                        .graph_snapshot(std::path::Path::new(&root), view.as_ref(), 0, false)
+                    host.backend_for(&dir)
+                        .graph_snapshot(std::path::Path::new(&dir), view.as_ref(), 0, false)
                         .map(Arc::new)
                 })
                 .await
@@ -635,6 +639,9 @@ impl AppModel {
             }
             return;
         }
+        // The watcher starts before the opener delivers its first diff.
+        // A later snapshot may have reached the tab while we were waiting.
+        let snapshot = self.host.snapshot_for(&repo_path).unwrap_or(snapshot);
         // The requested path may be an alias of the canonical root of a
         // repo already open in another tab — fold into that tab instead of
         // showing the same repo twice.
@@ -825,9 +832,12 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
                 if let Some(path) = paths.into_iter().next() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.open_repo_at(path.to_string_lossy().into_owned(), cx)
-                    });
+                    let root = cx
+                        .background_spawn(async move {
+                            crate::host::resolve_open_path(&path.to_string_lossy())
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| this.open_repo_at(root, cx));
                 }
             }
         })
@@ -887,6 +897,27 @@ mod tests {
             m.show_recorded(id, &repo, preview, cx);
             assert!(m.tab().opening_preview.is_none());
             assert!(Arc::ptr_eq(m.snapshot().unwrap(), &live));
+        });
+    }
+
+    #[gpui::test]
+    fn a_late_open_cannot_roll_back_a_newer_watcher_snapshot(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-open-race");
+        let model = install(&dir, cx);
+        let repo = jj_repo(&dir, "repo");
+        model.update(cx, |m, cx| {
+            let tab = m.active_id;
+            m.tab_mut().path = Some(repo.clone());
+            m.tab_mut().opening = Some(repo.clone());
+            let initial = m.host.open_repo(&repo).unwrap();
+            std::fs::write(PathBuf::from(&repo).join("fresh.txt"), "new\n").unwrap();
+            let fresh = m.host.refresh_snapshot(&repo).unwrap();
+            assert!(!Arc::ptr_eq(&initial, &fresh));
+            // The event queue beats delivery of the opener's first diff.
+            m.apply_snapshot(fresh.clone(), cx);
+            m.finish_open(tab, Ok(initial), cx);
+            assert!(Arc::ptr_eq(m.snapshot().unwrap(), &fresh));
+            assert!(m.tab().opening.is_none());
         });
     }
 
@@ -958,6 +989,53 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");
+    }
+
+    #[gpui::test]
+    fn a_missing_workspace_never_restores_its_enclosing_repo(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-missing-workspace");
+        let outer = jj_repo(&dir, "outer");
+        // Removing a workspace can leave its directory behind.
+        let child = PathBuf::from(&outer).join("former-workspace");
+        std::fs::create_dir(&child).unwrap();
+        let child = child.to_string_lossy().into_owned();
+        saved_tabs(&dir, &[&child], 0);
+        let model = install(&dir, cx);
+        cx.add_window(crate::shell::Shell::new);
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.repo_path(), Some(child.clone()));
+            assert!(m.snapshot().is_none());
+            assert!(m.host.snapshot_for(&outer).is_none());
+            assert!(m.ui().error.as_ref().unwrap().message.contains(&child));
+            assert!(m.recent_repos.is_empty());
+        });
+        assert!(!cx.has_pending_prompt());
+
+        // Explicitly dropping that same subfolder still discovers the repo.
+        open(&model, &[&child], cx);
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.snapshot().unwrap().repo_path, outer)
+        });
+    }
+
+    #[gpui::test]
+    fn an_unavailable_active_tab_can_be_retried_in_place(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-retry");
+        let path = dir.join("repo").to_string_lossy().into_owned();
+        saved_tabs(&dir, &[&path], 0);
+        let model = install(&dir, cx);
+        cx.run_until_parked();
+        assert!(model.read_with(cx, |m, _| m.ui().error.is_some()));
+        let repo = jj_repo(&dir, "repo");
+        model.update(cx, |m, cx| m.open_repo_at(repo.clone(), cx));
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.ui().error.is_none());
+            assert_eq!(m.snapshot().unwrap().repo_path, repo);
+            assert_eq!(m.tabs.len(), 1);
+        });
     }
 
     #[gpui::test]
@@ -1168,6 +1246,27 @@ mod tests {
         cx.simulate_prompt_answer("Set up jj");
         cx.run_until_parked();
         model.read_with(cx, |model, _| assert_eq!(shown(model), [Some(inner)]));
+    }
+
+    #[gpui::test]
+    fn setup_never_moves_to_a_parent_if_the_confirmed_checkout_disappears(cx: &mut TestAppContext) {
+        let dir = scratch("tabs-setup-moved");
+        let model = install(&dir, cx);
+        cx.add_window(crate::shell::Shell::new);
+        let outer = PathBuf::from(git_repo(&dir, "outer"));
+        let inner = git_repo(&outer, "inner");
+        open(&model, &[&inner], cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        std::fs::rename(&inner, dir.join("moved")).unwrap();
+        cx.simulate_prompt_answer("Set up jj");
+        cx.run_until_parked();
+        assert!(!outer.join(".jj").exists());
+        model.read_with(cx, |m, _| {
+            assert!(m.ui().error.is_some());
+            assert_eq!(headed(m), [None]);
+            assert_eq!(shown(m), [None]);
+        });
     }
 
     #[gpui::test]

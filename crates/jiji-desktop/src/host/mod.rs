@@ -347,27 +347,33 @@ impl Host {
         self.open_repo_with(path, None)
     }
 
+    /// The picker and dropped files have already resolved their checkout.
+    /// A saved root must never rediscover a parent if the workspace vanished.
     pub fn open_repo_with(
         &self,
         path: &str,
         view: Option<&SnapshotView>,
     ) -> HostResult<Arc<RepoSnapshot>> {
-        let path = resolve_open_path(path);
-        if self.snapshot_for(&path).is_some() {
-            return self.refresh_snapshot(&path);
+        if self.snapshot_for(path).is_some() {
+            return self.refresh_snapshot(path);
         }
-        let snapshot = Arc::new(
-            match self
-                .backend_for(&path)
-                .graph_snapshot(Path::new(&path), view, 0, true)
-            {
-                // A saved query may reference a bookmark that has disappeared.
-                Err(BackendError::RevsetInvalid(_)) if view.is_some() => self
-                    .backend_for(&path)
-                    .graph_snapshot(Path::new(&path), None, 0, false)?,
-                result => result?,
-            },
-        );
+        let backend = self.backend_for(path);
+        let root = Path::new(path);
+        let result = match backend.graph_snapshot(root, view, 0, true) {
+            // A saved query may reference a bookmark that has disappeared.
+            Err(BackendError::RevsetInvalid(_)) if view.is_some() => {
+                backend.graph_snapshot(root, None, 0, false)
+            }
+            result => result,
+        };
+        // Backend validation can offer setup in an enclosing Git repo.
+        // Only offer it for the requested checkout itself.
+        let snapshot = match result {
+            Err(BackendError::GitRepoWithoutJj(git)) if Path::new(&git) != root => {
+                return Err(BackendError::NotAJjRepo(path.to_owned()).into());
+            }
+            result => Arc::new(result?),
+        };
         // A symlink can resolve to a tab already open under a chosen view.
         let canonical = &snapshot.repo_path;
         if self.snapshot_for(canonical).is_some() {
@@ -394,18 +400,11 @@ impl Host {
         Ok(snapshot)
     }
 
-    /// Set jj up in a plain Git repository — `jj git init --colocate` at
-    /// the Git root enclosing `path` — and return that root for
-    /// `open_repo`. Only ever runs from an explicit confirmation.
+    /// Initialize only the exact Git root named in the confirmation.
+    /// The checkout could have moved while the prompt was open.
     pub fn init_jj_repo(&self, path: &str) -> HostResult<String> {
-        let root = jiji_core::backend::git_root_for(Path::new(path)).ok_or_else(|| {
-            CommandError::new(
-                "not_a_git_repo",
-                format!("{path} is not inside a Git repository"),
-            )
-        })?;
-        self.backend.init_colocated(&root)?;
-        Ok(root.to_string_lossy().into_owned())
+        self.backend.init_colocated(Path::new(path))?;
+        Ok(path.to_owned())
     }
 
     /// Close a repo's session (its tab closed): the watcher stops and the
