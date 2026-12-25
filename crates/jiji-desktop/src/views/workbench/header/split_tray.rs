@@ -2,18 +2,38 @@
 //! the picked part into another change.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Window};
-use jiji_core::snapshot::{GraphNode, RepoSnapshot};
+use jiji_core::snapshot::{DiffLineKind, FileDiff, GraphNode, RepoSnapshot};
 
 use super::{title_or_none, SplitDestination};
 use crate::logic::inspect::{
     bookmarks_at, descendants_of, find_node, move_direction, MoveDirection,
 };
-use crate::logic::split::{movable, split_summary, splittable};
+use crate::logic::split::{can_select_hunks, file_hunks, movable, split_summary, splittable};
 use crate::logic::text::{counted, short_id};
 use crate::theme::{theme, RADIUS_M, TEXT_S};
 use crate::ui::input::grip;
 use crate::ui::{btn, h_flex, segmented, ScrollY as _, Segment};
 use crate::views::workbench::WorkbenchView;
+
+/// Metro is editable. Only point to the sample fix while it is still
+/// present and can be picked separately from the timetable change.
+fn metro_hint(files: &[FileDiff]) -> Option<String> {
+    let schedule = files.iter().find(|file| file.path == "schedule.js")?;
+    let hunks = file_hunks(schedule);
+    if hunks.len() < 2 || !can_select_hunks(schedule) {
+        return None;
+    }
+    let index = hunks.iter().position(|hunk| {
+        hunk.lines.iter().any(|line| {
+            line.kind == DiffLineKind::Added
+                && line.segments.iter().any(|s| s.text.contains("padStart"))
+        })
+    })?;
+    Some(format!(
+        "Check Hunk {} in schedule.js to split out the time fix",
+        index + 1
+    ))
+}
 
 impl WorkbenchView {
     pub(super) fn render_split_tray(
@@ -249,7 +269,13 @@ impl WorkbenchView {
             details = details.child(self.consequences(effects, cx));
         }
         tray = tray.child(details);
-        let hint = if counts.is_empty() {
+        let example = counts.is_empty()
+            && wc
+            && dest == SplitDestination::Stack
+            && self.app.read(cx).is_demo(&snapshot.repo_path);
+        let hint = if let Some(hint) = example.then(|| metro_hint(files)).flatten() {
+            hint
+        } else if counts.is_empty() {
             "Check files, hunks or lines in the diff".to_owned()
         } else if ready {
             format!("{counts} · ⌘↵ to confirm")

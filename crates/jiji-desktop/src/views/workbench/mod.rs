@@ -3134,14 +3134,18 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        for selector in ["action-more", "more-bookmark"] {
-            let at = cx.debug_bounds(selector).unwrap().center();
-            cx.simulate_click(at, gpui::Modifiers::none());
-            cx.run_until_parked();
+        for (item, tray) in [
+            ("more-bookmark", super::header::Tray::Bookmark),
+            ("more-split", super::header::Tray::Split),
+        ] {
+            for selector in ["action-more", item] {
+                let at = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_click(at, gpui::Modifiers::none());
+                cx.run_until_parked();
+            }
+            view.read_with(&cx, |v, _| assert_eq!(v.header.tray, tray));
+            cx.simulate_keystrokes("escape");
         }
-        view.read_with(&cx, |v, _| {
-            assert!(v.header.tray == super::header::Tray::Bookmark)
-        });
     }
 
     #[gpui::test]
@@ -3606,12 +3610,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_demo_split_shortcut_works_without_clicking_the_graph(cx: &mut TestAppContext) {
+    fn the_demo_can_split_and_undo_without_clicking_the_graph(cx: &mut TestAppContext) {
         let dir = crate::testing::scratch("demo-shortcut");
         let model = crate::testing::install(&dir, cx);
         let window = cx.add_window(Shell::new);
-        model.update(cx, |m, cx| m.try_demo(cx));
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
         cx.run_until_parked();
+        {
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            let button = visual.debug_bounds("open-demo").unwrap();
+            visual.simulate_click(button.center(), gpui::Modifiers::none());
+            visual.run_until_parked();
+        }
         let view = workbench(window, cx);
         assert!(window
             .update(cx, |_, window, cx| view
@@ -3620,8 +3632,29 @@ mod tests {
                 .is_focused(window))
             .unwrap());
         crate::testing::press(window.into(), "x", cx);
+        let original = view.update(cx, |view, cx| {
+            assert_eq!(view.header.tray, super::header::Tray::Split);
+            let diff = view.diff.current().unwrap();
+            let index = diff
+                .files
+                .iter()
+                .position(|f| f.path == "schedule.js")
+                .unwrap();
+            view.pick_part(index, crate::logic::split::Part::Hunk(1), cx);
+            view.snapshot.working_copy.clone()
+        });
+        crate::testing::press(window.into(), "cmd-enter", cx);
         view.read_with(cx, |view, _| {
-            assert_eq!(view.header.tray, super::header::Tray::Split)
+            assert_ne!(view.snapshot.working_copy, original);
+            let files = &view.diff.current().unwrap().files;
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, "schedule.js");
+            assert_eq!(crate::logic::split::file_hunks(&files[0]).len(), 1);
+        });
+        crate::testing::press(window.into(), "cmd-z", cx);
+        model.read_with(cx, |m, _| {
+            assert!(m.ui().error.is_none());
+            assert_eq!(m.snapshot().unwrap().working_copy, original);
         });
     }
 
@@ -3688,20 +3721,16 @@ mod tests {
                 .unwrap()
         };
         // Through the files and the divider, then the working copy's verbs —
-        // Describe, New, Bookmark — and More, which Space opens.
+        // Describe, New, Split. Space opens the tray.
         let graph = view.read_with(cx, |view, _| view.graph_focus.clone());
         window
             .update(cx, |_, window, cx| window.focus(&graph, cx))
             .unwrap();
         tab_to(window, |v| v.diff.tree_focus.clone(), cx);
         tab_to(window, |v| v.divider_focus.clone(), cx);
-        crate::testing::press(keys, "tab tab tab tab", cx);
-        let more = focused(cx);
+        crate::testing::press(keys, "tab tab tab", cx);
+        let split = focused(cx);
         crate::testing::press(keys, "space", cx);
-        assert!(view.read_with(cx, |view, _| view.header.more.is_open()));
-        // The menu's arrows walk it: New merge change, Rebase, then Split,
-        // which Space picks.
-        crate::testing::press(keys, "down down down space", cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.header.tray, super::header::Tray::Split);
             assert!(!view.header.more.is_open());
@@ -3725,12 +3754,12 @@ mod tests {
         crate::testing::press(keys, "cmd-enter", cx);
         let done = model.read_with(cx, |model, _| model.ui().last_mutation.clone());
         assert!(done.is_some(), "the split did not run");
-        // The tray closes, and the keys are back on More.
+        // The tray closes, and the keys are back on Split.
         assert_eq!(
             view.read_with(cx, |view, _| view.header.tray.clone()),
             super::header::Tray::None
         );
-        assert_eq!(focused(cx), more);
+        assert_eq!(focused(cx), split);
     }
 
     #[gpui::test]

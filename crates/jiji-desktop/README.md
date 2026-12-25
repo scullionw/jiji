@@ -188,7 +188,7 @@ One look, stated once so new surfaces keep it. The tokens are in
 - **One toolbar line.** Every pane's first bar is `TOOLBAR_H` tall, so a
   single hairline runs the window's width: the graph head, the change
   header, a section's page bar, the repo overview. In a narrow change
-  pane, New, Edit and Bookmark move into More. Comparison and diff
+  pane, New, Edit, Split and Bookmark move into More. Comparison and diff
   controls share the metadata row when they fit. ⌘F uses that row
   so the pinned filename and the first line of code stay visible.
 - **The diff gets the width.** The graph and files share one column

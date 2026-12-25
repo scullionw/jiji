@@ -156,13 +156,16 @@ impl WorkbenchView {
     /// A tray's closing row: a hint, the error if one, then the buttons.
     pub(super) fn confirm_row(&self, hint: String, buttons: Vec<AnyElement>, cx: &App) -> Div {
         let t = theme(cx);
+        let hint = crate::shortcuts::native_label(&hint);
         let mut row = h_flex().mt(px(12.)).gap(px(8.)).child(
             div()
+                .id("tray-hint")
+                .when(!hint.is_empty(), |el| el.status(hint.clone()))
                 .flex_1()
                 .min_w_0()
                 .text_size(px(TEXT_XS))
                 .text_color(t.text3)
-                .child(crate::shortcuts::native_label(&hint)),
+                .child(hint),
         );
         if let Some(error) = &self.header.error {
             row = row.child(

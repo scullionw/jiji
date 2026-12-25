@@ -242,11 +242,15 @@ impl WorkbenchView {
         // The verbs keep their names while the title fits beside them; in
         // a pane too narrow for both, the title wins and the verbs fall
         // back to their icons.
-        let labelled = self.diff_width > VERB_LABELS_PANE
+        // A non-empty mutable parent can offer both Edit and Split.
+        let extra = if avail.edit && avail.split { 74. } else { 0. };
+        let labelled = self.diff_width > VERB_LABELS_PANE + extra
             || if title.is_empty() {
-                self.diff_width >= 600.
+                self.diff_width >= 600. + extra
             } else {
-                text_width(&title, TITLE_SIZE, FontWeight::SEMIBOLD, window) + VERBS_AND_CHROME
+                text_width(&title, TITLE_SIZE, FontWeight::SEMIBOLD, window)
+                    + VERBS_AND_CHROME
+                    + extra
                     <= self.diff_width
             };
         let has_body = node
@@ -268,13 +272,16 @@ impl WorkbenchView {
             .border_color(t.border2);
         bar = bar.child(self.title_mark(node, cx));
         if title.is_empty() {
+            // A single labelled action reads better than a clipped
+            // placeholder beside a second invitation to describe.
+            let compact = self.diff_width < 640. + extra;
             let mut undescribed = h_flex()
                 .min_w_0()
                 .gap(px(8.))
                 .text_size(px(TEXT_HEAD))
                 .italic()
                 .text_color(t.text3)
-                .when(self.diff_width >= 410. || !avail.describe, |el| {
+                .when(!compact || !avail.describe, |el| {
                     el.child(div().min_w_0().child(truncated("No description yet")))
                 });
             if avail.describe {
@@ -284,7 +291,7 @@ impl WorkbenchView {
                             "describe",
                             if has_draft {
                                 "Resume draft"
-                            } else if self.diff_width < 410. {
+                            } else if compact {
                                 "Add description"
                             } else {
                                 "Describe"
@@ -388,6 +395,24 @@ impl WorkbenchView {
                         "Make this the working copy (jj edit)",
                     )
                     .on_click(cx.listener(Self::make_working_copy)),
+                );
+            }
+            if avail.split {
+                let open = self.header.tray == Tray::Split;
+                actions = actions.child(
+                    btn("action-split", if labelled { "Split" } else { "" })
+                        .ghost()
+                        .icon(IconName::Split)
+                        .disabled(acting)
+                        .on(open)
+                        .expanded(open)
+                        .tooltip(format!(
+                            "Split this change by file, hunk or line ({})",
+                            crate::shortcuts::display(cx, "X")
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_tray(Tray::Split, window, cx)
+                        })),
                 );
             }
             actions = actions
@@ -611,9 +636,10 @@ impl WorkbenchView {
                 .on_click(cx.listener(open_tray(Tray::Rebase))),
             );
         }
-        if avail.split {
+        if avail.split && self.diff_width < VERB_ICONS_PANE {
             panel = panel.child(
                 item("more-split", IconName::Split, "Split…", "jj split", tray == Tray::Split, false)
+                    .debug_selector(|| "more-split".into())
                     .tooltip(tooltip(
                         "Split this change in two, or move files into another change (jj split / jj squash --into)",
                     ))
