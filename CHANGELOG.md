@@ -6,6 +6,14 @@
   pull request in a separate workspace. Pin repositories and press ⌘⇧O
   for an overview of work across them. Walk through a failed check and
   recovery in the app or with [`jiji demo`](docs/cli.md#try-a-stack-offline).
+- Metro works even with a broken local jj configuration. Choose **Split**
+  in the change toolbar and follow the hint to try a hunk-level split.
+- Restoring a missing workspace no longer opens a parent repository.
+  Jiji also checks for intervening terminal operations before writing
+  a pending checkout to disk.
+- Large replacements align faster in side-by-side diffs. Clicking an
+  empty diff or unfolding a file above selected text no longer crashes
+  the workbench.
 - Open independent [windows](docs/navigation.md#windows-and-tabs) with
   ⌘N, reopen local tabs on launch, and use the macOS Dock menu for
   pinned and recent repositories. Windows share saved views and warn

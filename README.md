@@ -29,19 +29,25 @@ license unlocks color themes.
 
 ## Try it locally
 
-Choose **Try Demo** on a new tab. Metro is a temporary jj repository with
-two branches, a stack and a working copy that mixes a schedule change with
-a time formatting fix. Press `X`, select just the formatting hunk in
-`schedule.js`, describe it and split. Undo from the status bar or look
-through Operations. Changes in the demo survive closing its tab and are
-discarded when you quit. No GitHub account or network is needed.
+Choose **Try Demo** on a new tab. Metro is a temporary jj repository.
+Its working copy mixes a schedule change with a time formatting fix.
+You can try it offline without an account.
+
+1. Choose **Split** or press `X` with the graph focused.
+2. Check **Hunk 2** in `schedule.js`, describe the time fix and choose
+   **Commit selected**.
+3. Inspect the new change in the graph, then choose **Undo** in the
+   status bar or press ⌘Z to put the two edits back together.
+
+Close the tab and choose **Resume Demo** to pick up where you left off.
+Closing the window discards the demo.
 
 For a second pass, press ⌘⇧R and mark part of a change as reviewed.
 Edit another hunk and see which decisions survive. Use ⌘K for commands
 and ⌘/ to look up shortcuts. On Linux and Windows use Ctrl in place of ⌘.
 
-Choose **Walk through landing a stack** from the welcome screen or the
-command palette, or run [`jiji demo`](docs/cli.md#try-a-stack-offline).
+Choose **Walk through landing a stack** from the welcome screen, Metro's
+status bar or the command palette, or run [`jiji demo`](docs/cli.md#try-a-stack-offline).
 Follow a two-request stack from a failed check to a verified landing.
 Press ← or → to step through the run and ↑ or ↓ to inspect either patch.
 On the first step, press O to see the original mixed change.
