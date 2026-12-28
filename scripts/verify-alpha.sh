@@ -17,7 +17,11 @@ verify() {
 windows=Jiji_alpha_windows_x86_64
 setup="$windows-setup.exe"
 verify "$setup"
-build="$(exiftool -s3 -EXE:ProductVersion "$setup")"
+# Inno Setup pads its text resources with spaces to a fixed width.
+setup_text() {
+  exiftool -s3 "-EXE:$1" "$setup" | sed 's/ *$//'
+}
+build="$(setup_text ProductVersion)"
 case "${2:-}" in
   --for-signing) version="$build" ;;
   '') version="$(jq -er '.version' alpha.json)" ;;
@@ -26,7 +30,7 @@ esac
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[1-9][0-9]*$ ]]
 test "$build" = "$version"
 test "$(exiftool -s3 -EXE:MachineType# "$setup")" = "$((0x8664))"
-test "$(exiftool -s3 -EXE:FileDescription "$setup")" = "Jiji Setup"
+test "$(setup_text FileDescription)" = "Jiji Setup"
 verify "$windows.zip"
 test "$(unzip -p "$windows.zip" "$windows/VERSION" | tr -d '\r')" = "jiji $version"
 for arch in amd64 arm64; do

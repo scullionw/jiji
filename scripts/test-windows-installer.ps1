@@ -23,8 +23,10 @@ foreach ($file in $setup, $zip) {
 Expand-Archive $zip "$env:RUNNER_TEMP\portable"
 $portable = "$env:RUNNER_TEMP\portable\$name"
 $version = (Get-Content "$portable\VERSION").Split(" ")[1]
-if ((Get-Item $setup).VersionInfo.ProductVersion -ne $version) {
-    throw "Setup has the wrong product version"
+# Inno Setup fills a fixed-width ProductVersion field with trailing spaces.
+$setupVersion = (Get-Item $setup).VersionInfo.ProductVersion.TrimEnd(' ')
+if ($setupVersion -cne $version) {
+    throw "Expected Setup product version '$version', got '$setupVersion'"
 }
 
 function Invoke-JijiSetup($program, $options = "") {
