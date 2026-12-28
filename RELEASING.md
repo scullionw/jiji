@@ -34,7 +34,9 @@ helpers installed from a trusted file or the host's PATH.
 ## Release flow
 
 1. Set the new stable version under `[workspace.package]` in `Cargo.toml`.
-   The four Jiji crates inherit it. Leave the XIM compatibility version alone.
+   The four Jiji crates inherit it. Match `jiji-core` in
+   `scripts/compare-review/Cargo.lock` so the comparison still builds
+   with `--locked`. Leave the XIM compatibility version alone.
 2. Add a matching `## <version> - <date>` section to `CHANGELOG.md`.
    Move the release notes there from Unreleased. The workflow uses that
    section for GitHub Releases and the app updater.
@@ -54,7 +56,7 @@ lockfile in the release commit. Push the commit and tag from the release
 branch to start the workflow.
 
 ```bash
-git commit -m "release $version" -- Cargo.toml Cargo.lock CHANGELOG.md
+git commit -m "release $version" -- Cargo.toml Cargo.lock scripts/compare-review/Cargo.lock CHANGELOG.md
 git tag "$tag"
 git push origin HEAD "$tag"
 ```

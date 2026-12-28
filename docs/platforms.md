@@ -1,27 +1,25 @@
 # Linux and Windows alphas
 
-Choose an installer for your system. Each one includes the Jiji desktop
-and the `jiji` command. Linux and Windows are **alpha only**. Install
-updates manually from the [rolling prerelease](https://github.com/scullionw/jiji/releases/tag/alpha).
+The [rolling prerelease](https://github.com/scullionw/jiji/releases/tag/alpha)
+includes the Jiji desktop and the `jiji` command. Linux and Windows
+are **alpha only**. Install updates manually.
 
-- **[Windows](#windows)** — use the x64 installer and open Jiji from Start.
-- **[Linux](#linux)** — choose the Ubuntu or Fedora package for your processor.
+- **[Windows](#windows)** — download the x64 ZIP and extract it into a fresh folder.
+- **[Linux](#linux)** — choose an Ubuntu package or portable archive.
   Run `uname -m` if you’re unsure. `x86_64` means x86-64 and `aarch64` means ARM64.
 
 ## Downloads
 
-Save the installer and signature from the same row to the same folder.
+Save the package and signature from the same row to the same folder.
 Follow the [verification steps](#verify-a-download) before installing.
 
 | System | Download | Signature | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 | [Jiji Setup (.exe)](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe.sha256) |
-| Ubuntu 24.04 x86-64 | [Ubuntu package (.deb)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
-| Ubuntu 24.04 ARM64 | [Ubuntu package (.deb)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
-| Fedora 44 x86-64 | [Fedora package (.rpm)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm.sha256) |
-| Fedora 44 ARM64 | [Fedora package (.rpm)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm.sha256) |
-
-[Portable downloads](#portable-downloads) are also available.
+| Ubuntu 24.04 x86-64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
+| Ubuntu 24.04 ARM64 | [Debian package](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
+| Linux x86-64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.sha256) |
+| Linux ARM64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.sha256) |
+| Windows x64 | [Portable ZIP](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.sha256) |
 
 ## Verify a download
 
@@ -42,35 +40,31 @@ Use x64 Windows 11 or a recent Windows 10 build with Direct3D 11 and
 Git for Windows on PATH. Keep checkouts close to the drive root if Windows
 long paths are disabled.
 
-1. [Download Setup and its signature](#downloads), then verify Setup in
-   PowerShell. Windows may show “Unknown publisher” because
-   Setup and the installed programs have no Authenticode signature.
+The ZIP has a Minisign signature. The executables inside lack Authenticode
+signatures, so Windows may show “Unknown publisher”.
 
-   ```powershell
-   minisign.exe -Vm Jiji_alpha_windows_x86_64-setup.exe -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ
-   ```
+Verify the ZIP in PowerShell before extracting it into a fresh directory.
 
-2. Double-click **Jiji_alpha_windows_x86_64-setup.exe**. Setup installs
-   Jiji for your account in `%LOCALAPPDATA%\Programs\Jiji` without an
-   administrator prompt. Leave **Add the jiji command to my PATH** checked
-   to use `jiji` in a new terminal. The desktop shortcut is optional.
-3. Choose **Finish** to launch Jiji. Next time, search for **Jiji** in Start.
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $zip = "Jiji_alpha_windows_x86_64.zip"
+    minisign.exe -Vm $zip -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ
+    if ($LASTEXITCODE -ne 0) { throw "ZIP signature verification failed" }
+    Expand-Archive $zip -DestinationPath .
+    .\Jiji_alpha_windows_x86_64\jiji-desktop.exe
+}
+```
 
-To update, quit Jiji and run the newer installer. To uninstall, open
-**Settings → Apps → Installed apps** and choose **Jiji → Uninstall**.
-Your profile and repositories stay in place.
-
-**Moving from the ZIP?** Quit the portable copy first. Setup uses the
-same profile. Remove the old extracted folder from PATH if you added it.
-Open a new terminal and run `where.exe jiji` to check which copy runs.
-You can delete the old program files once you’ve checked the installed copy.
+Add the extracted directory to PATH for `jiji.exe`. To upgrade, quit Jiji
+and replace the whole folder with a freshly verified copy.
 
 ## Linux
 
-[Download the package and signature](#downloads) for your distribution
-and processor. Open the verified package with your distribution’s software
-installer or use the commands below. Both packages install `jiji` and
-`jiji-desktop` in `/usr/bin` and add **Jiji** to the applications menu.
+[Download the package and signature](#downloads) for your processor.
+The Ubuntu package installs `jiji` and `jiji-desktop` in `/usr/bin` and
+adds **Jiji** to the applications menu. For other distributions, see
+[Portable downloads](#portable-downloads).
 
 ### Ubuntu
 
@@ -80,17 +74,9 @@ minisign -Vm "$package" -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbw
   sudo apt install "./$package"
 ```
 
-### Fedora
-
-```sh
-package="jiji_alpha_$(uname -m).rpm"
-minisign -Vm "$package" -P RWRuRAWit2uNNkDyX/UQNtHo3BTYWe4zLwEtNmn+7aAs+LOTLaFbwmzQ &&
-  sudo dnf install "./$package"
-```
-
 To update, quit Jiji and install the newer package the same way.
-To uninstall, run `sudo apt remove jiji` or `sudo dnf remove jiji`.
-Your profile and repositories stay in place.
+To uninstall, run `sudo apt remove jiji`. Your profile and repositories
+stay in place.
 
 Both builds target glibc 2.39 or later with X11 or Wayland, a Vulkan
 driver, fontconfig, DejaVu fonts and Git. A Wayland compositor must
@@ -107,15 +93,8 @@ full path of a separate desktop executable if needed.
 
 ## Portable downloads
 
-Use these only if you want to manage the program files yourself.
-[Verify the download](#verify-a-download) before extracting. On Windows,
-substitute the ZIP filename in the PowerShell command above.
-
-| System | Download | Signature | SHA-256 |
-| --- | --- | --- | --- |
-| Windows x64 | [Portable ZIP](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64.zip.sha256) |
-| Linux x86-64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_x86_64.tar.gz.sha256) |
-| Linux ARM64 | [Portable tar.gz](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_linux_aarch64.tar.gz.sha256) |
+[Download a portable archive](#downloads) to manage the program files
+yourself. [Verify the download](#verify-a-download) before extracting.
 
 On Windows, extract the ZIP into a fresh directory and run
 `jiji-desktop.exe`. On Linux, use the following commands.

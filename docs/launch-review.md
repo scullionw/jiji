@@ -1442,5 +1442,4 @@ a synthetic Codex CLI request and found no shell or file tools.
 - Exercise authentication, protected branches, request updates, checks
   and recovery on authorized disposable projects for each provider.
 - Follow the [Mac release steps](../RELEASING.md) to sign, notarize,
-  check downloads and update the cask. The stable download still refers
-  to the previous release.
+  check downloads and update the cask.
