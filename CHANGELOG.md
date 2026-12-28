@@ -2,19 +2,29 @@
 
 ## Unreleased
 
-- Open a disposable stack with **Try Demo**. Clone a project or open a
-  pull request in a separate workspace. Pin repositories and press ⌘⇧O
-  for an overview of work across them. Walk through a failed check and
-  recovery in the app or with [`jiji demo`](docs/cli.md#try-a-stack-offline).
-- Metro works even with a broken local jj configuration. Choose **Split**
-  in the change toolbar and follow the hint to try a hunk-level split.
+- The next Linux and Windows alpha adds Fedora RPMs and a per-user
+  Windows x64 installer. The [download guide](docs/platforms.md) lists
+  the packages currently available.
+
+## 0.8.2 - 2026-12-28
+
+Try a split and undo it in Metro, a disposable repository built into
+Jiji. Review a stack across rewrites, open projects in separate windows
+and jump straight to the last file in a change with thousands of paths.
+
+- Choose **Try Demo**, then **Split** in the change toolbar. Metro
+  works offline even if your local jj configuration is broken. Walk
+  through a failed check and recovery in the app or with
+  [`jiji demo`](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/cli.md#try-a-stack-offline).
+- Clone a project or open a pull request in a separate workspace.
+  Pin repositories and press ⌘⇧O for an overview of work across them.
 - Restoring a missing workspace no longer opens a parent repository.
   Jiji also checks for intervening terminal operations before writing
   a pending checkout to disk.
 - Large replacements align faster in side-by-side diffs. Clicking an
   empty diff or unfolding a file above selected text no longer crashes
   the workbench.
-- Open independent [windows](docs/navigation.md#windows-and-tabs) with
+- Open independent [windows](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/navigation.md#windows-and-tabs) with
   ⌘N, reopen local tabs on launch, and use the macOS Dock menu for
   pinned and recent repositories. Windows share saved views and warn
   before overwriting a view edited elsewhere.
@@ -26,16 +36,16 @@
   Open large text previews explicitly and follow moved code with ⌥M.
   Switching to a shorter diff with Find open no longer crashes Jiji.
   **Partial** marks line counts that exclude oversized files.
-  [Benchmarks and limits](docs/launch-review.md) cover both small changes
+  [Benchmarks and limits](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/launch-review.md) cover both small changes
   and large repositories.
 - When Jiji detects a `jj commit` in progress, it defers importing the
   new Git HEAD. The graph can show the recorded history and commands
   can ask you to retry.
-- [Local review](docs/local-review.md) remembers marks and notes across
+- [Local review](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/local-review.md) remembers marks and notes across
   rewrites. See changed marks and missing files across a stack with
   **Review stack** or `jiji overview --reviews`. Filter to pending
-  files, split by review state or share a
-  review with the CLI and coding agents. Inspect file history, pin
+  files, split by review state or share a review with the CLI and
+  coding agents. Inspect file history, pin
   comparisons, preview more formats and edit working-copy text. Jiji
   asks before closing with unsaved file edits, including when you quit
   from the Dock.
@@ -45,26 +55,23 @@
 - The graph honors `revsets.log`, offers completions and can load more
   history. Drag bookmarks and the working copy, split into siblings,
   parallelize a stack or combine divergent versions. [Navigation and
-  tools](docs/navigation.md) covers shortcut editing, jj commands, tags,
+  tools](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/navigation.md) covers shortcut editing, jj commands, tags,
   formatters, bisect and optional description suggestions. Jiji disables
   shell access when asking Codex for a suggestion.
-- Open Jiji as a [diff, split or merge tool](docs/terminal-tools.md).
+- Open Jiji as a [diff, split or merge tool](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/terminal-tools.md).
   Escape leaves **Edit result** and keeps your merge draft.
-  Review a [remote workspace over SSH](docs/ssh.md) or [export a
-  browser review](web/README.md).
+  Review a [remote workspace over SSH](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/ssh.md) or [export a
+  browser review](https://github.com/scullionw/jiji/blob/app-v0.8.2/web/README.md).
 - Preview one request per change with editable branch names. Try
-  [GitLab, Codeberg, Cursor Origin and Gerrit](docs/forges.md).
+  [GitLab, Codeberg, Cursor Origin and Gerrit](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/forges.md).
   New profiles leave automatic fetching and PR refresh off. Choose
   check-only to compare remote branch tips without importing them.
   Requests that share a branch stay visible. Publish and Land warn if
   the branch alone cannot identify the request.
-- Added a [Homebrew cask](README.md#homebrew-on-apple-silicon) for the
-  stable Mac release. [Linux and Windows](docs/platforms.md) are available
-  on the alpha channel only. Windows x64 Setup installs the desktop
-  and CLI for your account, adds Jiji to Start and offers a desktop
-  shortcut. Ubuntu and Fedora packages for x86-64 and ARM64 add Jiji
-  to the applications menu. Portable archives remain available.
-  Each download has a detached Minisign signature and a SHA-256 checksum.
+- Install the stable Mac release with [Homebrew](https://github.com/scullionw/jiji/blob/app-v0.8.2/README.md#homebrew-on-apple-silicon).
+  [Linux and Windows](https://github.com/scullionw/jiji/blob/app-v0.8.2/docs/platforms.md) are available on the alpha
+  channel only. Each alpha package for those platforms has a detached
+  Minisign signature and a SHA-256 checksum.
 
 ## 0.8.1 - 2026-12-12
 
