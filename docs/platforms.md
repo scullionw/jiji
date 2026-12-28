@@ -10,19 +10,16 @@ updates manually from the [rolling prerelease](https://github.com/scullionw/jiji
 
 ## Downloads
 
-Choose a package from the [rolling alpha release](https://github.com/scullionw/jiji/releases/tag/alpha).
-For Windows Setup and the Fedora RPMs, look for the filenames below.
-If a package is missing, use the [portable downloads](#portable-downloads).
-Save the package and its matching `.minisig` file in the same folder.
+Save the installer and signature from the same row to the same folder.
 Follow the [verification steps](#verify-a-download) before installing.
 
 | System | Download | Signature | SHA-256 |
 | --- | --- | --- | --- |
-| Windows x64 | `Jiji_alpha_windows_x86_64-setup.exe` | `.minisig` | `.sha256` |
+| Windows x64 | [Jiji Setup (.exe)](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/Jiji_alpha_windows_x86_64-setup.exe.sha256) |
 | Ubuntu 24.04 x86-64 | [Ubuntu package (.deb)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_amd64.deb.sha256) |
 | Ubuntu 24.04 ARM64 | [Ubuntu package (.deb)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_arm64.deb.sha256) |
-| Fedora 44 x86-64 | `jiji_alpha_x86_64.rpm` | `.minisig` | `.sha256` |
-| Fedora 44 ARM64 | `jiji_alpha_aarch64.rpm` | `.minisig` | `.sha256` |
+| Fedora 44 x86-64 | [Fedora package (.rpm)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_x86_64.rpm.sha256) |
+| Fedora 44 ARM64 | [Fedora package (.rpm)](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm) | [Minisign](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm.minisig) | [Checksum](https://github.com/scullionw/jiji/releases/download/alpha/jiji_alpha_aarch64.rpm.sha256) |
 
 [Portable downloads](#portable-downloads) are also available.
 
