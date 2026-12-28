@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- The next Linux and Windows alpha adds Fedora RPMs and a per-user
-  Windows x64 installer. The [download guide](docs/platforms.md) lists
-  the packages currently available.
+- Windows x64 Setup installs Jiji for your account and adds it to
+  Start. You can also add the CLI to PATH and create a desktop shortcut.
+  Run Setup again to update in place.
+- Install the Ubuntu or Fedora package for x86-64 or ARM64 to get the
+  desktop app in the applications menu and `jiji` in `/usr/bin`.
+  [Portable downloads](https://github.com/scullionw/jiji/blob/main/docs/platforms.md#portable-downloads)
+  remain available for Windows and Linux.
 
 ## 0.8.2 - 2026-12-28
 
