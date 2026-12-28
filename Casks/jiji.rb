@@ -1,6 +1,6 @@
 cask "jiji" do
-  version "0.8.1"
-  sha256 "6054e1ec2543e615870eb4a6c6a72d73688ad743312879eadca63dcb0b699b66"
+  version "0.8.2"
+  sha256 "4284b46202405b98ae0dd0e75438af553bc2a046e6ce52a7ec5ebf71345c307c"
 
   url "https://github.com/scullionw/jiji/releases/download/app-v#{version}/Jiji_darwin_aarch64.dmg"
   name "Jiji"
