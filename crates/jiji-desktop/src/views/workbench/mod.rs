@@ -2311,6 +2311,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_two_finger_click_keeps_the_split_diff_menu_open(cx: &mut TestAppContext) {
+        use crate::diff::model::{GAP_H, HEADER_H, LINE_H, PAD_H};
+        use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, VisualTestContext};
+
+        let (_dir, model, window) = mock_workbench("split-diff-menu", cx);
+        let view = workbench(window, cx);
+        view.update(cx, |view, cx| {
+            view.set_layout(crate::app::DiffLayout::Split, cx)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(820.)));
+        cx.run_until_parked();
+        let diff = cx.debug_bounds("diff-viewport").unwrap();
+        // The first replacement, on each side. At half points GPUI can
+        // round the menu's corner just past the stationary pointer.
+        let y = diff.top() + px(HEADER_H + PAD_H + GAP_H + 1.5 * LINE_H);
+        for x in [diff.left() + px(120.5), diff.center().x + px(120.5)] {
+            let at = point(x, y);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+            assert!(sections(&model, &mut cx)
+                .iter()
+                .flatten()
+                .any(|item| item.id == "diff.restoreLine"));
+
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+                ..Default::default()
+            });
+            assert!(model.read_with(&cx, |m, _| m.menu.is_some()));
+
+            // Scrolling outside the menu still dismisses it.
+            cx.simulate_event(ScrollEvent {
+                position: at - point(px(10.), px(10.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                ..Default::default()
+            });
+            assert!(model.read_with(&cx, |m, _| m.menu.is_none()));
+        }
+    }
+
+    #[gpui::test]
     fn switching_tabs_dismisses_the_previous_repos_file_menu(cx: &mut TestAppContext) {
         let (_dir, model, window) = mock_workbench("file-menu-tab-switch", cx);
         let items = menu_for(&model, window, on_header(VIEWPORT), cx);

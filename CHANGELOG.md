@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The context menu stays open after a two-finger click on either
+  side of a split diff.
 - Windows x64 Setup installs Jiji for your account and adds it to
   Start. You can also add the CLI to PATH and create a desktop shortcut.
   Run Setup again to update in place.

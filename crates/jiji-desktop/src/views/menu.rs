@@ -10,7 +10,8 @@ use std::rc::Rc;
 
 use gpui::{
     anchored, deferred, div, point, prelude::*, px, Action, Anchor, AnyElement, App, Bounds,
-    Context, Entity, FocusHandle, Keystroke, MouseDownEvent, Pixels, Point, Subscription, Window,
+    Context, Entity, FocusHandle, IsZero as _, Keystroke, MouseDownEvent, Pixels, Point,
+    ScrollEvent, Subscription, Window,
 };
 
 use crate::app::AppModel;
@@ -443,7 +444,13 @@ impl Render for ContextMenu {
                     cx.stop_propagation();
                     this.close(cx);
                 }))
-                .on_scroll(cx.listener(|this, _, _, cx| this.close(cx)))
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    // A two-finger click can send a scroll phase change
+                    // with no movement just outside the menu's corner.
+                    if !event.delta.pixel_delta(window.line_height()).is_zero() {
+                        this.close(cx);
+                    }
+                }))
                 .child(anchored().position(self.position).child(panel))
                 .children(flyout),
         )
